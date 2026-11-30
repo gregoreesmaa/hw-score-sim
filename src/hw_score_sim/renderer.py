@@ -113,14 +113,15 @@ def layout_score_pages(
     furn_mode = str(style.get("page_furniture_mode") or "none").strip().lower()
     if furn_mode != "none":
         mt_frac = max(mt_frac, 0.135)
-    # Reserve clearance for optional dark scanner-bed margins
-    scan_frac = float(np.clip(style.get("scanner_margin_frac", 0.0), 0.0, 0.05))
+    # Reserve clearance for optional dark/parchment scanner-bed margins
+    border_style = str(style.get("scanner_border_mode") or "none").strip().lower()
+    scan_frac = float(np.clip(style.get("scanner_margin_frac", 0.0), 0.0, 0.08 if border_style != "none" else 0.05))
     if scan_frac >= 0.005:
-        pad_s = scan_frac * 1.45
-        ml_frac = max(ml_frac, pad_s + 0.040)
-        mr_frac = max(mr_frac, pad_s + 0.038)
-        mt_frac = max(mt_frac, pad_s + 0.045)
-        mb_frac = max(mb_frac, pad_s + 0.040)
+        pad_s = scan_frac * (1.40 if border_style != "none" else 1.45)
+        ml_frac = max(ml_frac, pad_s + 0.036)
+        mr_frac = max(mr_frac, pad_s + 0.034)
+        mt_frac = max(mt_frac, pad_s + 0.040)
+        mb_frac = max(mb_frac, pad_s + 0.036)
 
     x_left_base = page_w * ml_frac
     x_right_base = page_w * (1.0 - mr_frac)
@@ -166,16 +167,18 @@ def layout_score_pages(
         inter_system_gap = uniform_gap * gap_ratio
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
     elif is_dense_archival:
-        # Dense archival manuscript layout (8-14 staves/page, oblong or portrait):
-        # matches real archival staff-spacing (~6-9 px at 1024px) and high ink density.
+        # Dense archival manuscript layout (8-20 staves/page, oblong or portrait):
+        # covers standard (~6-8 px) and sub-6px dense archival (~4.3-5.8 px) at 1024px.
         target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 8), 20))
         staff_step = avail_h / float(target_staves)
-        sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 7.4), 6.2, 11.0))
-        sp = float(np.clip(staff_step / sp_div, 4.6 if bool(style.get("dense_archival_fill_page", False)) else 5.5, 16.5))
+        sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 7.4), 6.2, 12.5))
+        sp_floor = max(4.2, 4.3 * float(max(page_w, page_h)) / 1024.0) if bool(style.get("dense_archival_fill_page", False)) else 5.5
+        sp = float(np.clip(staff_step / sp_div, sp_floor, 16.5))
         staff_h = 4.0 * sp
         base_gap = max(2.0 * sp, staff_step - staff_h)
         intra_gap = (base_gap * 0.92) if n_staves > 1 else 0.0
-        inter_system_gap = base_gap * (1.18 if n_staves > 1 else 1.0)
+        inter_mult = float(np.clip(style.get("dense_archival_inter_gap_mult", 1.18), 0.95, 1.35))
+        inter_system_gap = base_gap * (inter_mult if n_staves > 1 else 1.0)
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
     elif n_staves > 1 and system_h > avail_h * 0.94:
         # Ensure 5-6 staff systems still fit cleanly inside available vertical page height (e.g. landscape).
@@ -222,6 +225,19 @@ def layout_score_pages(
     hc_bottom_reserve = (inter_system_gap + staff_h) if (use_hc_unused and avail_h >= system_h + inter_system_gap + staff_h * 1.5) else 0.0
     hc_inter_after_sys = rng.randint(0, 1) if (use_hc_unused and hc_target_unused >= 2) else -1
 
+    # Optional v0.9.1 unused bottom pre-ruled staves (purely visual, zero GT tokens added)
+    req_bottom_blank = int(np.clip(style.get("bottom_blank_staves_count") or 0, 0, 3))
+    bottom_blank_prob = float(np.clip(style.get("bottom_blank_staves_prob") or 0.0, 0.0, 1.0))
+    if req_bottom_blank == 0 and bottom_blank_prob > 0.0 and not use_hc_unused and rng.random() < bottom_blank_prob:
+        req_bottom_blank = rng.randint(1, 2)
+    extra_bottom_reserve = 0.0
+    if req_bottom_blank > 0 and not use_hc_unused:
+        cand_res = float(req_bottom_blank) * blank_step_h
+        if avail_h >= system_h + cand_res + staff_h * 0.5:
+            extra_bottom_reserve = cand_res
+        else:
+            req_bottom_blank = 0
+
     def _append_blank_staff() -> bool:
         nonlocal sys_idx, y_cursor, hc_placed_unused
         if y_cursor + staff_h * 0.5 > page_h - margin_bottom:
@@ -264,7 +280,7 @@ def layout_score_pages(
         _append_blank_staff()
 
     active_sys_count = 0
-    while y_cursor + system_h - staff_h * 0.5 <= page_h - margin_bottom - (hc_bottom_reserve if hc_placed_unused == 0 else 0.0):
+    while y_cursor + system_h - staff_h * 0.5 <= page_h - margin_bottom - (hc_bottom_reserve if hc_placed_unused == 0 else 0.0) - extra_bottom_reserve:
         prog = sys_idx / float(max(1, est_systems - 1))
         drift = skew_drift_px * (prog - 0.5)
         indent = print_w * first_indent_frac if active_sys_count == 0 else 0.0
@@ -396,6 +412,10 @@ def layout_score_pages(
     # Ensure at least 1 (up to hc_target_unused) unused rastrum staff at bottom in historical_clean mode
     if use_hc_unused:
         while hc_placed_unused < hc_target_unused:
+            if not _append_blank_staff():
+                break
+    elif req_bottom_blank > 0:
+        for _ in range(req_bottom_blank):
             if not _append_blank_staff():
                 break
     elif (is_dense_landscape or is_dense_archival) and bool(style.get("dense_fill_blank_staves", True)):
@@ -1333,6 +1353,9 @@ def render_score_handwritten(
     dense_archival: bool = False,
     archival_layout: Optional[str] = None,
     scanner_margin_frac: Optional[float] = None,
+    ink_contrast_mode: Optional[str] = None,
+    scanner_border_mode: Optional[str] = None,
+    bottom_blank_staves: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -1403,17 +1426,38 @@ def render_score_handwritten(
             scanner_margin_frac=eff_scan_margin,
             clean_paper=clean_paper,
         )
-    if raw_style.get("scan_ink_profile") is not None:
-        style = profile_resolver.apply_scan_ink_profile(style, bold=float(raw_style["scan_ink_profile"]))
+    eff_ink_contrast = ink_contrast_mode if ink_contrast_mode is not None else raw_style.get("hairline_ink_mode")
+    if eff_ink_contrast is not None:
+        eff_ink_contrast = str(eff_ink_contrast).strip().lower()
+    if eff_ink_contrast in ("faint_sepia", "pencil_hairline"):
+        style = profile_resolver.apply_hairline_ink_profile(
+            style,
+            mode=eff_ink_contrast,
+            clean_paper=clean_paper,
+        )
+    elif eff_ink_contrast == "bold" or raw_style.get("scan_ink_profile") is not None:
+        bold_arg = float(raw_style["scan_ink_profile"]) if raw_style.get("scan_ink_profile") is not None else None
+        style = profile_resolver.apply_scan_ink_profile(style, bold=bold_arg)
         if clean_paper:
             style["scanner_margin_frac"] = 0.0
+    eff_border_mode = scanner_border_mode if scanner_border_mode is not None else raw_style.get("scanner_border_mode")
+    eff_bottom_blank = bottom_blank_staves if bottom_blank_staves is not None else raw_style.get("bottom_blank_staves_count")
+    if eff_border_mode is not None or eff_bottom_blank is not None:
+        style = profile_resolver.apply_archival_border_and_staves_profile(
+            style,
+            scanner_border_mode=str(eff_border_mode) if eff_border_mode is not None else None,
+            scanner_margin_frac=eff_scan_margin,
+            bottom_blank_staves=int(eff_bottom_blank) if eff_bottom_blank is not None else None,
+            clean_paper=clean_paper,
+        )
     if eff_verso_bleed is not None and not clean_paper:
         vb = float(np.clip(eff_verso_bleed, 0.0, 0.30))
         style["verso_bleed_alpha"] = vb
         if vb > 0.0:
             style["verso_bleed_invert"] = True
     if scanner_margin_frac is not None and not clean_paper:
-        style["scanner_margin_frac"] = round(float(np.clip(scanner_margin_frac, 0.0, 0.05)), 4)
+        max_sm = 0.08 if str(style.get("scanner_border_mode") or "none").strip().lower() != "none" else 0.05
+        style["scanner_margin_frac"] = round(float(np.clip(scanner_margin_frac, 0.0, max_sm)), 4)
         if style["scanner_margin_frac"] >= 0.005:
             style["dog_ear_prob"] = 0.0
     if clean_paper and not eff_hist_clean and not eff_hist_era:
@@ -1525,13 +1569,19 @@ def render_score_handwritten(
             staff_curves.append((y_fn_2, ctrl_pts, sp_eff))
 
             staff_lw = max(1.0, sp_eff * staff_lw_ratio * stroke_scale)
+            draw_staff_rgb = staff_ink_rgb
+            if sys_lay.is_blank_prerule:
+                draw_staff_rgb = tuple(
+                    round(float(0.82 * staff_ink_rgb[c] + 0.18 * paper_rgb[c]), 4)
+                    for c in range(3)
+                )
             if use_rastrum:
                 stroke_engine.draw_rastrum_staff(
                     canvas=canvas,
                     x0=st_lay.x_left,
                     x1=st_lay.x_right,
                     y_fn=y_fn_2,
-                    color_rgb=staff_ink_rgb,
+                    color_rgb=draw_staff_rgb,
                     base_width=staff_lw,
                     style=style,
                 )
@@ -1542,7 +1592,7 @@ def render_score_handwritten(
                         x0=st_lay.x_left,
                         x1=st_lay.x_right,
                         y_fn=(lambda x, fn=y_fn_2, li=line_idx: fn(x, li)),
-                        color_rgb=staff_ink_rgb,
+                        color_rgb=draw_staff_rgb,
                         base_width=staff_lw,
                         style=style,
                     )
@@ -2459,6 +2509,9 @@ def render_score_handwritten(
         "dense_landscape": bool(eff_dense_landscape),
         "dense_archival": bool(eff_dense_archival),
         "archival_layout_profile": style.get("archival_layout_profile"),
+        "hairline_ink_mode": style.get("hairline_ink_mode"),
+        "scanner_border_mode": style.get("scanner_border_mode", "none"),
+        "n_blank_prerule_staves": sum(len(s.staves) for s in systems if s.is_blank_prerule),
         "verso_bleed_alpha": float(style["verso_bleed_alpha"]) if "verso_bleed_alpha" in style and style["verso_bleed_alpha"] is not None else None,
         "omit_cont_header_prob": float(eff_omit_cont_prob),
         "omit_cont_header": bool(omit_cont_header_active),

@@ -528,7 +528,17 @@ COMPACT_ARCHIVAL_LAYOUT_PROFILES: Tuple[str, ...] = (
     "compact_16",
     "compact_18",
 )
-ALL_ARCHIVAL_LAYOUT_PROFILES: Tuple[str, ...] = ARCHIVAL_LAYOUT_PROFILES + COMPACT_ARCHIVAL_LAYOUT_PROFILES
+# v0.9.1 sub-6px sp_1024 dense archival & 4-staff landscape quartet layouts.
+DENSE_ARCHIVAL_LAYOUT_PROFILES: Tuple[str, ...] = (
+    "dense_quartet",
+    "dense_archival_16",
+    "dense_archival_18",
+)
+ALL_ARCHIVAL_LAYOUT_PROFILES: Tuple[str, ...] = (
+    ARCHIVAL_LAYOUT_PROFILES
+    + COMPACT_ARCHIVAL_LAYOUT_PROFILES
+    + DENSE_ARCHIVAL_LAYOUT_PROFILES
+)
 
 _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
     "oblong_10": {
@@ -641,6 +651,39 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "rastrum_curve_var": (0.10, 0.28),
         "sp_divisor": 9.8,
     },
+    "dense_quartet": {
+        "target_staves": 12,
+        "margin_x": (0.024, 0.042),
+        "margin_y": (0.024, 0.038),
+        "bar_width_var": (0.20, 0.34),
+        "bars_per_sys": 7,
+        "barline_overshoot_sp": (0.26, 0.50),
+        "rastrum_curve_var": (0.08, 0.22),
+        "sp_divisor": 11.4,
+        "inter_gap_mult": 1.04,
+    },
+    "dense_archival_16": {
+        "target_staves": 16,
+        "margin_x": (0.024, 0.042),
+        "margin_y": (0.022, 0.036),
+        "bar_width_var": (0.22, 0.35),
+        "bars_per_sys": 7,
+        "barline_overshoot_sp": (0.28, 0.54),
+        "rastrum_curve_var": (0.10, 0.26),
+        "sp_divisor": 11.4,
+        "inter_gap_mult": 1.06,
+    },
+    "dense_archival_18": {
+        "target_staves": 18,
+        "margin_x": (0.022, 0.038),
+        "margin_y": (0.020, 0.034),
+        "bar_width_var": (0.22, 0.35),
+        "bars_per_sys": 8,
+        "barline_overshoot_sp": (0.28, 0.56),
+        "rastrum_curve_var": (0.10, 0.28),
+        "sp_divisor": 11.0,
+        "inter_gap_mult": 1.05,
+    },
     "rushed_sketch_10": {
         "target_staves": 10,
         "margin_x": (0.034, 0.054),
@@ -691,7 +734,9 @@ def apply_dense_archival_profile(
     out["target_staves_per_page"] = staves
     out["dense_archival_sp_divisor"] = float(spec["sp_divisor"])
     out["dense_archival_bars_per_sys"] = int(spec["bars_per_sys"])
-    out["dense_archival_fill_page"] = bool(prof_name.startswith("compact_"))
+    out["dense_archival_fill_page"] = bool(prof_name.startswith(("compact_", "dense_")))
+    if "inter_gap_mult" in spec:
+        out["dense_archival_inter_gap_mult"] = float(spec["inter_gap_mult"])
     out["dense_fill_blank_staves"] = bool(out.get("dense_fill_blank_staves", True))
 
     mx_lo, mx_hi = spec["margin_x"]
@@ -788,13 +833,161 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     out["verso_bleed_strength"] = 0.0
     out["verso_bleed_alpha"] = None
     out["paper_mottle"] = round(float(min(_g("paper_mottle", 0.0), 0.035)), 4)
-    out["scanner_margin_frac"] = round(float(0.0015 + 0.009 * _u01("sc_sm", name, era)), 4)
+    if str(out.get("scanner_border_mode") or "none").strip().lower() == "none":
+        out["scanner_margin_frac"] = round(float(0.0015 + 0.009 * _u01("sc_sm", name, era)), 4)
     # Real rastrum ruling is straight and near-parallel at page scale; keep line pitch resolvable.
     for _k, _cap in (("rastrum_wobble", 0.28), ("staff_curve_px", 0.45), ("staff_slope_deg", 0.08),
                      ("sp_jitter_frac", 0.008), ("rastrum_curve_var", 0.04)):
         if _k in out and out[_k] is not None:
             out[_k] = round(float(np.clip(out[_k], -_cap if _k == "staff_slope_deg" else 0.0, _cap)), 4)
     out["scan_ink_profile"] = round(b, 4)
+    out.pop("hairline_ink_mode", None)
+    return out
+
+
+HAIRLINE_INK_MODES: Tuple[str, ...] = ("faint_sepia", "pencil_hairline")
+SCANNER_BORDER_MODES: Tuple[str, ...] = ("none", "subtle_edge", "asymmetric_dark", "parchment_mount")
+
+
+def apply_hairline_ink_profile(
+    style: Dict[str, Any],
+    *,
+    mode: str = "faint_sepia",
+    clean_paper: bool = False,
+) -> Dict[str, Any]:
+    """Faint sepia & pencil hairline ink contrast profile (v0.9.1).
+
+    Targets real historical manuscripts with delicate, low-contrast ink strokes
+    (interior ``p50-p5`` roughly ``40–100`` in 8-bit grayscale) while preserving
+    continuous staff lines and crisp, readable noteheads.
+
+    Modes:
+      - ``"faint_sepia"``: faded warm brown iron-gall / sepia ink with fine quill nib.
+      - ``"pencil_hairline"``: light graphite pencil strokes with subtle paper grain.
+
+    Returns a new style dict without mutating ``style``.
+    """
+    norm_mode = str(mode or "faint_sepia").strip().lower()
+    if norm_mode not in HAIRLINE_INK_MODES:
+        valid = ", ".join(HAIRLINE_INK_MODES)
+        raise ValueError(f"Unknown hairline ink mode {mode!r}. Valid modes: {valid}")
+
+    out = dict(style or {})
+    name = str(out.get("name", "unnamed"))
+    era = str(out.get("era", "classical"))
+
+    def _lerp_u(lo: float, hi: float, dom: str) -> float:
+        return round(float(lo + (hi - lo) * _u01(dom, name, era)), 4)
+
+    u_tone = _u01("hl_tone", name, era)
+    u_pap = _u01("hl_pap", name, era)
+
+    if norm_mode == "faint_sepia":
+        ink_r = float(0.26 + 0.14 * u_tone)
+        ink_g = float(0.19 + 0.12 * u_tone)
+        ink_b = float(0.13 + 0.10 * u_tone)
+        out["ink_rgb"] = (round(ink_r, 4), round(ink_g, 4), round(ink_b, 4))
+        out["staff_ink_rgb"] = (
+            round(float(np.clip(ink_r + 0.10, 0.36, 0.52)), 4),
+            round(float(np.clip(ink_g + 0.10, 0.29, 0.45)), 4),
+            round(float(np.clip(ink_b + 0.09, 0.22, 0.38)), 4),
+        )
+        out["stroke_scale"] = _lerp_u(0.78, 0.98, "hl_sw")
+        out["stroke_opacity"] = _lerp_u(0.78, 0.90, "hl_op")
+        out["opacity"] = out["stroke_opacity"]
+        out["staff_line_width_ratio"] = _lerp_u(0.095, 0.125, "hl_slw")
+        out["staff_line_weight_profile"] = "uniform"
+        out["notehead_scale"] = _lerp_u(0.84, 0.98, "hl_nhs")
+        out["notehead_fill_density"] = _lerp_u(0.88, 0.96, "hl_nhf")
+        out["ink_dropout"] = _lerp_u(0.02, 0.07, "hl_drop")
+        out["ink_feather"] = _lerp_u(0.04, 0.10, "hl_fth")
+        out["ink_mass"] = _lerp_u(0.14, 0.32, "hl_mass")
+        out["edge_crispness"] = _lerp_u(0.45, 0.72, "hl_crisp")
+        out["nib_min_ratio"] = _lerp_u(0.24, 0.38, "hl_nib")
+        if not clean_paper:
+            r_p = float(0.88 + 0.05 * u_pap)
+            g_p = float(r_p - (0.035 + 0.025 * _u01("hl_pg", name, era)))
+            b_p = float(r_p - (0.10 + 0.06 * _u01("hl_pb", name, era)))
+            out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
+    else:
+        g_val = float(0.25 + 0.13 * u_tone)
+        out["ink_rgb"] = (round(g_val, 4), round(min(0.45, g_val + 0.01), 4), round(min(0.47, g_val + 0.02), 4))
+        sg_val = float(np.clip(g_val + 0.10, 0.35, 0.50))
+        out["staff_ink_rgb"] = (round(sg_val, 4), round(sg_val - 0.01, 4), round(sg_val - 0.02, 4))
+        out["stroke_scale"] = _lerp_u(0.80, 1.00, "hl_psw")
+        out["stroke_opacity"] = _lerp_u(0.76, 0.88, "hl_pop")
+        out["opacity"] = out["stroke_opacity"]
+        out["grain_strength"] = _lerp_u(0.24, 0.42, "hl_pgr")
+        out["staff_line_width_ratio"] = _lerp_u(0.095, 0.125, "hl_pslw")
+        out["staff_line_weight_profile"] = "uniform"
+        out["notehead_scale"] = _lerp_u(0.85, 0.99, "hl_pnhs")
+        out["notehead_fill_density"] = _lerp_u(0.86, 0.96, "hl_pnhf")
+        out["ink_dropout"] = _lerp_u(0.03, 0.09, "hl_pdrop")
+        out["ink_feather"] = _lerp_u(0.02, 0.07, "hl_pfth")
+        out["ink_mass"] = _lerp_u(0.10, 0.26, "hl_pmass")
+        out["edge_crispness"] = _lerp_u(0.30, 0.55, "hl_pcrisp")
+        out["nib_min_ratio"] = _lerp_u(0.55, 0.80, "hl_pnib")
+        if not clean_paper:
+            r_p = float(0.89 + 0.05 * u_pap)
+            g_p = float(r_p - 0.025)
+            b_p = float(r_p - (0.065 + 0.04 * _u01("hl_ppb", name, era)))
+            out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
+
+    out["bleed_through"] = 0.0
+    out["verso_bleed_strength"] = 0.0
+    out["verso_bleed_alpha"] = None
+    out["paper_mottle"] = round(float(min(float(out.get("paper_mottle", 0.05)), 0.055)), 4)
+    for _k, _cap in (("rastrum_wobble", 0.35), ("staff_curve_px", 0.55), ("staff_slope_deg", 0.10),
+                     ("sp_jitter_frac", 0.010), ("rastrum_curve_var", 0.05)):
+        if _k in out and out[_k] is not None:
+            out[_k] = round(float(np.clip(out[_k], -_cap if _k == "staff_slope_deg" else 0.0, _cap)), 4)
+    out.pop("scan_ink_profile", None)
+    out["hairline_ink_mode"] = norm_mode
+    return out
+
+
+def apply_archival_border_and_staves_profile(
+    style: Dict[str, Any],
+    *,
+    scanner_border_mode: Optional[str] = None,
+    scanner_margin_frac: Optional[float] = None,
+    bottom_blank_staves: Optional[int] = None,
+    clean_paper: bool = False,
+) -> Dict[str, Any]:
+    """Configure subtle archival scanner edge borders and/or empty bottom pre-ruled staves (v0.9.1).
+
+    Returns a new style dict without mutating ``style``.
+    """
+    out = dict(style or {})
+    name = str(out.get("name", "unnamed"))
+    era = str(out.get("era", "classical"))
+
+    if scanner_border_mode is not None:
+        norm_bm = str(scanner_border_mode).strip().lower()
+        if norm_bm not in SCANNER_BORDER_MODES:
+            valid = ", ".join(SCANNER_BORDER_MODES)
+            raise ValueError(f"Unknown scanner_border_mode {scanner_border_mode!r}. Valid: {valid}")
+        if clean_paper or norm_bm == "none":
+            out["scanner_border_mode"] = "none"
+            if clean_paper:
+                out["scanner_margin_frac"] = 0.0
+        else:
+            out["scanner_border_mode"] = norm_bm
+            if scanner_margin_frac is not None:
+                out["scanner_margin_frac"] = round(float(np.clip(scanner_margin_frac, 0.0, 0.08)), 4)
+            else:
+                if norm_bm == "subtle_edge":
+                    lo, hi = 0.014, 0.032
+                elif norm_bm == "parchment_mount":
+                    lo, hi = 0.020, 0.048
+                else:
+                    lo, hi = 0.022, 0.055
+                out["scanner_margin_frac"] = round(float(lo + (hi - lo) * _u01("ab_sm", name, era)), 4)
+            out["dog_ear_prob"] = 0.0
+
+    if bottom_blank_staves is not None:
+        out["bottom_blank_staves_count"] = int(np.clip(int(bottom_blank_staves), 0, 3))
+
     return out
 
 

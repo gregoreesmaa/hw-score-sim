@@ -128,10 +128,38 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Dense 12-staff landscape archival preset (zero extra inter-system gap, forced left-margin system braces, optional dark scanner border)",
     )
     parser.add_argument(
+        "--dense-archival",
+        action="store_true",
+        help="Dense archival manuscript layout preset (tight margins, compact staff spacing)",
+    )
+    parser.add_argument(
+        "--archival-layout",
+        default=None,
+        help="Explicit archival layout profile (e.g. dense_quartet, dense_archival_16, dense_archival_18, compact_14, oblong_12)",
+    )
+    parser.add_argument(
+        "--ink-contrast-mode",
+        choices=("default", "bold", "faint_sepia", "pencil_hairline"),
+        default="default",
+        help="Ink contrast regime: default, bold (high-contrast scan ink), faint_sepia, or pencil_hairline",
+    )
+    parser.add_argument(
+        "--scanner-border-mode",
+        choices=("none", "subtle_edge", "asymmetric_dark", "parchment_mount"),
+        default="none",
+        help="Optional archival scanner edge border pass",
+    )
+    parser.add_argument(
+        "--bottom-blank-staves",
+        type=int,
+        default=None,
+        help="Optional number (0-3) of faint empty pre-ruled staves to reserve in unused bottom margin (visual only, zero GT tokens)",
+    )
+    parser.add_argument(
         "--scanner-margin",
         type=float,
         default=None,
-        help="Optional dark archival scanner-bed border fraction [0.0..0.05] (e.g. 0.025)",
+        help="Optional dark archival scanner-bed border fraction [0.0..0.08] (e.g. 0.025)",
     )
     parser.add_argument(
         "--omit-cont-header-prob",
@@ -174,9 +202,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     out_dir = pathlib.Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    page_w = args.page_w if args.page_w is not None else (2200 if args.dense_landscape else 1650)
-    page_h = args.page_h if args.page_h is not None else (1650 if args.dense_landscape else 2200)
+    is_land_default = args.dense_landscape or (args.archival_layout == "dense_quartet")
+    page_w = args.page_w if args.page_w is not None else (2200 if is_land_default else 1650)
+    page_h = args.page_h if args.page_h is not None else (1650 if is_land_default else 2200)
     sepia_arg = None if args.sepia_mode == "none" else args.sepia_mode
+    ink_contrast_arg = None if args.ink_contrast_mode == "default" else args.ink_contrast_mode
+    border_mode_arg = None if args.scanner_border_mode == "none" else args.scanner_border_mode
 
     for idx, sname in enumerate(style_names):
         out_png = out_dir / f"{in_path.stem}__{sname}.png"
@@ -196,7 +227,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 sepia_mode=sepia_arg,
                 verso_bleed=args.verso_bleed,
                 dense_landscape=args.dense_landscape,
+                dense_archival=args.dense_archival,
+                archival_layout=args.archival_layout,
                 scanner_margin_frac=args.scanner_margin,
+                ink_contrast_mode=ink_contrast_arg,
+                scanner_border_mode=border_mode_arg,
+                bottom_blank_staves=args.bottom_blank_staves,
             )
         except KeyError:
             all_known = styles.list_styles()

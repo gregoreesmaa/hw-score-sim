@@ -469,6 +469,10 @@ class ScribeSampler:
         archival_diversity: bool = False,
         scan_ink: bool = False,
         scanner_margin_frac: Optional[float] = None,
+        ink_contrast_mode: Optional[str] = None,
+        scanner_border_prob: Optional[float] = None,
+        bottom_blank_staves_prob: Optional[float] = None,
+        archival_preset: Optional[str] = None,
     ) -> None:
         if preset not in DIFFICULTY_PRESETS:
             valid = ", ".join(DIFFICULTY_ORDER)
@@ -485,6 +489,18 @@ class ScribeSampler:
             raise ValueError(f"era must be 'all' or 'historical', got {era!r}")
         if sepia_mode is not None and sepia_mode.strip().lower() not in ("none", "aged", "faint_thin"):
             raise ValueError(f"sepia_mode must be 'none', 'aged', or 'faint_thin', got {sepia_mode!r}")
+        if ink_contrast_mode is not None and ink_contrast_mode.strip().lower() not in (
+            "mixed", "bold", "faint_sepia", "pencil_hairline",
+        ):
+            raise ValueError(
+                f"ink_contrast_mode must be 'mixed', 'bold', 'faint_sepia', or 'pencil_hairline', got {ink_contrast_mode!r}"
+            )
+        if archival_preset is not None and archival_preset.strip().lower() not in (
+            "archival_v091", "dense_quartet", "dense_archival",
+        ):
+            raise ValueError(
+                f"archival_preset must be 'archival_v091', 'dense_quartet', or 'dense_archival', got {archival_preset!r}"
+            )
 
         self.preset: str = preset
         self.master_seed: int = int(master_seed)
@@ -509,8 +525,34 @@ class ScribeSampler:
         self.archival_diversity: bool = bool(archival_diversity)
         self.scan_ink: bool = bool(scan_ink)
         self.scanner_margin_frac: Optional[float] = (
-            float(np.clip(scanner_margin_frac, 0.0, 0.05)) if scanner_margin_frac is not None else None
+            float(np.clip(scanner_margin_frac, 0.0, 0.08)) if scanner_margin_frac is not None else None
         )
+        self.ink_contrast_mode: Optional[str] = (
+            ink_contrast_mode.strip().lower() if ink_contrast_mode is not None else None
+        )
+        self.scanner_border_prob: Optional[float] = (
+            float(np.clip(scanner_border_prob, 0.0, 1.0)) if scanner_border_prob is not None else None
+        )
+        self.bottom_blank_staves_prob: Optional[float] = (
+            float(np.clip(bottom_blank_staves_prob, 0.0, 1.0)) if bottom_blank_staves_prob is not None else None
+        )
+        self.archival_preset: Optional[str] = (
+            archival_preset.strip().lower() if archival_preset is not None else None
+        )
+        if self.archival_preset is not None:
+            self.archival_diversity = True
+            self.scan_ink = True
+            if self.ink_contrast_mode is None:
+                self.ink_contrast_mode = "mixed"
+            if self.scanner_border_prob is None:
+                self.scanner_border_prob = 0.28
+            if self.bottom_blank_staves_prob is None:
+                self.bottom_blank_staves_prob = 0.28
+            if self.archival_preset == "dense_quartet" and self.archival_layout is None:
+                self.archival_layout = "dense_quartet"
+                self.dense_archival = True
+            elif self.archival_preset == "dense_archival":
+                self.dense_archival = True
 
     def set_preset(self, preset: str) -> ScribeSampler:
         """Switch to a named difficulty preset and clear any continuous difficulty override."""
@@ -653,7 +695,26 @@ class ScribeSampler:
             resolved["rastrum_curve_var"] = round(float(rng.uniform(0.05, 0.24)), 4)
 
             if not self.dense_landscape and not self.dense_archival and self.archival_layout is None:
-                lay_choice = str(ARCHIVAL_LAYOUT_PROFILES[int(rng.integers(0, len(ARCHIVAL_LAYOUT_PROFILES)))])
+                from .profile_resolver import COMPACT_ARCHIVAL_LAYOUT_PROFILES, DENSE_ARCHIVAL_LAYOUT_PROFILES
+
+                if float(rng.random()) < 0.38:
+                    lay_choice = str(
+                        DENSE_ARCHIVAL_LAYOUT_PROFILES[int(rng.integers(0, len(DENSE_ARCHIVAL_LAYOUT_PROFILES)))]
+                    )
+                else:
+                    std_pool = ARCHIVAL_LAYOUT_PROFILES + COMPACT_ARCHIVAL_LAYOUT_PROFILES
+                    lay_choice = str(std_pool[int(rng.integers(0, len(std_pool)))])
+                resolved = apply_dense_archival_profile(
+                    resolved,
+                    layout_profile=lay_choice,
+                    scanner_margin_frac=self.scanner_margin_frac,
+                )
+            elif self.archival_preset == "dense_archival" and self.archival_layout is None:
+                from .profile_resolver import DENSE_ARCHIVAL_LAYOUT_PROFILES
+
+                lay_choice = str(
+                    DENSE_ARCHIVAL_LAYOUT_PROFILES[int(rng.integers(0, len(DENSE_ARCHIVAL_LAYOUT_PROFILES)))]
+                )
                 resolved = apply_dense_archival_profile(
                     resolved,
                     layout_profile=lay_choice,
@@ -665,10 +726,66 @@ class ScribeSampler:
                 resolved["verso_bleed_alpha"] = vb_amt
                 resolved["verso_bleed_invert"] = True
 
-        if self.scan_ink:
+        eff_ink_mode = self.ink_contrast_mode
+        if eff_ink_mode is None and self.scan_ink:
+            eff_ink_mode = "mixed" if self.archival_diversity else "bold"
+
+        if eff_ink_mode == "bold":
             from .profile_resolver import apply_scan_ink_profile
 
             resolved = apply_scan_ink_profile(resolved)
+        elif eff_ink_mode in ("faint_sepia", "pencil_hairline"):
+            from .profile_resolver import apply_hairline_ink_profile
+
+            resolved = apply_hairline_ink_profile(resolved, mode=eff_ink_mode)
+        elif eff_ink_mode == "mixed":
+            from .profile_resolver import apply_hairline_ink_profile, apply_scan_ink_profile
+
+            u_ic = float(rng.random())
+            if u_ic < 0.38:
+                hl_mode = "faint_sepia" if float(rng.random()) < 0.55 else "pencil_hairline"
+                resolved = apply_hairline_ink_profile(resolved, mode=hl_mode)
+            elif u_ic < 0.62:
+                # Medium warm iron-gall contrast (interior p50-p5 roughly 85-135)
+                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.10, 0.35)))
+                m_r = float(rng.uniform(0.12, 0.22))
+                m_g = float(m_r * rng.uniform(0.76, 0.88))
+                m_b = float(m_r * rng.uniform(0.58, 0.74))
+                resolved["ink_rgb"] = (round(m_r, 4), round(m_g, 4), round(m_b, 4))
+                resolved["staff_ink_rgb"] = (
+                    round(float(np.clip(m_r + 0.10, 0.22, 0.38)), 4),
+                    round(float(np.clip(m_g + 0.10, 0.18, 0.34)), 4),
+                    round(float(np.clip(m_b + 0.09, 0.14, 0.30)), 4),
+                )
+                resolved["stroke_scale"] = round(float(rng.uniform(0.98, 1.18)), 4)
+                resolved["stroke_opacity"] = round(float(rng.uniform(0.88, 0.96)), 4)
+                resolved["opacity"] = resolved["stroke_opacity"]
+                resolved["staff_line_width_ratio"] = round(float(rng.uniform(0.110, 0.138)), 4)
+                resolved["staff_line_weight_profile"] = "uniform"
+                resolved.pop("scan_ink_profile", None)
+            else:
+                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.30, 0.80)))
+
+        eff_border_p = self.scanner_border_prob if self.scanner_border_prob is not None else (0.28 if self.archival_diversity else 0.0)
+        eff_blank_p = self.bottom_blank_staves_prob if self.bottom_blank_staves_prob is not None else (0.28 if self.archival_diversity else 0.0)
+        if eff_border_p > 0.0 or eff_blank_p > 0.0:
+            from .profile_resolver import apply_archival_border_and_staves_profile
+
+            b_mode: Optional[str] = None
+            n_blank: Optional[int] = None
+            if eff_border_p > 0.0 and float(rng.random()) < eff_border_p:
+                b_choices = ("subtle_edge", "asymmetric_dark", "parchment_mount")
+                b_mode = b_choices[int(rng.integers(0, len(b_choices)))]
+            if eff_blank_p > 0.0 and float(rng.random()) < eff_blank_p:
+                n_blank = int(rng.integers(1, 3))
+            if b_mode is not None or n_blank is not None:
+                resolved = apply_archival_border_and_staves_profile(
+                    resolved,
+                    scanner_border_mode=b_mode,
+                    scanner_margin_frac=self.scanner_margin_frac,
+                    bottom_blank_staves=n_blank,
+                )
+
         if self.verso_bleed is not None:
             resolved["verso_bleed_alpha"] = self.verso_bleed
             if self.verso_bleed > 0.0:

@@ -440,33 +440,97 @@ def make_manuscript_paper(
         shadow = np.exp(-dist_edge / max(24.0, width * 0.065)) * np.float32(0.30)
         img *= (1.0 - shadow[None, :, None])
 
-    # 9. Optional dark archival scanner-bed margins (1-4% border with subtle paper-edge shadow)
-    scan_frac = float(np.clip(style.get("scanner_margin_frac", 0.0), 0.0, 0.05))
+    # 9. Optional archival scanner-bed margins & edge borders (subtle/asymmetric dark or parchment mount)
+    border_style = str(style.get("scanner_border_mode") or "none").strip().lower()
+    max_scan = 0.08 if border_style != "none" else 0.05
+    scan_frac = float(np.clip(style.get("scanner_margin_frac", 0.0), 0.0, max_scan))
     if scan_frac >= 0.005:
-        mx_l = max(2, int(round(width * scan_frac * float(rng.uniform(0.70, 1.25)))))
-        mx_r = max(2, int(round(width * scan_frac * float(rng.uniform(0.70, 1.25)))))
-        my_t = max(2, int(round(height * scan_frac * float(rng.uniform(0.70, 1.25)))))
-        my_b = max(2, int(round(height * scan_frac * float(rng.uniform(0.70, 1.25)))))
-        bed_val = float(rng.uniform(0.08, 0.14))
-        bed_rgb = np.array([bed_val, bed_val * 0.98, bed_val * 0.95], dtype=np.float32)
-        # Soft paper-edge drop shadow (3-6px inside the sheet)
-        sh_w = max(3, int(round(min(width, height) * 0.004)))
-        if my_t + sh_w < height - my_b and mx_l + sh_w < width - mx_r:
-            for k in range(sh_w):
-                fade = float(np.exp(-0.7 * (k + 1))) * 0.22
-                img[my_t + k, mx_l : width - mx_r, :] *= np.float32(1.0 - fade)
-                img[height - my_b - 1 - k, mx_l : width - mx_r, :] *= np.float32(1.0 - fade)
-                img[my_t : height - my_b, mx_l + k, :] *= np.float32(1.0 - fade)
-                img[my_t : height - my_b, width - mx_r - 1 - k, :] *= np.float32(1.0 - fade)
-        # Fill outer scanner-bed margins with dark matte texture
-        bed_noise_t = rng.normal(0.0, 0.012, size=(my_t, width, 1)).astype(np.float32)
-        bed_noise_b = rng.normal(0.0, 0.012, size=(my_b, width, 1)).astype(np.float32)
-        bed_noise_l = rng.normal(0.0, 0.012, size=(height, mx_l, 1)).astype(np.float32)
-        bed_noise_r = rng.normal(0.0, 0.012, size=(height, mx_r, 1)).astype(np.float32)
-        img[:my_t, :, :] = bed_rgb[None, None, :] + bed_noise_t
-        img[height - my_b :, :, :] = bed_rgb[None, None, :] + bed_noise_b
-        img[:, :mx_l, :] = bed_rgb[None, None, :] + bed_noise_l
-        img[:, width - mx_r :, :] = bed_rgb[None, None, :] + bed_noise_r
+        if border_style in ("subtle_edge", "asymmetric_dark", "parchment_mount"):
+            # Pick active edges asymmetrically (1-4 sides) like real flatbed/copy-stand scans
+            if border_style == "subtle_edge":
+                edge_sets = (
+                    (False, True, False, False),
+                    (True, False, False, False),
+                    (False, True, False, True),
+                    (True, False, True, False),
+                    (True, True, False, False),
+                )
+                active_l, active_r, active_t, active_b = edge_sets[int(rng.integers(0, len(edge_sets)))]
+                mx_l = max(2, int(round(width * scan_frac * float(rng.uniform(0.65, 1.15))))) if active_l else 0
+                mx_r = max(2, int(round(width * scan_frac * float(rng.uniform(0.65, 1.15))))) if active_r else 0
+                my_t = max(2, int(round(height * scan_frac * float(rng.uniform(0.55, 1.05))))) if active_t else 0
+                my_b = max(2, int(round(height * scan_frac * float(rng.uniform(0.55, 1.05))))) if active_b else 0
+                bed_val = float(rng.uniform(0.10, 0.22))
+                bed_rgb = np.array([bed_val, bed_val * 0.97, bed_val * 0.93], dtype=np.float32)
+            elif border_style == "parchment_mount":
+                mx_l = max(2, int(round(width * scan_frac * float(rng.uniform(0.55, 1.15)))))
+                mx_r = max(2, int(round(width * scan_frac * float(rng.uniform(0.55, 1.15)))))
+                my_t = max(2, int(round(height * scan_frac * float(rng.uniform(0.45, 1.05)))))
+                my_b = max(2, int(round(height * scan_frac * float(rng.uniform(0.55, 1.20)))))
+                base_p = float(rng.uniform(0.56, 0.72))
+                bed_rgb = np.array([base_p, base_p * 0.94, base_p * 0.84], dtype=np.float32)
+            else:
+                # asymmetric_dark: 2-4 edges with one dominant edge strip
+                dom = int(rng.integers(0, 4))
+                scales = [float(rng.uniform(0.35, 0.95)) for _ in range(4)]
+                scales[dom] = float(rng.uniform(1.05, 1.40))
+                if float(rng.random()) < 0.45:
+                    scales[(dom + 2) % 4] = 0.0
+                mx_l = max(2, int(round(width * scan_frac * scales[0]))) if scales[0] > 0.0 else 0
+                mx_r = max(2, int(round(width * scan_frac * scales[1]))) if scales[1] > 0.0 else 0
+                my_t = max(2, int(round(height * scan_frac * scales[2]))) if scales[2] > 0.0 else 0
+                my_b = max(2, int(round(height * scan_frac * scales[3]))) if scales[3] > 0.0 else 0
+                bed_val = float(rng.uniform(0.06, 0.14))
+                bed_rgb = np.array([bed_val, bed_val * 0.98, bed_val * 0.95], dtype=np.float32)
+
+            sh_w = max(3, int(round(min(width, height) * 0.004)))
+            y_in0, y_in1 = my_t, height - my_b
+            x_in0, x_in1 = mx_l, width - mx_r
+            if y_in0 + sh_w < y_in1 and x_in0 + sh_w < x_in1:
+                for k in range(sh_w):
+                    fade = float(np.exp(-0.7 * (k + 1))) * (0.16 if border_style == "parchment_mount" else 0.22)
+                    if my_t > 0:
+                        img[my_t + k, x_in0:x_in1, :] *= np.float32(1.0 - fade)
+                    if my_b > 0:
+                        img[height - my_b - 1 - k, x_in0:x_in1, :] *= np.float32(1.0 - fade)
+                    if mx_l > 0:
+                        img[y_in0:y_in1, mx_l + k, :] *= np.float32(1.0 - fade)
+                    if mx_r > 0:
+                        img[y_in0:y_in1, width - mx_r - 1 - k, :] *= np.float32(1.0 - fade)
+            noise_sd = 0.018 if border_style == "parchment_mount" else 0.012
+            if my_t > 0:
+                img[:my_t, :, :] = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(my_t, width, 1)).astype(np.float32)
+            if my_b > 0:
+                img[height - my_b :, :, :] = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(my_b, width, 1)).astype(np.float32)
+            if mx_l > 0:
+                img[:, :mx_l, :] = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(height, mx_l, 1)).astype(np.float32)
+            if mx_r > 0:
+                img[:, width - mx_r :, :] = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(height, mx_r, 1)).astype(np.float32)
+        else:
+            mx_l = max(2, int(round(width * scan_frac * float(rng.uniform(0.70, 1.25)))))
+            mx_r = max(2, int(round(width * scan_frac * float(rng.uniform(0.70, 1.25)))))
+            my_t = max(2, int(round(height * scan_frac * float(rng.uniform(0.70, 1.25)))))
+            my_b = max(2, int(round(height * scan_frac * float(rng.uniform(0.70, 1.25)))))
+            bed_val = float(rng.uniform(0.08, 0.14))
+            bed_rgb = np.array([bed_val, bed_val * 0.98, bed_val * 0.95], dtype=np.float32)
+            # Soft paper-edge drop shadow (3-6px inside the sheet)
+            sh_w = max(3, int(round(min(width, height) * 0.004)))
+            if my_t + sh_w < height - my_b and mx_l + sh_w < width - mx_r:
+                for k in range(sh_w):
+                    fade = float(np.exp(-0.7 * (k + 1))) * 0.22
+                    img[my_t + k, mx_l : width - mx_r, :] *= np.float32(1.0 - fade)
+                    img[height - my_b - 1 - k, mx_l : width - mx_r, :] *= np.float32(1.0 - fade)
+                    img[my_t : height - my_b, mx_l + k, :] *= np.float32(1.0 - fade)
+                    img[my_t : height - my_b, width - mx_r - 1 - k, :] *= np.float32(1.0 - fade)
+            # Fill outer scanner-bed margins with dark matte texture
+            bed_noise_t = rng.normal(0.0, 0.012, size=(my_t, width, 1)).astype(np.float32)
+            bed_noise_b = rng.normal(0.0, 0.012, size=(my_b, width, 1)).astype(np.float32)
+            bed_noise_l = rng.normal(0.0, 0.012, size=(height, mx_l, 1)).astype(np.float32)
+            bed_noise_r = rng.normal(0.0, 0.012, size=(height, mx_r, 1)).astype(np.float32)
+            img[:my_t, :, :] = bed_rgb[None, None, :] + bed_noise_t
+            img[height - my_b :, :, :] = bed_rgb[None, None, :] + bed_noise_b
+            img[:, :mx_l, :] = bed_rgb[None, None, :] + bed_noise_l
+            img[:, width - mx_r :, :] = bed_rgb[None, None, :] + bed_noise_r
 
     return np.clip(img, 0.0, 1.0).astype(np.float32, copy=False)
 
