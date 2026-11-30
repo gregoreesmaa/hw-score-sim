@@ -467,6 +467,7 @@ class ScribeSampler:
         dense_archival: bool = False,
         archival_layout: Optional[str] = None,
         archival_diversity: bool = False,
+        scan_ink: bool = False,
         scanner_margin_frac: Optional[float] = None,
     ) -> None:
         if preset not in DIFFICULTY_PRESETS:
@@ -506,6 +507,7 @@ class ScribeSampler:
             archival_layout.strip().lower() if archival_layout is not None else None
         )
         self.archival_diversity: bool = bool(archival_diversity)
+        self.scan_ink: bool = bool(scan_ink)
         self.scanner_margin_frac: Optional[float] = (
             float(np.clip(scanner_margin_frac, 0.0, 0.05)) if scanner_margin_frac is not None else None
         )
@@ -663,6 +665,10 @@ class ScribeSampler:
                 resolved["verso_bleed_alpha"] = vb_amt
                 resolved["verso_bleed_invert"] = True
 
+        if self.scan_ink:
+            from .profile_resolver import apply_scan_ink_profile
+
+            resolved = apply_scan_ink_profile(resolved)
         if self.verso_bleed is not None:
             resolved["verso_bleed_alpha"] = self.verso_bleed
             if self.verso_bleed > 0.0:

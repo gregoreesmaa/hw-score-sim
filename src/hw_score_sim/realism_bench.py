@@ -1376,6 +1376,7 @@ def _train_and_eval_cnn_kfold(
     source_images: Sequence[Image.Image] | None = None,
     gradcam_dir: Path | None = None,
     gradcam_prefix: str = "sample",
+    return_oof: bool = False,
 ) -> dict[str, Any]:
     """Train a binary CNN with strict group K-fold CV, telemetry, and bilateral Grad-CAM."""
     torch, nn, _ = _require_torch()
@@ -1542,7 +1543,9 @@ def _train_and_eval_cnn_kfold(
                     }
                 )
 
+        extra_oof: dict[str, Any] = {"oof_logits": oof_logits.tolist()} if return_oof else {}
         return {
+            **extra_oof,
             "roc_auc": float(pooled_auc),
             "pooled_oof_auc": float(pooled_auc),
             "auc_mean": float(auc_mean),

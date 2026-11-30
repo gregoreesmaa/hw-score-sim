@@ -520,6 +520,16 @@ ARCHIVAL_LAYOUT_PROFILES: Tuple[str, ...] = (
     "rushed_sketch_10",
 )
 
+# v0.9 condensed 11-18 staff layouts (selected explicitly or via scan-ink pipelines; never by default picks).
+COMPACT_ARCHIVAL_LAYOUT_PROFILES: Tuple[str, ...] = (
+    "compact_oblong_12",
+    "compact_12",
+    "compact_14",
+    "compact_16",
+    "compact_18",
+)
+ALL_ARCHIVAL_LAYOUT_PROFILES: Tuple[str, ...] = ARCHIVAL_LAYOUT_PROFILES + COMPACT_ARCHIVAL_LAYOUT_PROFILES
+
 _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
     "oblong_10": {
         "target_staves": 10,
@@ -581,6 +591,56 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "rastrum_curve_var": (0.04, 0.12),
         "sp_divisor": 7.4,
     },
+    "compact_12": {
+        "target_staves": 12,
+        "margin_x": (0.030, 0.050),
+        "margin_y": (0.030, 0.045),
+        "bar_width_var": (0.20, 0.34),
+        "bars_per_sys": 7,
+        "barline_overshoot_sp": (0.26, 0.50),
+        "rastrum_curve_var": (0.08, 0.22),
+        "sp_divisor": 9.0,
+    },
+    "compact_oblong_12": {
+        "target_staves": 11,
+        "margin_x": (0.030, 0.050),
+        "margin_y": (0.030, 0.045),
+        "bar_width_var": (0.20, 0.34),
+        "bars_per_sys": 7,
+        "barline_overshoot_sp": (0.26, 0.50),
+        "rastrum_curve_var": (0.08, 0.22),
+        "sp_divisor": 8.8,
+    },
+    "compact_14": {
+        "target_staves": 14,
+        "margin_x": (0.030, 0.050),
+        "margin_y": (0.028, 0.042),
+        "bar_width_var": (0.20, 0.35),
+        "bars_per_sys": 7,
+        "barline_overshoot_sp": (0.26, 0.52),
+        "rastrum_curve_var": (0.08, 0.24),
+        "sp_divisor": 9.2,
+    },
+    "compact_16": {
+        "target_staves": 16,
+        "margin_x": (0.028, 0.048),
+        "margin_y": (0.026, 0.040),
+        "bar_width_var": (0.22, 0.35),
+        "bars_per_sys": 7,
+        "barline_overshoot_sp": (0.28, 0.54),
+        "rastrum_curve_var": (0.10, 0.26),
+        "sp_divisor": 9.5,
+    },
+    "compact_18": {
+        "target_staves": 18,
+        "margin_x": (0.026, 0.046),
+        "margin_y": (0.024, 0.038),
+        "bar_width_var": (0.22, 0.35),
+        "bars_per_sys": 8,
+        "barline_overshoot_sp": (0.28, 0.56),
+        "rastrum_curve_var": (0.10, 0.28),
+        "sp_divisor": 9.8,
+    },
     "rushed_sketch_10": {
         "target_staves": 10,
         "margin_x": (0.034, 0.054),
@@ -617,11 +677,11 @@ def apply_dense_archival_profile(
     else:
         prof_name = str(layout_profile).strip().lower()
         if prof_name not in _ARCHIVAL_LAYOUT_SPECS:
-            valid = ", ".join(ARCHIVAL_LAYOUT_PROFILES)
+            valid = ", ".join(ALL_ARCHIVAL_LAYOUT_PROFILES)
             raise ValueError(f"Unknown archival layout_profile {layout_profile!r}. Valid: {valid}")
 
     spec = _ARCHIVAL_LAYOUT_SPECS[prof_name]
-    staves = int(np.clip(target_staves if target_staves is not None else spec["target_staves"], 8, 14))
+    staves = int(np.clip(target_staves if target_staves is not None else spec["target_staves"], 8, 20))
 
     def _lerp_u(lo: float, hi: float, dom: str) -> float:
         return round(float(lo + (hi - lo) * _u01(dom, name, era)), 4)
@@ -631,6 +691,7 @@ def apply_dense_archival_profile(
     out["target_staves_per_page"] = staves
     out["dense_archival_sp_divisor"] = float(spec["sp_divisor"])
     out["dense_archival_bars_per_sys"] = int(spec["bars_per_sys"])
+    out["dense_archival_fill_page"] = bool(prof_name.startswith("compact_"))
     out["dense_fill_blank_staves"] = bool(out.get("dense_fill_blank_staves", True))
 
     mx_lo, mx_hi = spec["margin_x"]
@@ -669,6 +730,71 @@ def apply_dense_archival_profile(
     elif "scanner_margin_frac" not in out or out["scanner_margin_frac"] is None:
         out["scanner_margin_frac"] = _lerp_u(0.012, 0.032, "da_scan")
 
+    return out
+
+
+def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = None) -> Dict[str, Any]:
+    """Bold, high-contrast, crisp-edged pen profile typical of archival IIIF scans (v0.9).
+
+    Real digitized manuscripts show dark, thick pen strokes, dark staff lines, bright
+    paper and almost no verso show-through; thin / faint / blurry strokes are
+    classifier-trivial. ``bold`` in [0, 1] (default: deterministic per style) scales
+    how far ink, stroke weight, notehead mass and sharpness are pushed.
+
+    Returns a new style dict without mutating ``style``.
+    """
+    out = dict(style or {})
+    name = str(out.get("name", "unnamed"))
+    era = str(out.get("era", "classical"))
+    b = float(np.clip(_u01("sc_bold", name, era) if bold is None else bold, 0.0, 1.0))
+    first_pass = out.get("scan_ink_profile") is None
+
+    def _g(key: str, default: float) -> float:
+        v = out.get(key)
+        return float(default if v is None else v)
+
+    def _lerp(lo: float, hi: float) -> float:
+        return round(float(lo + (hi - lo) * b), 4)
+
+    base = np.asarray(out.get("ink_rgb") or (0.2, 0.15, 0.12), dtype=np.float64)[:3]
+    target = np.asarray((0.02 + 0.025 * _u01("sc_ir", name, era), 0.016 + 0.022 * _u01("sc_ig", name, era),
+                         0.012 + 0.018 * _u01("sc_ib", name, era)), dtype=np.float64)
+    # Per-channel ceilings (idempotent: re-applying never darkens further).
+    out["ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(base, target + 0.05 * (1.0 - b)))
+    st = np.asarray(out.get("staff_ink_rgb") or (0.4, 0.33, 0.28), dtype=np.float64)[:3]
+    out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(st, target * 1.35 + 0.04 * (1.0 - b)))
+    out["stroke_scale"] = round(float(max(_g("stroke_scale", 1.0), _lerp(1.15, 1.50))), 4)
+    out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.96, 1.0))), 4)
+    out["opacity"] = out["stroke_opacity"]
+    out["staff_line_width_ratio"] = _lerp(0.135, 0.175)
+    out["staff_line_weight_profile"] = "uniform"
+    out["notehead_scale"] = round(float(max(_g("notehead_scale", 1.0), _lerp(0.95, 1.15))), 4)
+    out["notehead_fill_density"] = round(float(max(_g("notehead_fill_density", 0.8), _lerp(0.90, 0.99))), 4)
+    out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.45, 0.75))), 4)
+    out["edge_crispness"] = round(float(max(_g("edge_crispness", 0.0), _lerp(0.68, 0.94))), 4)
+    out["ink_dropout"] = round(float(min(_g("ink_dropout", 0.0), _lerp(0.010, 0.003))), 4)
+    out["ink_feather"] = round(float(min(_g("ink_feather", 0.12), _lerp(0.09, 0.04))), 4)
+    # Suppress show-through blotches and keep the sheet bright/clean like a flatbed or copy-stand scan.
+    out["bleed_through"] = 0.0
+    for _k, _cap in (("stain_prob", 0.04), ("eraser_smudge_prob", 0.04), ("foxing_cluster_prob", 0.12),
+                     ("ink_blot_prob", 0.05), ("palm_smear_prob", 0.03), ("fold_crease_prob", 0.10),
+                     ("margin_annotations_prob", 0.10)):
+        out[_k] = round(float(min(_g(_k, 0.0), _cap)), 4)
+    cream = np.asarray((0.935 + 0.04 * _u01("sc_pr", name, era), 0.905 + 0.04 * _u01("sc_pg", name, era),
+                        0.825 + 0.06 * _u01("sc_pb", name, era)), dtype=np.float64)
+    if first_pass:
+        pap = np.asarray(out.get("paper_rgb") or cream, dtype=np.float64)[:3]
+        out["paper_rgb"] = tuple(round(float(v), 4) for v in np.clip(pap * 0.25 + cream * 0.75, 0.0, 1.0))
+    out["verso_bleed_strength"] = 0.0
+    out["verso_bleed_alpha"] = None
+    out["paper_mottle"] = round(float(min(_g("paper_mottle", 0.0), 0.035)), 4)
+    out["scanner_margin_frac"] = round(float(0.0015 + 0.009 * _u01("sc_sm", name, era)), 4)
+    # Real rastrum ruling is straight and near-parallel at page scale; keep line pitch resolvable.
+    for _k, _cap in (("rastrum_wobble", 0.28), ("staff_curve_px", 0.45), ("staff_slope_deg", 0.08),
+                     ("sp_jitter_frac", 0.008), ("rastrum_curve_var", 0.04)):
+        if _k in out and out[_k] is not None:
+            out[_k] = round(float(np.clip(out[_k], -_cap if _k == "staff_slope_deg" else 0.0, _cap)), 4)
+    out["scan_ink_profile"] = round(b, 4)
     return out
 
 

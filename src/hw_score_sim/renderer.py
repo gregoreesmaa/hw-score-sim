@@ -156,7 +156,7 @@ def layout_score_pages(
         # Uniform pre-ruled archival grid (e.g. 12 staves on landscape quartet sheet):
         # minimal/zero extra white gap between consecutive systems so <sys> boundaries
         # are signaled by left-margin braces alone.
-        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 16))
+        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 20))
         staff_step = avail_h / float(target_staves)
         sp = float(np.clip(staff_step / 8.0, 5.5, 18.0))
         staff_h = 4.0 * sp
@@ -168,10 +168,10 @@ def layout_score_pages(
     elif is_dense_archival:
         # Dense archival manuscript layout (8-14 staves/page, oblong or portrait):
         # matches real archival staff-spacing (~6-9 px at 1024px) and high ink density.
-        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 8), 14))
+        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 8), 20))
         staff_step = avail_h / float(target_staves)
-        sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 7.4), 6.2, 8.8))
-        sp = float(np.clip(staff_step / sp_div, 5.5, 16.5))
+        sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 7.4), 6.2, 11.0))
+        sp = float(np.clip(staff_step / sp_div, 4.6 if bool(style.get("dense_archival_fill_page", False)) else 5.5, 16.5))
         staff_h = 4.0 * sp
         base_gap = max(2.0 * sp, staff_step - staff_h)
         intra_gap = (base_gap * 0.92) if n_staves > 1 else 0.0
@@ -195,6 +195,10 @@ def layout_score_pages(
         bars_per_sys_default = 6 if n_staves >= 2 else 7
     elif is_dense_archival:
         bars_per_sys_default = int(np.clip(style.get("dense_archival_bars_per_sys", 6 if n_staves >= 2 else 7), 4, 9))
+        if bool(style.get("dense_archival_fill_page", False)):
+            # v0.9: short scores are spread so systems fill the sheet (real pages carry music on nearly every staff).
+            cap_sys = max(1, int(np.clip(style.get("target_staves_per_page", 12), 8, 20)) // max(1, n_staves) - 1)
+            bars_per_sys_default = int(np.clip(min(bars_per_sys_default, math.ceil(max(1, total_measures) / cap_sys)), 2, 9))
     elif is_hist_clean:
         bars_per_sys_default = 6 if n_staves >= 2 else 7
     else:
@@ -354,7 +358,7 @@ def layout_score_pages(
                     break
             elif (is_dense_landscape or is_dense_archival) and bool(style.get("dense_fill_blank_staves", True)):
                 placed_staves = sum(len(s.staves) for s in systems)
-                target_staves_dl = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 16))
+                target_staves_dl = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 20))
                 if placed_staves < target_staves_dl:
                     if not _append_blank_staff():
                         break
@@ -395,7 +399,7 @@ def layout_score_pages(
             if not _append_blank_staff():
                 break
     elif (is_dense_landscape or is_dense_archival) and bool(style.get("dense_fill_blank_staves", True)):
-        target_staves_dl = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 16))
+        target_staves_dl = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 20))
         while sum(len(s.staves) for s in systems) < target_staves_dl:
             if not _append_blank_staff():
                 break
@@ -1399,6 +1403,10 @@ def render_score_handwritten(
             scanner_margin_frac=eff_scan_margin,
             clean_paper=clean_paper,
         )
+    if raw_style.get("scan_ink_profile") is not None:
+        style = profile_resolver.apply_scan_ink_profile(style, bold=float(raw_style["scan_ink_profile"]))
+        if clean_paper:
+            style["scanner_margin_frac"] = 0.0
     if eff_verso_bleed is not None and not clean_paper:
         vb = float(np.clip(eff_verso_bleed, 0.0, 0.30))
         style["verso_bleed_alpha"] = vb
