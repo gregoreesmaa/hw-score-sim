@@ -135,13 +135,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--archival-layout",
         default=None,
-        help="Explicit archival layout profile (e.g. dense_quartet, dense_archival_16, dense_archival_18, compact_14, oblong_12)",
+        help="Explicit archival layout profile (e.g. dense_quartet, dense_archival_16, dense_archival_18, faint_sepia_bleed, compact_14, oblong_12)",
     )
     parser.add_argument(
         "--ink-contrast-mode",
-        choices=("default", "bold", "faint_sepia", "pencil_hairline"),
+        choices=("default", "bold", "faint_sepia", "pencil_hairline", "faint_sepia_bleed"),
         default="default",
-        help="Ink contrast regime: default, bold (high-contrast scan ink), faint_sepia, or pencil_hairline",
+        help="Ink contrast regime: default, bold (high-contrast scan ink), faint_sepia, pencil_hairline, or faint_sepia_bleed",
     )
     parser.add_argument(
         "--scanner-border-mode",

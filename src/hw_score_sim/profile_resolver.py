@@ -538,6 +538,7 @@ ALL_ARCHIVAL_LAYOUT_PROFILES: Tuple[str, ...] = (
     ARCHIVAL_LAYOUT_PROFILES
     + COMPACT_ARCHIVAL_LAYOUT_PROFILES
     + DENSE_ARCHIVAL_LAYOUT_PROFILES
+    + ("faint_sepia_bleed",)
 )
 
 _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
@@ -694,6 +695,17 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "rastrum_curve_var": (0.14, 0.28),
         "sp_divisor": 7.0,
     },
+    "faint_sepia_bleed": {
+        "target_staves": 12,
+        "margin_x": (0.036, 0.056),
+        "margin_y": (0.034, 0.052),
+        "bar_width_var": (0.18, 0.32),
+        "bars_per_sys": 6,
+        "barline_overshoot_sp": (0.22, 0.44),
+        "rastrum_curve_var": (0.06, 0.16),
+        "sp_divisor": 8.6,
+        "hairline_ink_mode": "faint_sepia_bleed",
+    },
 }
 
 
@@ -775,6 +787,13 @@ def apply_dense_archival_profile(
     elif "scanner_margin_frac" not in out or out["scanner_margin_frac"] is None:
         out["scanner_margin_frac"] = _lerp_u(0.012, 0.032, "da_scan")
 
+    if spec.get("hairline_ink_mode"):
+        out = apply_hairline_ink_profile(
+            out,
+            mode=str(spec["hairline_ink_mode"]),
+            clean_paper=clean_paper,
+        )
+
     return out
 
 
@@ -845,7 +864,7 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     return out
 
 
-HAIRLINE_INK_MODES: Tuple[str, ...] = ("faint_sepia", "pencil_hairline")
+HAIRLINE_INK_MODES: Tuple[str, ...] = ("faint_sepia", "pencil_hairline", "faint_sepia_bleed")
 SCANNER_BORDER_MODES: Tuple[str, ...] = ("none", "subtle_edge", "asymmetric_dark", "parchment_mount")
 
 
@@ -855,15 +874,18 @@ def apply_hairline_ink_profile(
     mode: str = "faint_sepia",
     clean_paper: bool = False,
 ) -> Dict[str, Any]:
-    """Faint sepia & pencil hairline ink contrast profile (v0.9.1).
+    """Faint sepia & pencil hairline ink contrast profile (v0.9.1 / v0.9.2).
 
     Targets real historical manuscripts with delicate, low-contrast ink strokes
-    (interior ``p50-p5`` roughly ``40–100`` in 8-bit grayscale) while preserving
+    (interior ``p50-p5`` roughly ``35–100`` in 8-bit grayscale) while preserving
     continuous staff lines and crisp, readable noteheads.
 
     Modes:
       - ``"faint_sepia"``: faded warm brown iron-gall / sepia ink with fine quill nib.
       - ``"pencil_hairline"``: light graphite pencil strokes with subtle paper grain.
+      - ``"faint_sepia_bleed"``: v0.9.2 hairline iron-gall sepia (0.6–1.1 px strokes,
+        interior ``p50-p5`` ~35–80) on warm parchment paper with horizontally mirrored,
+        slightly blurred low-opacity (0.06–0.16) verso bleed-through.
 
     Returns a new style dict without mutating ``style``.
     """
@@ -909,6 +931,51 @@ def apply_hairline_ink_profile(
             g_p = float(r_p - (0.035 + 0.025 * _u01("hl_pg", name, era)))
             b_p = float(r_p - (0.10 + 0.06 * _u01("hl_pb", name, era)))
             out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
+    elif norm_mode == "faint_sepia_bleed":
+        # v0.9.2 hairline iron-gall sepia (0.6-1.1 px strokes, warm brown-sepia RGB, p50-p5 ~35-80)
+        ink_r = float(0.34 + 0.11 * u_tone)
+        ink_g = float(0.25 + 0.09 * u_tone)
+        ink_b = float(0.17 + 0.07 * u_tone)
+        out["ink_rgb"] = (round(ink_r, 4), round(ink_g, 4), round(ink_b, 4))
+        out["staff_ink_rgb"] = (
+            round(float(np.clip(ink_r + 0.08, 0.42, 0.56)), 4),
+            round(float(np.clip(ink_g + 0.08, 0.33, 0.46)), 4),
+            round(float(np.clip(ink_b + 0.07, 0.24, 0.36)), 4),
+        )
+        out["stroke_scale"] = _lerp_u(0.72, 0.90, "hl_bsw")
+        out["stroke_opacity"] = _lerp_u(0.76, 0.88, "hl_bop")
+        out["opacity"] = out["stroke_opacity"]
+        out["staff_line_width_ratio"] = _lerp_u(0.072, 0.102, "hl_bslw")
+        out["staff_line_min_px"] = 0.65
+        out["staff_line_max_px"] = 1.1
+        out["staff_line_weight_profile"] = "uniform"
+        out["staff_dry_skip_prob"] = 0.0
+        out["staff_lr_fade"] = _lerp_u(0.0, 0.08, "hl_blrf")
+        out["notehead_scale"] = _lerp_u(0.88, 1.00, "hl_bnhs")
+        out["notehead_fill_density"] = _lerp_u(0.92, 0.98, "hl_bnhf")
+        out["ink_dropout"] = _lerp_u(0.015, 0.050, "hl_bdrop")
+        out["ink_feather"] = _lerp_u(0.04, 0.09, "hl_bfth")
+        out["ink_mass"] = _lerp_u(0.16, 0.32, "hl_bmass")
+        out["edge_crispness"] = _lerp_u(0.45, 0.70, "hl_bcrisp")
+        out["nib_min_ratio"] = _lerp_u(0.24, 0.38, "hl_bnib")
+        if not clean_paper:
+            r_p = float(0.87 + 0.05 * u_pap)
+            g_p = float(r_p - (0.045 + 0.025 * _u01("hl_bpg", name, era)))
+            b_p = float(r_p - (0.12 + 0.06 * _u01("hl_bpb", name, era)))
+            out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
+            out["paper_type"] = "aged_rag" if _u01("hl_bpt", name, era) < 0.55 else "cream_manuscript"
+            out["paper_grain"] = _lerp_u(0.05, 0.09, "hl_bgrain")
+            out["paper_mottle"] = _lerp_u(0.04, 0.08, "hl_bmot")
+            vb_alpha = _lerp_u(0.06, 0.16, "hl_bvb")
+            out["verso_bleed_alpha"] = vb_alpha
+            out["verso_bleed_invert"] = True
+            out["verso_bleed_blur_px"] = _lerp_u(1.4, 2.2, "hl_bvbl")
+            out["bleed_through"] = vb_alpha
+            out["verso_bleed_strength"] = 0.0
+        else:
+            out["bleed_through"] = 0.0
+            out["verso_bleed_strength"] = 0.0
+            out["verso_bleed_alpha"] = None
     else:
         g_val = float(0.25 + 0.13 * u_tone)
         out["ink_rgb"] = (round(g_val, 4), round(min(0.45, g_val + 0.01), 4), round(min(0.47, g_val + 0.02), 4))
@@ -933,10 +1000,11 @@ def apply_hairline_ink_profile(
             b_p = float(r_p - (0.065 + 0.04 * _u01("hl_ppb", name, era)))
             out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
 
-    out["bleed_through"] = 0.0
-    out["verso_bleed_strength"] = 0.0
-    out["verso_bleed_alpha"] = None
-    out["paper_mottle"] = round(float(min(float(out.get("paper_mottle", 0.05)), 0.055)), 4)
+    if norm_mode != "faint_sepia_bleed":
+        out["bleed_through"] = 0.0
+        out["verso_bleed_strength"] = 0.0
+        out["verso_bleed_alpha"] = None
+        out["paper_mottle"] = round(float(min(float(out.get("paper_mottle", 0.05)), 0.055)), 4)
     for _k, _cap in (("rastrum_wobble", 0.35), ("staff_curve_px", 0.55), ("staff_slope_deg", 0.10),
                      ("sp_jitter_frac", 0.010), ("rastrum_curve_var", 0.05)):
         if _k in out and out[_k] is not None:

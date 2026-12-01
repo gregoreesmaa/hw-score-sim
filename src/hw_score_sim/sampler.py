@@ -490,16 +490,16 @@ class ScribeSampler:
         if sepia_mode is not None and sepia_mode.strip().lower() not in ("none", "aged", "faint_thin"):
             raise ValueError(f"sepia_mode must be 'none', 'aged', or 'faint_thin', got {sepia_mode!r}")
         if ink_contrast_mode is not None and ink_contrast_mode.strip().lower() not in (
-            "mixed", "bold", "faint_sepia", "pencil_hairline",
+            "mixed", "bold", "faint_sepia", "pencil_hairline", "faint_sepia_bleed",
         ):
             raise ValueError(
-                f"ink_contrast_mode must be 'mixed', 'bold', 'faint_sepia', or 'pencil_hairline', got {ink_contrast_mode!r}"
+                f"ink_contrast_mode must be 'mixed', 'bold', 'faint_sepia', 'pencil_hairline', or 'faint_sepia_bleed', got {ink_contrast_mode!r}"
             )
         if archival_preset is not None and archival_preset.strip().lower() not in (
-            "archival_v091", "dense_quartet", "dense_archival",
+            "archival_v091", "v091_archival", "dense_quartet", "dense_archival", "faint_sepia_bleed",
         ):
             raise ValueError(
-                f"archival_preset must be 'archival_v091', 'dense_quartet', or 'dense_archival', got {archival_preset!r}"
+                f"archival_preset must be 'archival_v091', 'v091_archival', 'dense_quartet', 'dense_archival', or 'faint_sepia_bleed', got {archival_preset!r}"
             )
 
         self.preset: str = preset
@@ -539,20 +539,29 @@ class ScribeSampler:
         self.archival_preset: Optional[str] = (
             archival_preset.strip().lower() if archival_preset is not None else None
         )
+        if self.archival_preset == "v091_archival":
+            self.archival_preset = "archival_v091"
         if self.archival_preset is not None:
-            self.archival_diversity = True
-            self.scan_ink = True
-            if self.ink_contrast_mode is None:
-                self.ink_contrast_mode = "mixed"
-            if self.scanner_border_prob is None:
-                self.scanner_border_prob = 0.28
-            if self.bottom_blank_staves_prob is None:
-                self.bottom_blank_staves_prob = 0.28
-            if self.archival_preset == "dense_quartet" and self.archival_layout is None:
-                self.archival_layout = "dense_quartet"
+            if self.archival_preset == "faint_sepia_bleed":
                 self.dense_archival = True
-            elif self.archival_preset == "dense_archival":
-                self.dense_archival = True
+                if self.archival_layout is None:
+                    self.archival_layout = "faint_sepia_bleed"
+                if self.ink_contrast_mode is None:
+                    self.ink_contrast_mode = "faint_sepia_bleed"
+            else:
+                self.archival_diversity = True
+                self.scan_ink = True
+                if self.ink_contrast_mode is None:
+                    self.ink_contrast_mode = "mixed"
+                if self.scanner_border_prob is None:
+                    self.scanner_border_prob = 0.28
+                if self.bottom_blank_staves_prob is None:
+                    self.bottom_blank_staves_prob = 0.28
+                if self.archival_preset == "dense_quartet" and self.archival_layout is None:
+                    self.archival_layout = "dense_quartet"
+                    self.dense_archival = True
+                elif self.archival_preset == "dense_archival":
+                    self.dense_archival = True
 
     def set_preset(self, preset: str) -> ScribeSampler:
         """Switch to a named difficulty preset and clear any continuous difficulty override."""
@@ -651,12 +660,13 @@ class ScribeSampler:
             from .profile_resolver import (
                 ARCHIVAL_LAYOUT_PROFILES,
                 apply_dense_archival_profile,
+                apply_hairline_ink_profile,
                 apply_sepia_archival_profile,
             )
 
             # Broad multi-regime archival diversity across ink, paper, nib, verso bleed & dense layout
             u_reg = float(rng.random())
-            if u_reg < 0.35:
+            if u_reg < 0.30:
                 # High-contrast dark iron-gall fair copy
                 resolved["ink_rgb"] = (
                     round(float(rng.uniform(0.05, 0.14)), 4),
@@ -670,12 +680,12 @@ class ScribeSampler:
                 )
                 resolved["edge_crispness"] = round(float(rng.uniform(0.55, 0.90)), 4)
                 resolved["ink_mass"] = round(float(rng.uniform(0.32, 0.72)), 4)
-            elif u_reg < 0.62:
+            elif u_reg < 0.56:
                 # Aged oxidized sepia archival
                 resolved = apply_sepia_archival_profile(resolved, mode="aged")
                 resolved["edge_crispness"] = round(float(rng.uniform(0.35, 0.75)), 4)
                 resolved["ink_mass"] = round(float(rng.uniform(0.25, 0.60)), 4)
-            elif u_reg < 0.78:
+            elif u_reg < 0.74:
                 # Light / faded graphite pencil sketch
                 g_val = float(rng.uniform(0.26, 0.42))
                 resolved["ink_rgb"] = (round(g_val, 4), round(g_val + 0.01, 4), round(g_val + 0.02, 4))
@@ -686,9 +696,8 @@ class ScribeSampler:
                 resolved["edge_crispness"] = round(float(rng.uniform(0.15, 0.45)), 4)
                 resolved["ink_mass"] = round(float(rng.uniform(0.05, 0.22)), 4)
             else:
-                # Faint thin-stroke sepia archival
-                resolved = apply_sepia_archival_profile(resolved, mode="faint_thin")
-                resolved["edge_crispness"] = round(float(rng.uniform(0.30, 0.70)), 4)
+                # v0.9.2 faint iron-gall sepia + verso bleed-through (~26% share)
+                resolved = apply_hairline_ink_profile(resolved, mode="faint_sepia_bleed")
 
             resolved["nib_angle_deg"] = round(float(rng.uniform(25.0, 55.0)), 2)
             resolved["nib_anisotropy"] = round(float(rng.uniform(0.30, 0.85)), 4)
@@ -721,7 +730,7 @@ class ScribeSampler:
                     scanner_margin_frac=self.scanner_margin_frac,
                 )
 
-            if self.verso_bleed is None and float(rng.random()) < 0.55:
+            if self.verso_bleed is None and resolved.get("verso_bleed_alpha") is None and float(rng.random()) < 0.55:
                 vb_amt = round(float(rng.uniform(0.08, 0.26)), 4)
                 resolved["verso_bleed_alpha"] = vb_amt
                 resolved["verso_bleed_invert"] = True
@@ -734,7 +743,7 @@ class ScribeSampler:
             from .profile_resolver import apply_scan_ink_profile
 
             resolved = apply_scan_ink_profile(resolved)
-        elif eff_ink_mode in ("faint_sepia", "pencil_hairline"):
+        elif eff_ink_mode in ("faint_sepia", "pencil_hairline", "faint_sepia_bleed"):
             from .profile_resolver import apply_hairline_ink_profile
 
             resolved = apply_hairline_ink_profile(resolved, mode=eff_ink_mode)
@@ -742,10 +751,12 @@ class ScribeSampler:
             from .profile_resolver import apply_hairline_ink_profile, apply_scan_ink_profile
 
             u_ic = float(rng.random())
-            if u_ic < 0.38:
+            if u_ic < 0.26:
+                resolved = apply_hairline_ink_profile(resolved, mode="faint_sepia_bleed")
+            elif u_ic < 0.45:
                 hl_mode = "faint_sepia" if float(rng.random()) < 0.55 else "pencil_hairline"
                 resolved = apply_hairline_ink_profile(resolved, mode=hl_mode)
-            elif u_ic < 0.62:
+            elif u_ic < 0.65:
                 # Medium warm iron-gall contrast (interior p50-p5 roughly 85-135)
                 resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.10, 0.35)))
                 m_r = float(rng.uniform(0.12, 0.22))

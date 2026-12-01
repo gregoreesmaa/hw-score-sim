@@ -247,7 +247,12 @@ def make_manuscript_paper(
                 ghost_flipped = np.roll(ghost_flipped, shift=v_shift, axis=0)
         ghost_u8 = np.ascontiguousarray(np.clip(ghost_flipped, 0.0, 1.0) * 255.0, dtype=np.uint8)
         from PIL import ImageFilter
-        pil_g = Image.fromarray(ghost_u8, mode="L").filter(ImageFilter.BoxBlur(1.2))
+        verso_blur_cfg = style.get("verso_bleed_blur_px")
+        if verso_blur_cfg is not None:
+            blur_r = float(np.clip(float(verso_blur_cfg), 0.5, 4.0))
+            pil_g = Image.fromarray(ghost_u8, mode="L").filter(ImageFilter.GaussianBlur(radius=blur_r))
+        else:
+            pil_g = Image.fromarray(ghost_u8, mode="L").filter(ImageFilter.BoxBlur(1.2))
         ghost = np.asarray(pil_g.resize((int(width), int(height)), Image.BILINEAR), dtype=np.float32) * np.float32(1.0 / 255.0)
         verso_rgb = np.clip(ink_rgb * 0.65 + np.array([0.24, 0.20, 0.15], dtype=np.float32), 0.0, 1.0)
         if has_explicit_verso:

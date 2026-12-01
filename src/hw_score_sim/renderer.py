@@ -1426,10 +1426,14 @@ def render_score_handwritten(
             scanner_margin_frac=eff_scan_margin,
             clean_paper=clean_paper,
         )
-    eff_ink_contrast = ink_contrast_mode if ink_contrast_mode is not None else raw_style.get("hairline_ink_mode")
+    eff_ink_contrast = (
+        ink_contrast_mode
+        if ink_contrast_mode is not None
+        else (raw_style.get("hairline_ink_mode") or style.get("hairline_ink_mode"))
+    )
     if eff_ink_contrast is not None:
         eff_ink_contrast = str(eff_ink_contrast).strip().lower()
-    if eff_ink_contrast in ("faint_sepia", "pencil_hairline"):
+    if eff_ink_contrast in profile_resolver.HAIRLINE_INK_MODES:
         style = profile_resolver.apply_hairline_ink_profile(
             style,
             mode=eff_ink_contrast,
@@ -1455,6 +1459,8 @@ def render_score_handwritten(
         style["verso_bleed_alpha"] = vb
         if vb > 0.0:
             style["verso_bleed_invert"] = True
+        else:
+            style["bleed_through"] = 0.0
     if scanner_margin_frac is not None and not clean_paper:
         max_sm = 0.08 if str(style.get("scanner_border_mode") or "none").strip().lower() != "none" else 0.05
         style["scanner_margin_frac"] = round(float(np.clip(scanner_margin_frac, 0.0, max_sm)), 4)
@@ -1568,7 +1574,11 @@ def render_score_handwritten(
             st_lay.ctrl_pts = ctrl_pts
             staff_curves.append((y_fn_2, ctrl_pts, sp_eff))
 
-            staff_lw = max(1.0, sp_eff * staff_lw_ratio * stroke_scale)
+            min_staff_lw = float(style.get("staff_line_min_px", 1.0))
+            max_staff_lw = style.get("staff_line_max_px")
+            staff_lw = max(min_staff_lw, sp_eff * staff_lw_ratio * stroke_scale)
+            if max_staff_lw is not None:
+                staff_lw = min(staff_lw, float(max_staff_lw))
             draw_staff_rgb = staff_ink_rgb
             if sys_lay.is_blank_prerule:
                 draw_staff_rgb = tuple(
