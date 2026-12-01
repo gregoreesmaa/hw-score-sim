@@ -534,10 +534,17 @@ DENSE_ARCHIVAL_LAYOUT_PROFILES: Tuple[str, ...] = (
     "dense_archival_16",
     "dense_archival_18",
 )
+# v0.9.8 larger-scale 6-8 staff & oblong-landscape archival layouts (sp_1024 ~ 9-14 px).
+LARGE_ARCHIVAL_LAYOUT_PROFILES: Tuple[str, ...] = (
+    "archival_oblong_6",
+    "archival_oblong_8",
+    "archival_portrait_8",
+)
 ALL_ARCHIVAL_LAYOUT_PROFILES: Tuple[str, ...] = (
     ARCHIVAL_LAYOUT_PROFILES
     + COMPACT_ARCHIVAL_LAYOUT_PROFILES
     + DENSE_ARCHIVAL_LAYOUT_PROFILES
+    + LARGE_ARCHIVAL_LAYOUT_PROFILES
     + ("faint_sepia_bleed",)
 )
 
@@ -706,7 +713,76 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "sp_divisor": 9.8,
         "hairline_ink_mode": "faint_sepia_bleed",
     },
+    "archival_oblong_6": {
+        "target_staves": 6,
+        "margin_x": (0.044, 0.066),
+        "margin_y": (0.044, 0.066),
+        "bar_width_var": (0.18, 0.32),
+        "bars_per_sys": 5,
+        "barline_overshoot_sp": (0.22, 0.42),
+        "rastrum_curve_var": (0.06, 0.16),
+        "sp_divisor": 5.4,
+        "sp_ceil_1024": 14.4,
+        "landscape": True,
+    },
+    "archival_oblong_8": {
+        "target_staves": 8,
+        "margin_x": (0.040, 0.062),
+        "margin_y": (0.040, 0.060),
+        "bar_width_var": (0.18, 0.32),
+        "bars_per_sys": 6,
+        "barline_overshoot_sp": (0.24, 0.44),
+        "rastrum_curve_var": (0.06, 0.18),
+        "sp_divisor": 6.2,
+        "sp_ceil_1024": 13.6,
+        "landscape": True,
+    },
+    "archival_portrait_8": {
+        "target_staves": 8,
+        "margin_x": (0.042, 0.064),
+        "margin_y": (0.042, 0.062),
+        "bar_width_var": (0.16, 0.30),
+        "bars_per_sys": 5,
+        "barline_overshoot_sp": (0.22, 0.42),
+        "rastrum_curve_var": (0.06, 0.16),
+        "sp_divisor": 6.0,
+        "sp_ceil_1024": 13.8,
+        "landscape": False,
+    },
 }
+
+
+def sample_archival_page_geometry(
+    seed: int,
+    *,
+    landscape_prob: float = 0.42,
+    large_scale_prob: float = 0.24,
+) -> Tuple[int, int, str]:
+    """Sample deterministic archival ``(page_w, page_h, layout_profile)`` matching real RISM aspect & sp tails.
+
+    Produces ~42% oblong landscape pages (aspect ratio ~1.21-1.41) and ~24% larger-scale
+    6-8 staff profiles (``sp_1024`` ~ 9-14 px) while keeping median ``sp_1024`` near 7-8 px.
+    """
+    import random as _random
+
+    r = _random.Random(int(seed))
+    is_landscape = r.random() < float(np.clip(landscape_prob, 0.0, 1.0))
+    is_large = r.random() < float(np.clip(large_scale_prob, 0.0, 1.0))
+    if is_landscape:
+        page_w = 2200
+        page_h = r.randint(1560, 1820)
+        if is_large:
+            layout = r.choice(("archival_oblong_6", "archival_oblong_8"))
+        else:
+            layout = r.choice(("compact_oblong_12", "oblong_10", "oblong_12", "compact_12"))
+    else:
+        page_w = r.randint(1440, 1740)
+        page_h = 2200
+        if is_large:
+            layout = "archival_portrait_8"
+        else:
+            layout = r.choice(("compact_12", "compact_14", "compact_16", "portrait_12"))
+    return int(page_w), int(page_h), str(layout)
 
 
 def apply_dense_archival_profile(
@@ -736,7 +812,7 @@ def apply_dense_archival_profile(
             raise ValueError(f"Unknown archival layout_profile {layout_profile!r}. Valid: {valid}")
 
     spec = _ARCHIVAL_LAYOUT_SPECS[prof_name]
-    staves = int(np.clip(target_staves if target_staves is not None else spec["target_staves"], 8, 20))
+    staves = int(np.clip(target_staves if target_staves is not None else spec["target_staves"], 6, 20))
 
     def _lerp_u(lo: float, hi: float, dom: str) -> float:
         return round(float(lo + (hi - lo) * _u01(dom, name, era)), 4)
@@ -745,8 +821,10 @@ def apply_dense_archival_profile(
     out["archival_layout_profile"] = prof_name
     out["target_staves_per_page"] = staves
     out["dense_archival_sp_divisor"] = float(spec["sp_divisor"])
+    if "sp_ceil_1024" in spec:
+        out["dense_archival_sp_ceil_1024"] = float(spec["sp_ceil_1024"])
     out["dense_archival_bars_per_sys"] = int(spec["bars_per_sys"])
-    out["dense_archival_fill_page"] = bool(prof_name.startswith(("compact_", "dense_")))
+    out["dense_archival_fill_page"] = bool(prof_name.startswith(("compact_", "dense_", "archival_")))
     if "inter_gap_mult" in spec:
         out["dense_archival_inter_gap_mult"] = float(spec["inter_gap_mult"])
     out["dense_fill_blank_staves"] = bool(out.get("dense_fill_blank_staves", True))
@@ -773,13 +851,17 @@ def apply_dense_archival_profile(
     out["staff_ruling_mode"] = "rastrum_coherent_quill"
     out["rastrum_wobble"] = max(float(out.get("rastrum_wobble", 0.0)), _lerp_u(0.65, 1.85, "da_rw"))
 
-    # Authentic broad-edge chisel-nib (30-50 deg oblique quill angle) & crisp iron-gall contrast defaults
-    if not (28.0 <= float(out.get("nib_angle_deg", 0.0)) <= 52.0):
+    # Authentic broad-edge chisel-nib (30-50 deg oblique quill angle) & cursive iron-gall defaults
+    if not (25.0 <= float(out.get("nib_angle_deg", 0.0)) <= 55.0):
         out["nib_angle_deg"] = _lerp_u(30.0, 50.0, "da_na")
-    out["nib_anisotropy"] = max(float(out.get("nib_anisotropy", 0.0)), _lerp_u(0.56, 0.90, "da_aniso"))
-    out["edge_crispness"] = max(float(out.get("edge_crispness", 0.0)), _lerp_u(0.40, 0.85, "da_crisp"))
+    out["nib_anisotropy"] = max(float(out.get("nib_anisotropy", 0.0)), _lerp_u(0.60, 0.92, "da_aniso"))
+    out["edge_crispness"] = max(float(out.get("edge_crispness", 0.0)), _lerp_u(0.34, 0.74, "da_crisp"))
     out["ink_mass"] = max(float(out.get("ink_mass", 0.0)), _lerp_u(0.24, 0.62, "da_mass"))
-    out["ink_pooling"] = max(float(out.get("ink_pooling", 0.0)), _lerp_u(0.30, 0.56, "da_pool"))
+    out["ink_pooling"] = max(float(out.get("ink_pooling", 0.0)), _lerp_u(0.32, 0.58, "da_pool"))
+    if out.get("slant_deg") is None or abs(float(out.get("slant_deg", 0.0))) < 3.0:
+        out["slant_deg"] = _lerp_u(4.5, 11.5, "da_sl")
+    if out.get("notehead_angle_deg") is None:
+        out["notehead_angle_deg"] = _lerp_u(-38.0, -26.0, "da_nha")
 
     if clean_paper:
         out["scanner_margin_frac"] = 0.0
@@ -821,22 +903,26 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     def _lerp(lo: float, hi: float) -> float:
         return round(float(lo + (hi - lo) * b), 4)
 
-    base = np.asarray(out.get("ink_rgb") or (0.2, 0.15, 0.12), dtype=np.float64)[:3]
-    target = np.asarray((0.012 + 0.018 * _u01("sc_ir", name, era), 0.010 + 0.015 * _u01("sc_ig", name, era),
-                         0.008 + 0.012 * _u01("sc_ib", name, era)), dtype=np.float64)
+    base = np.asarray(out.get("ink_rgb") or (0.24, 0.18, 0.12), dtype=np.float64)[:3]
+    # Warm oxidized iron-gall brown-sepia-gray (R > G > B), sharing warm chroma with aged rag paper.
+    warm_r = 0.125 + 0.065 * _u01("sc_ir", name, era)
+    warm_g = min(warm_r - 0.028, 0.088 + 0.052 * _u01("sc_ig", name, era))
+    warm_b = min(warm_g - 0.032, 0.042 + 0.036 * _u01("sc_ib", name, era))
+    target = np.asarray((warm_r, warm_g, warm_b), dtype=np.float64)
     # Per-channel ceilings (idempotent: re-applying never darkens further).
     out["ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(base, target + 0.042 * (1.0 - b)))
-    st = np.asarray(out.get("staff_ink_rgb") or (0.4, 0.33, 0.28), dtype=np.float64)[:3]
-    out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(st, target * 1.35 + 0.036 * (1.0 - b)))
+    st = np.asarray(out.get("staff_ink_rgb") or (0.40, 0.32, 0.24), dtype=np.float64)[:3]
+    staff_target = np.asarray((warm_r * 1.48, warm_g * 1.45, warm_b * 1.35), dtype=np.float64)
+    out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(st, staff_target + 0.042 * (1.0 - b)))
     out["stroke_scale"] = round(float(max(_g("stroke_scale", 1.0), _lerp(1.22, 1.56))), 4)
-    out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.97, 1.0))), 4)
+    out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.96, 1.0))), 4)
     out["opacity"] = out["stroke_opacity"]
-    out["staff_line_width_ratio"] = _lerp(0.140, 0.180)
+    out["staff_line_width_ratio"] = _lerp(0.105, 0.140)
     out["staff_line_weight_profile"] = "uniform"
     out["notehead_scale"] = round(float(max(_g("notehead_scale", 1.0), _lerp(0.96, 1.16))), 4)
     out["notehead_fill_density"] = round(float(max(_g("notehead_fill_density", 0.8), _lerp(0.92, 0.99))), 4)
     out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.45, 0.75))), 4)
-    out["edge_crispness"] = round(float(max(_g("edge_crispness", 0.0), _lerp(0.68, 0.94))), 4)
+    out["edge_crispness"] = round(float(max(_g("edge_crispness", 0.0), _lerp(0.50, 0.78))), 4)
     out["ink_dropout"] = round(float(min(_g("ink_dropout", 0.0), _lerp(0.010, 0.003))), 4)
     out["ink_feather"] = round(float(min(_g("ink_feather", 0.12), _lerp(0.09, 0.04))), 4)
     # Suppress heavy show-through blotches while keeping warm aged parchment chromaticity & subtle mottling.
@@ -867,9 +953,9 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     out["paper_mottle_lum_scale"] = round(float(min(_g("paper_mottle_lum_scale", 0.34), 0.35)), 4)
     if str(out.get("scanner_border_mode") or "none").strip().lower() == "none":
         out["scanner_margin_frac"] = round(float(0.0015 + 0.009 * _u01("sc_sm", name, era)), 4)
-    # Real rastrum ruling is straight and near-parallel at page scale; keep line pitch resolvable.
-    for _k, _cap in (("rastrum_wobble", 0.28), ("staff_curve_px", 0.45), ("staff_slope_deg", 0.08),
-                     ("sp_jitter_frac", 0.008), ("rastrum_curve_var", 0.04)):
+    # Real rastrum ruling is near-parallel at page scale with gentle organic hand wobble; keep line pitch resolvable.
+    for _k, _cap in (("rastrum_wobble", 0.42), ("staff_curve_px", 0.55), ("staff_slope_deg", 0.12),
+                     ("sp_jitter_frac", 0.010), ("rastrum_curve_var", 0.06)):
         if _k in out and out[_k] is not None:
             out[_k] = round(float(np.clip(out[_k], -_cap if _k == "staff_slope_deg" else 0.0, _cap)), 4)
     out["scan_ink_profile"] = round(b, 4)

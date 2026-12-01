@@ -170,6 +170,18 @@ PATCH_COLOR_ILLUMINATION_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
     ("bg_mottle_s16_std", "illumination_shading"),
 )
 
+PATCH_LAYOUT_ANISOTROPY_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
+    # directional_anisotropy (2): staff-line (o2) vs oblique cursive (o3) energy ratio + oblique-to-HV ratio
+    ("gabor_o2_to_o3_log_ratio", "directional_anisotropy"),
+    ("gabor_oblique_to_hv_log_ratio", "directional_anisotropy"),
+    # ink_spatial_uniformity (2): 4x4 block ink-fraction spatial std + block darkness CV
+    ("ink_density_spatial_var", "ink_spatial_uniformity"),
+    ("ink_luminance_block_cv", "ink_spatial_uniformity"),
+    # page_scale_layout (2): log page aspect ratio + normalized page staff-spacing (px @ 1024)
+    ("page_log_aspect", "page_scale_layout"),
+    ("page_sp_norm_1024", "page_scale_layout"),
+)
+
 COMBINED_MULTI_PROBE_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
     tuple((name, f"C:{group}") for name, group in DEFAULT_EMBEDDING_FEATURE_SPEC)
     + tuple((name, f"C2:{group}") for name, group in PATCH_MICRO_PHYSICS_FEATURE_SPEC)
@@ -2039,6 +2051,97 @@ def extract_patch_color_illumination(pil_img: Image.Image) -> np.ndarray:
     return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
 
 
+def extract_patch_layout_anisotropy(
+    pil_img: Image.Image,
+    *,
+    page_aspect_ratio: float | None = None,
+    page_sp_1024: float | None = None,
+) -> np.ndarray:
+    """Extract 6 interpretable directional anisotropy, ink-density variance & page-scale features (Probe C5).
+
+    Complements Probes C, C2, C3, C4, and C_all without altering any prior probe contract.
+    """
+    rgb = _to_rgb_safe(pil_img)
+    gray_128 = (
+        np.asarray(
+            rgb.convert("L").resize((128, 128), Image.Resampling.BILINEAR),
+            dtype=np.float64,
+        )
+        / 255.0
+    )
+    g_zero = gray_128 - gray_128.mean()
+    fft2 = np.fft.fftshift(np.fft.fft2(g_zero, norm="ortho"))
+    yy, xx = np.mgrid[-64:64, -64:64]
+    rr = np.hypot(xx, yy)
+    theta = np.arctan2(yy, xx)
+    radial = np.exp(-0.5 * ((rr - 26.0) / 8.0) ** 2)
+    ori_stds: list[float] = []
+    for k in range(4):
+        ang0 = k * (math.pi / 4.0)
+        d_ang = np.minimum(
+            np.abs(np.mod(theta - ang0 + math.pi / 2.0, math.pi) - math.pi / 2.0),
+            math.pi / 2.0,
+        )
+        angular = np.exp(-0.5 * (d_ang / 0.35) ** 2)
+        resp = np.fft.ifft2(np.fft.ifftshift(fft2 * radial * angular), norm="ortho")
+        ori_stds.append(float(np.abs(resp).std()))
+
+    eps = 1e-5
+    gabor_o2_to_o3_log_ratio = math.log((ori_stds[2] + eps) / (ori_stds[3] + eps))
+    gabor_oblique_to_hv_log_ratio = math.log((ori_stds[1] + ori_stds[3] + eps) / (ori_stds[0] + ori_stds[2] + eps))
+
+    # 4x4 spatial block ink-density variance & ink-darkness coefficient of variation
+    g_full = np.asarray(rgb.convert("L"), dtype=np.float64) / 255.0
+    gn = _normalize_gray_robust(g_full).astype(np.float64)
+    h, w = gn.shape
+    bh = max(1, h // 4)
+    bw = max(1, w // 4)
+    block_fracs: list[float] = []
+    block_darkness: list[float] = []
+    for r_i in range(4):
+        y0 = r_i * bh
+        y1 = h if r_i == 3 else min(h, (r_i + 1) * bh)
+        for c_i in range(4):
+            x0 = c_i * bw
+            x1 = w if c_i == 3 else min(w, (c_i + 1) * bw)
+            blk = gn[y0:y1, x0:x1]
+            if blk.size == 0:
+                continue
+            imask = blk < 0.42
+            block_fracs.append(float(imask.mean()))
+            if int(np.sum(imask)) >= 8:
+                block_darkness.append(float(1.0 - blk[imask].mean()))
+
+    ink_density_spatial_var = float(np.std(block_fracs)) if len(block_fracs) >= 2 else 0.0
+    if len(block_darkness) >= 2:
+        bd_mean = float(np.mean(block_darkness))
+        ink_luminance_block_cv = float(np.std(block_darkness) / (bd_mean + 1e-4))
+    else:
+        ink_luminance_block_cv = 0.0
+
+    ar = float(page_aspect_ratio) if (page_aspect_ratio is not None and page_aspect_ratio > 0.0) else (float(w) / max(float(h), 1.0))
+    page_log_aspect = math.log(max(ar, 0.1))
+
+    if page_sp_1024 is not None and math.isfinite(float(page_sp_1024)) and float(page_sp_1024) > 0.0:
+        sp_val = float(page_sp_1024)
+    else:
+        sp_est, _ = estimate_staff_spacing_px(g_full)
+        sp_val = float(sp_est) if (sp_est is not None and sp_est > 0.0) else 8.0
+
+    vec = np.asarray(
+        [
+            gabor_o2_to_o3_log_ratio,
+            gabor_oblique_to_hv_log_ratio,
+            ink_density_spatial_var,
+            ink_luminance_block_cv,
+            page_log_aspect,
+            sp_val,
+        ],
+        dtype=np.float64,
+    )
+    return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
+
+
 def compute_frechet_distance(
     emb_real: np.ndarray,
     emb_sim: np.ndarray,
@@ -3471,6 +3574,57 @@ def run_realism_benchmark(
         seed=seed + 9700,
     )
 
+    # --- Probe C5: Directional Anisotropy, Ink-Density Variance & Page-Scale Probe (6 dims) ---
+    def _page_c5_meta(pages: Sequence[Image.Image]) -> list[tuple[float, float | None]]:
+        metas: list[tuple[float, float | None]] = []
+        for im in pages:
+            pw, ph = im.size
+            ar_p = float(pw) / max(float(ph), 1.0)
+            g_im = np.asarray(_to_rgb_safe(im).convert("L"), dtype=np.float32) / 255.0
+            sp_p, _ = estimate_staff_spacing_px(g_im)
+            sp_1024 = (float(sp_p) * (1024.0 / max(float(max(pw, ph)), 1.0))) if (sp_p is not None and sp_p > 0.0) else None
+            metas.append((ar_p, sp_1024))
+        return metas
+
+    real_c5_meta = _page_c5_meta(real_pages)
+    sim_c5_meta = _page_c5_meta(sim_pages)
+    real_layout_aniso_embs = np.stack(
+        [
+            np.mean(
+                [
+                    extract_patch_layout_anisotropy(p, page_aspect_ratio=ar_p, page_sp_1024=sp_p)
+                    for p in page_crops
+                ],
+                axis=0,
+            )
+            for page_crops, (ar_p, sp_p) in zip(real_page_patches, real_c5_meta)
+        ],
+        axis=0,
+    )
+    sim_layout_aniso_embs = np.stack(
+        [
+            np.mean(
+                [
+                    extract_patch_layout_anisotropy(p, page_aspect_ratio=ar_p, page_sp_1024=sp_p)
+                    for p in page_crops
+                ],
+                axis=0,
+            )
+            for page_crops, (ar_p, sp_p) in zip(sim_page_patches, sim_c5_meta)
+        ],
+        axis=0,
+    )
+    layout_aniso_result = run_embedding_probe(
+        real_embeddings=real_layout_aniso_embs,
+        sim_embeddings=sim_layout_aniso_embs,
+        real_groups=real_groups,
+        sim_groups=sim_groups,
+        real_paths=valid_real_paths,
+        feature_spec=PATCH_LAYOUT_ANISOTROPY_FEATURE_SPEC,
+        folds=folds,
+        seed=seed + 9750,
+    )
+
     # --- Probe C_all: Combined Multi-Probe Ensemble (C + C2 + C3 + C4 = 83 dims) ---
     real_all_embs = np.concatenate(
         [real_embs, real_micro_embs, real_stroke_embs, real_color_illum_embs],
@@ -3579,6 +3733,7 @@ def run_realism_benchmark(
             "patch_micro_physics": micro_physics_result,
             "patch_stroke_physics": stroke_physics_result,
             "patch_color_illumination": color_illum_result,
+            "patch_layout_anisotropy": layout_aniso_result,
             "combined_multi_probe": combined_multi_probe_result,
         },
         "summary": {
@@ -3609,6 +3764,9 @@ def run_realism_benchmark(
             "auc_patch_color_illumination": color_illum_result["roc_auc"],
             "std_fd_patch_color_illumination": color_illum_result["standardized_fd"],
             "knn_coverage_color_illumination": color_illum_result["coverage"],
+            "auc_patch_layout_anisotropy": layout_aniso_result["roc_auc"],
+            "std_fd_patch_layout_anisotropy": layout_aniso_result["standardized_fd"],
+            "knn_coverage_layout_anisotropy": layout_aniso_result["coverage"],
             "auc_combined_multi_probe": combined_multi_probe_result["roc_auc"],
             "std_fd_combined_multi_probe": combined_multi_probe_result["standardized_fd"],
             "knn_coverage_combined_multi_probe": combined_multi_probe_result["coverage"],
@@ -3724,6 +3882,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"strokeFD={summary['std_fd_patch_stroke_physics']:.2f} "
         f"colorIllum={summary['auc_patch_color_illumination']:.4f} "
         f"colorIllumFD={summary['std_fd_patch_color_illumination']:.2f} "
+        f"layoutAniso={summary['auc_patch_layout_anisotropy']:.4f} "
+        f"layoutAnisoFD={summary['std_fd_patch_layout_anisotropy']:.2f} "
         f"all83={summary['auc_combined_multi_probe']:.4f} "
         f"all83FD={summary['std_fd_combined_multi_probe']:.2f}"
     )

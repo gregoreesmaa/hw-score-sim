@@ -167,14 +167,15 @@ def layout_score_pages(
         inter_system_gap = uniform_gap * gap_ratio
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
     elif is_dense_archival:
-        # Dense archival manuscript layout (8-20 staves/page, oblong or portrait):
-        # aligns rendered staff spacing to Real RISM's ~5.0-7.2 px range at max_dim=1024.
-        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 8), 20))
+        # Dense archival manuscript layout (6-20 staves/page, oblong or portrait):
+        # aligns rendered staff spacing to Real RISM's ~5.0-7.2 px median band (and 9-14 px upper tail for large profiles).
+        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 6), 20))
         staff_step = avail_h / float(target_staves)
-        sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 9.6), 6.2, 12.5))
+        sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 9.6), 4.8, 12.5))
         scale_1024 = float(max(page_w, page_h)) / 1024.0
         sp_floor = max(4.2, 4.3 * scale_1024) if bool(style.get("dense_archival_fill_page", False)) else max(5.0, 4.8 * scale_1024)
-        sp_ceil = min(16.5, max(7.2, 7.2 * scale_1024))
+        sp_ceil_1024 = float(np.clip(style.get("dense_archival_sp_ceil_1024", 7.2), 6.0, 16.0))
+        sp_ceil = min(32.0, max(sp_ceil_1024, sp_ceil_1024 * scale_1024))
         sp = float(np.clip(staff_step / sp_div, sp_floor, sp_ceil))
         staff_h = 4.0 * sp
         base_gap = max(2.0 * sp, staff_step - staff_h)
@@ -1404,7 +1405,7 @@ def _apply_optical_scanner_mtf(
         lum = np.float32(0.299) * buf[:, :, 0] + np.float32(0.587) * buf[:, :, 1] + np.float32(0.114) * buf[:, :, 2]
         ink_w = np.clip((np.float32(0.70) - lum) * np.float32(2.1), np.float32(0.0), np.float32(1.0))
         noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-        amp_fine = np.float32(gs) * (np.float32(0.14) + np.float32(1.45) * ink_w)
+        amp_fine = np.float32(gs) * (np.float32(0.38) + np.float32(1.25) * ink_w)
         # Subtle smooth post-PSF scanner sensor/pigment undulation (8 px dominant, no synthetic 2 px HF noise;
         # primary quill-ink concentration variation is applied pre-PSF inside stroke_engine).
         b4 = layout_quirks._bilinear_upsample(
@@ -2591,9 +2592,15 @@ def render_score_handwritten(
     if not clean_paper:
         mtf_rng = np.random.default_rng((int(seed) ^ 0x4D544631) & 0x7FFFFFFF)
         psf_cfg = style.get("optical_psf_sigma")
-        psf_sigma = float(psf_cfg) if psf_cfg is not None else float(mtf_rng.uniform(0.52, 0.68))
+        is_hairline = bool(style.get("hairline_ink_mode"))
+        if psf_cfg is not None:
+            psf_sigma = float(psf_cfg)
+        elif is_hairline:
+            psf_sigma = float(mtf_rng.uniform(0.50, 0.64))
+        else:
+            psf_sigma = float(mtf_rng.uniform(0.68, 0.85))
         grain_cfg = style.get("optical_sensor_grain")
-        sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0085, 0.0130))
+        sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0125, 0.0175))
         if psf_sigma > 1e-3 or sensor_grain > 1e-5:
             _apply_optical_scanner_mtf(canvas.buf, psf_sigma, sensor_grain, mtf_rng)
 

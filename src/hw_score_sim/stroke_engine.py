@@ -774,15 +774,15 @@ def draw_calligraphic_polyline(
     grad2 = _polyline_grad(res_pts)
     theta = np.arctan2(grad2[:, 1], grad2[:, 0])
 
-    # 2. Broad-nib / italic angle width physics (30-50 deg oblique calligraphic contrast).
+    # 2. Broad-nib / italic angle width physics (32-48 deg oblique calligraphic contrast).
     nib_angle = _get_nib_angle_rad(style)
     min_ratio = _get_min_ratio(style)
     nib_aniso_w = float(np.clip(style.get("nib_anisotropy", 0.0), 0.0, 1.0))
     if kind == "beam":
         # Beams are dragged broadly but retain authentic oblique broad-nib modulation.
-        min_ratio = max(min_ratio * (1.0 - 0.18 * nib_aniso_w), 0.56)
+        min_ratio = max(min_ratio * (1.0 - 0.24 * nib_aniso_w), 0.50)
     elif kind in ("flag", "slur", "tie", "notehead", "notehead_quill_dab", "notehead_dense", "notehead_scribble"):
-        min_ratio = max(0.22, min_ratio * (1.0 - 0.28 * nib_aniso_w))
+        min_ratio = max(0.18, min_ratio * (1.0 - 0.34 * nib_aniso_w))
     nib_factor = min_ratio + (1.0 - min_ratio) * np.abs(np.sin(theta - nib_angle))
 
     # 3. Pressure envelope (tapered start/end + mid-stroke undulation + ink-pool dots).
@@ -1031,6 +1031,13 @@ def draw_staff_line(
     lr_fade = float(np.clip(style.get("staff_lr_fade", 0.0), -0.35, 0.55))
     if abs(lr_fade) > 1e-4:
         col_alpha *= np.clip(1.0 - lr_fade * t, 0.22, 1.15).astype(np.float32)
+
+    # Organic rastrum ink-density undulation along the staff line (deterministic local RNG so canvas.rng stays intact).
+    if not pre_ruled and n > 24:
+        s_seed = (int(ix0) * 73856093 ^ int(round(float(ys[0]) * 8.0)) * 19349663 ^ n * 83492791 ^ 0x51A7F00D) & 0x7FFFFFFF
+        s_knots = max(4, int(round(n / 22.0)) + 2)
+        s_wave = _smooth_1d_noise(np.random.default_rng(s_seed), n, s_knots)
+        col_alpha *= np.clip(1.0 + 0.095 * s_wave, 0.72, 1.08).astype(np.float32)
 
     dry_skip_prob = float(np.clip(style.get("staff_dry_skip_prob", 0.0), 0.0, 0.65))
     if dry_skip_prob > 0.0 and n > 60 and float(rng.random()) < dry_skip_prob:

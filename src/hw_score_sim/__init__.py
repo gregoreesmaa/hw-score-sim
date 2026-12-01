@@ -78,6 +78,7 @@ from .profile_resolver import (
     COMPACT_ARCHIVAL_LAYOUT_PROFILES,
     DENSE_ARCHIVAL_LAYOUT_PROFILES,
     HAIRLINE_INK_MODES,
+    LARGE_ARCHIVAL_LAYOUT_PROFILES,
     SCANNER_BORDER_MODES,
     SEPIA_MODES,
     apply_archival_border_and_staves_profile,
@@ -90,6 +91,7 @@ from .profile_resolver import (
     get_archival_v08_preset,
     list_archival_v08_presets,
     resolve_page_and_expressive_profile,
+    sample_archival_page_geometry,
     sanitize_historical_clean_style,
 )
 from .styles import (
@@ -187,7 +189,9 @@ __all__ = [
     "ARCHIVAL_LAYOUT_PROFILES",
     "COMPACT_ARCHIVAL_LAYOUT_PROFILES",
     "DENSE_ARCHIVAL_LAYOUT_PROFILES",
+    "LARGE_ARCHIVAL_LAYOUT_PROFILES",
     "ALL_ARCHIVAL_LAYOUT_PROFILES",
+    "sample_archival_page_geometry",
     "HAIRLINE_INK_MODES",
     "SCANNER_BORDER_MODES",
     "ARCHIVAL_V08_PRESETS",
