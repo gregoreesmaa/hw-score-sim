@@ -910,23 +910,23 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     u_pr = _u01("sc_pr", name, era)
     u_pg = _u01("sc_pg", name, era)
     u_pb = _u01("sc_pb", name, era)
-    if u_stock < 0.28:
-        # Neutral / cool-ivory archival rag scan (yb ~ 0.024-0.066) with subtle rose-ochre R-G warmth
+    if u_stock < 0.24:
+        # Neutral / cool-ivory archival rag scan (yb ~ 0.030-0.075) with warm rose-ochre R-G tint
         parch_r = 0.878 + 0.068 * u_pr
-        parch_g = parch_r - (0.014 + 0.019 * u_pg)
-        parch_b = parch_g - (0.015 + 0.036 * u_pb)
-        ink_warmth = 0.38
-    elif u_stock < 0.72:
-        # Classic cream archival rag (yb ~ 0.080-0.150) with authentic warm rose-ochre R-G shift
+        parch_g = parch_r - (0.018 + 0.021 * u_pg)
+        parch_b = parch_g - (0.018 + 0.038 * u_pb)
+        ink_warmth = 0.42
+    elif u_stock < 0.70:
+        # Classic cream archival rag (yb ~ 0.088-0.160) with oxidized warm red-ochre/buff R-G tint
         parch_r = 0.884 + 0.058 * u_pr
-        parch_g = parch_r - (0.034 + 0.027 * u_pg)
-        parch_b = parch_g - (0.060 + 0.050 * u_pb)
-        ink_warmth = 0.85
+        parch_g = parch_r - (0.042 + 0.030 * u_pg)
+        parch_b = parch_g - (0.066 + 0.052 * u_pb)
+        ink_warmth = 0.88
     else:
-        # Aged warm sepia rag (yb ~ 0.132-0.205) with warm ochre-sepia rag tone
+        # Aged warm sepia rag (yb ~ 0.142-0.218) with warm oxidized ochre-sepia rag tone
         parch_r = 0.870 + 0.062 * u_pr
-        parch_g = parch_r - (0.049 + 0.030 * u_pg)
-        parch_b = parch_g - (0.098 + 0.060 * u_pb)
+        parch_g = parch_r - (0.060 + 0.034 * u_pg)
+        parch_b = parch_g - (0.106 + 0.062 * u_pb)
         ink_warmth = 1.0
 
     # Oxidized iron-gall brown-sepia ink (R > G > B) co-adapted to paper stock warmth
@@ -935,8 +935,8 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     u_ig = _u01("sc_ig", name, era)
     u_ib = _u01("sc_ib", name, era)
     warm_r = 0.125 + 0.055 * u_ir + 0.020 * ink_warmth
-    rg_gap = (0.024 + 0.028 * ink_warmth) + 0.012 * u_ig
-    gb_gap = (0.028 + 0.044 * ink_warmth) + 0.016 * u_ib
+    rg_gap = (0.026 + 0.030 * ink_warmth) + 0.012 * u_ig
+    gb_gap = (0.034 + 0.048 * ink_warmth) + 0.016 * u_ib
     warm_g = max(0.028, warm_r - rg_gap)
     warm_b = max(0.010, warm_g - gb_gap)
     target = np.asarray((warm_r, warm_g, warm_b), dtype=np.float64)

@@ -74,7 +74,7 @@ _MODERN_STATIONERY_BASE: Dict[str, Any] = {
     "omit_cont_header_prob": 0.0,
     "optical_psf_sigma": 0.48,
     "optical_sensor_grain": 0.0135,
-    "optical_capillary_bleed": 0.22,
+    "optical_capillary_bleed": 0.14,
     "blank_prerule_prob": 0.12,
     "bottom_blank_staves_prob": 0.25,
     "barline_overshoot_sp": 0.14,
@@ -385,24 +385,24 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         v = float(rng.uniform(0.11, 0.28))
         out["ink_rgb"] = (round(v, 4), round(v, 4), round(v + 0.008, 4))
 
-    # Realistic 20c/21c scanned manuscript paper stock variance: ~52% aged
-    # warm-ivory / cream 20th-century manuscript sheets alongside natural warm-white 21c stationery.
-    aged_prob = 0.42 if name in ("modern_ballpoint_blue", "modern_ballpoint_black") else 0.58
+    # Realistic 20c/21c scanned manuscript paper stock variance: ~56% aged
+    # warm-buff / oxidized ochre-cream 20th-century manuscript sheets alongside warm-white 21c stationery.
+    aged_prob = 0.46 if name in ("modern_ballpoint_blue", "modern_ballpoint_black") else 0.62
     if float(rng.random()) < aged_prob:
-        r_ag = float(rng.uniform(0.895, 0.952))
-        rg_drop = float(rng.uniform(0.028, 0.058))
-        yb_drop = float(rng.uniform(0.085, 0.155))
+        r_ag = float(rng.uniform(0.888, 0.948))
+        rg_drop = float(rng.uniform(0.038, 0.072))
+        yb_drop = float(rng.uniform(0.115, 0.195))
         out["paper_rgb"] = (
             round(r_ag, 4),
-            round(max(0.74, r_ag - rg_drop), 4),
-            round(max(0.66, r_ag - yb_drop), 4),
+            round(max(0.73, r_ag - rg_drop), 4),
+            round(max(0.62, r_ag - yb_drop), 4),
         )
         out["paper_mottle"] = round(float(max(out.get("paper_mottle", 0.02), rng.uniform(0.032, 0.040))), 4)
     else:
         # Even modern white stationery scanned under flatbed/overhead lighting has subtle warm-white balance
-        r_w = float(rng.uniform(0.952, 0.978))
-        rg_w = float(rng.uniform(0.006, 0.018))
-        yb_w = float(rng.uniform(0.018, 0.044))
+        r_w = float(rng.uniform(0.950, 0.976))
+        rg_w = float(rng.uniform(0.008, 0.020))
+        yb_w = float(rng.uniform(0.020, 0.046))
         out["paper_rgb"] = (
             round(r_w, 4),
             round(max(0.88, r_w - rg_w), 4),

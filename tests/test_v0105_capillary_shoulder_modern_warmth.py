@@ -97,7 +97,7 @@ def test_v0105_modern_presets_warm_aging_variance_and_scanner_grain() -> None:
     for name in modern_presets.MODERN_PRESET_NAMES:
         base = modern_presets.get_modern_preset(name, jitter=False)
         assert 0.0125 <= float(base["optical_sensor_grain"]) <= 0.0140
-        assert 0.18 <= float(base["optical_capillary_bleed"]) <= 0.26
+        assert 0.12 <= float(base["optical_capillary_bleed"]) <= 0.18
 
     # Across 80 jittered samples, both warm aged 20c cream paper and bright warm-white 21c stock appear
     yb_vals: list[float] = []
