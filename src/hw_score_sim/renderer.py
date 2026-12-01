@@ -1343,6 +1343,7 @@ def _apply_optical_scanner_mtf(
     grain_sigma: float,
     rng: np.random.Generator,
     laid_wire_amp: float = 0.0,
+    capillary_bleed: float = 0.0,
 ) -> None:
     """Apply physical optical scanner MTF (separable Gaussian PSF) and ink-coupled micro-grain in-place.
 
@@ -1352,6 +1353,32 @@ def _apply_optical_scanner_mtf(
     """
     if buf.ndim != 3 or buf.shape[0] < 5 or buf.shape[1] < 5:
         return
+    cb = float(np.clip(capillary_bleed, 0.0, 0.55))
+    if cb > 1e-4:
+        # Pre-PSF darkened-only capillary ink-edge bleed: gently wicks ink outward into
+        # adjacent paper fibers (1-2 px shoulder) without brightening ink cores or altering pure paper.
+        offs_b = np.array([-2.0, -1.0, 0.0, 1.0, 2.0], dtype=np.float32)
+        kb = np.exp(-0.5 * (offs_b / np.float32(1.15)) ** 2).astype(np.float32)
+        kb /= float(kb.sum())
+        pb_h = np.pad(buf, ((0, 0), (2, 2), (0, 0)), mode="edge")
+        tmp_b = (
+            kb[0] * pb_h[:, :-4, :]
+            + kb[1] * pb_h[:, 1:-3, :]
+            + kb[2] * pb_h[:, 2:-2, :]
+            + kb[3] * pb_h[:, 3:-1, :]
+            + kb[4] * pb_h[:, 4:, :]
+        )
+        pb_v = np.pad(tmp_b, ((2, 2), (0, 0), (0, 0)), mode="edge")
+        b_bleed = (
+            kb[0] * pb_v[:-4, :, :]
+            + kb[1] * pb_v[1:-3, :, :]
+            + kb[2] * pb_v[2:-2, :, :]
+            + kb[3] * pb_v[3:-1, :, :]
+            + kb[4] * pb_v[4:, :, :]
+        )
+        wick = np.maximum(np.float32(0.0), buf - b_bleed)
+        buf -= np.float32(cb) * wick
+        np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
     sig = float(np.clip(sigma, 0.0, 2.0))
     if sig > 1e-3:
         if sig > 0.50 and buf.shape[0] >= 7 and buf.shape[1] >= 7:
@@ -1411,7 +1438,7 @@ def _apply_optical_scanner_mtf(
         if gs > 1e-5:
             noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
             # Pure 1-2 px post-PSF paper micro-grain + ink-coupled fine grain (no 2-4 px band-pass bump)
-            amp_fine = np.float32(gs) * (np.float32(1.32) * paper_w + np.float32(2.73) * ink_w)
+            amp_fine = np.float32(gs) * (np.float32(1.40) * paper_w + np.float32(2.73) * ink_w)
             # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
             # preserves macro block-level ink luminance uniformity while matching authentic quill drying grain.
             b4 = layout_quirks._bilinear_upsample(
@@ -2644,8 +2671,21 @@ def render_score_handwritten(
             grain_v = float(np.clip(style.get("paper_grain", 0.02), 0.0, 0.12))
             arch_frac = float(np.clip((mottle_v - 0.035) / 0.065, 0.0, 1.0))
             laid_wire_amp = float(arch_frac * (0.0055 + 0.0015 * min(1.0, grain_v / 0.04)))
-        if psf_sigma > 1e-3 or sensor_grain > 1e-5 or laid_wire_amp > 1e-6:
-            _apply_optical_scanner_mtf(canvas.buf, psf_sigma, sensor_grain, mtf_rng, laid_wire_amp=laid_wire_amp)
+        cb_cfg = style.get("optical_capillary_bleed")
+        if cb_cfg is not None:
+            cap_bleed = float(np.clip(cb_cfg, 0.0, 0.55))
+        else:
+            is_modern = str(style.get("era", "")) == "modern_20c_21c" or bool(style.get("modern_preset"))
+            cap_bleed = 0.22 if is_modern else 0.24
+        if psf_sigma > 1e-3 or sensor_grain > 1e-5 or laid_wire_amp > 1e-6 or cap_bleed > 1e-4:
+            _apply_optical_scanner_mtf(
+                canvas.buf,
+                psf_sigma,
+                sensor_grain,
+                mtf_rng,
+                laid_wire_amp=laid_wire_amp,
+                capillary_bleed=cap_bleed,
+            )
 
     # 4. Optical substrate calibration, composite & save output PNG + companion Bezier GT JSON
     _substrate_cal.apply_substrate_cal(canvas.buf, seed=int(seed))

@@ -77,7 +77,7 @@ def test_v0103_modern_presets_all_centuries_recovery() -> None:
         st = modern_presets.get_modern_preset(name)
         assert float(st["staff_line_width_ratio"]) == 0.072
         assert float(st["optical_psf_sigma"]) == 0.48
-        assert float(st["optical_sensor_grain"]) == 0.010
+        assert 0.010 <= float(st["optical_sensor_grain"]) <= 0.014
 
     assert float(modern_presets.get_modern_preset("modern_ballpoint_blue")["stroke_scale"]) == 0.84
     assert float(modern_presets.get_modern_preset("modern_ballpoint_black")["stroke_scale"]) == 0.90

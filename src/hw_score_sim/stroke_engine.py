@@ -442,7 +442,7 @@ def _stamp_discs_to_canvas(
     nib_angle_rad: float = 0.0,
     ink_mass: float = 0.0,
     ink_granulation: float = 0.24,
-    ink_shoulder: float = 2.25,
+    ink_shoulder: float = 2.75,
     ink_pooling: Optional[float] = None,
 ) -> None:
     """Rasterize variable-radius anti-aliased discs (or chisel-nib footprints) into a local bbox and blend."""
@@ -466,10 +466,10 @@ def _stamp_discs_to_canvas(
     aniso_f = 0.0 if nib_anisotropy <= 0.0 else (1.0 if nib_anisotropy >= 1.0 else float(nib_anisotropy))
     mass_f = 0.0 if ink_mass <= 0.0 else (1.0 if ink_mass >= 1.0 else float(ink_mass))
     gran_f = 0.0 if ink_granulation <= 0.0 else (1.0 if ink_granulation >= 1.0 else float(ink_granulation))
-    shoulder_f = 0.0 if ink_shoulder <= 0.0 else (3.0 if ink_shoulder >= 3.0 else float(ink_shoulder))
+    shoulder_f = 0.0 if ink_shoulder <= 0.0 else (3.6 if ink_shoulder >= 3.6 else float(ink_shoulder))
     raw_pool = (min(1.0, gran_f * 1.45) if ink_pooling is None else float(ink_pooling))
     pool_f = 0.0 if raw_pool <= 0.0 else (1.0 if raw_pool >= 1.0 else raw_pool)
-    eff_sh = float(np.clip(shoulder_f * (1.0 - 0.18 * crisp_f), 1.35, 3.0)) if shoulder_f > 1e-4 else 0.0
+    eff_sh = float(np.clip(shoulder_f * (1.0 - 0.14 * crisp_f), 1.65, 3.6)) if shoulder_f > 1e-4 else 0.0
     sh_half = 0.5 * eff_sh if eff_sh > 1e-4 else 0.5
     feather_pad = int(math.ceil(feather_f * 4.0)) + 1 if feather_f > 1e-4 else 0
     pad = int(math.ceil(max_r + sh_half + 1.0)) + feather_pad
@@ -862,7 +862,7 @@ def draw_calligraphic_polyline(
 
     ink_feather = float(np.clip(style.get("ink_feather", 0.0), 0.0, 1.0))
     ink_granulation = float(np.clip(style.get("ink_granulation", 0.24), 0.0, 1.0))
-    ink_shoulder = float(np.clip(style.get("ink_shoulder", 2.25), 0.0, 3.0))
+    ink_shoulder = float(np.clip(style.get("ink_shoulder", 2.75), 0.0, 3.6))
     if "ink_pooling" in style:
         ink_pooling = float(np.clip(style["ink_pooling"], 0.0, 1.0))
     else:
@@ -1059,7 +1059,10 @@ def draw_staff_line(
 
     yy = np.arange(iy0, iy1, dtype=np.float32)[:, None]
     dist = np.abs(yy - ys.astype(np.float32)[None, :])
-    patch = np.clip(radii.astype(np.float32)[None, :] + np.float32(0.5) - dist, 0.0, 1.0)
+    r_f32 = radii.astype(np.float32)[None, :]
+    sh_staff = np.minimum(np.float32(1.75), np.maximum(np.float32(1.20), r_f32 * np.float32(2.2)))
+    t_staff = np.clip((r_f32 + np.float32(0.5) * sh_staff - dist) / sh_staff, np.float32(0.0), np.float32(1.0))
+    patch = t_staff * t_staff * (np.float32(3.0) - np.float32(2.0) * t_staff)
     patch *= col_alpha[None, :]
 
     grain_strength = float(np.clip(style.get("grain_strength", 0.10) * (0.5 if pre_ruled else 1.0), 0.0, 1.0))
