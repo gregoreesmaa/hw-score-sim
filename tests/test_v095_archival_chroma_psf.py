@@ -52,17 +52,17 @@ def test_along_stroke_ink_load_modulation_and_medium_scale_pooling() -> None:
 
 
 def test_warm_archival_parchment_chroma_and_illumination_mottling() -> None:
-    """apply_scan_ink_profile and make_manuscript_paper produce warm aged parchment chroma & subtle shading."""
+    """apply_scan_ink_profile and make_manuscript_paper produce diverse archival parchment chroma & subtle shading."""
     yb_vals: list[float] = []
     for i in range(25):
         st = profile_resolver.apply_scan_ink_profile({"name": f"arch_{i}", "era": "classical"}, bold=0.65)
         r, g, b = st["paper_rgb"]
-        assert r > g > b, f"Expected warm parchment R>G>B, got {(r, g, b)}"
+        assert r > g > b, f"Expected archival parchment R>G>B, got {(r, g, b)}"
         yb_vals.append(0.5 * (r + g) - b)
-        assert st["paper_mottle"] <= 0.035
+        assert st["paper_mottle"] <= 0.10
 
     mean_yb = float(np.mean(yb_vals))
-    assert 0.12 <= mean_yb <= 0.24, f"Expected warm archival parchment yb in [0.12, 0.24], got {mean_yb:.4f}"
+    assert 0.07 <= mean_yb <= 0.16, f"Expected multi-archive archival parchment yb in [0.07, 0.16], got {mean_yb:.4f}"
 
     paper = layout_quirks.make_manuscript_paper(
         320, 320, {"paper_rgb": (0.89, 0.82, 0.68), "paper_mottle": 0.08, "paper_grain": 0.06, "bleed_through": 0.0},

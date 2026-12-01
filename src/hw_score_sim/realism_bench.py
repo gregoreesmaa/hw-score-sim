@@ -182,11 +182,28 @@ PATCH_LAYOUT_ANISOTROPY_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
     ("page_sp_norm_1024", "page_scale_layout"),
 )
 
+PATCH_BG_PAPER_SPECTRUM_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
+    # paper_spectrum (3): paper-only FFT radial slope, HF rolloff, and H-vs-V directional wire anisotropy
+    ("bg_fft_radial_slope", "paper_spectrum"),
+    ("bg_fft_hf_rolloff", "paper_spectrum"),
+    ("bg_fft_hv_aniso", "paper_spectrum"),
+    # paper_tone_quantiles (3): paper-only luminance IQR, yellow-brown chroma IQR, and red-green std
+    ("bg_lum_iqr", "paper_tone_quantiles"),
+    ("bg_yb_iqr", "paper_tone_quantiles"),
+    ("bg_rg_std", "paper_tone_quantiles"),
+)
+
 COMBINED_MULTI_PROBE_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
     tuple((name, f"C:{group}") for name, group in DEFAULT_EMBEDDING_FEATURE_SPEC)
     + tuple((name, f"C2:{group}") for name, group in PATCH_MICRO_PHYSICS_FEATURE_SPEC)
     + tuple((name, f"C3:{group}") for name, group in PATCH_STROKE_PHYSICS_FEATURE_SPEC)
     + tuple((name, f"C4:{group}") for name, group in PATCH_COLOR_ILLUMINATION_FEATURE_SPEC)
+)
+
+COMBINED_MULTI_PROBE_V2_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
+    COMBINED_MULTI_PROBE_FEATURE_SPEC
+    + tuple((name, f"C5:{group}") for name, group in PATCH_LAYOUT_ANISOTROPY_FEATURE_SPEC)
+    + tuple((name, f"C6:{group}") for name, group in PATCH_BG_PAPER_SPECTRUM_FEATURE_SPEC)
 )
 
 
@@ -2142,6 +2159,80 @@ def extract_patch_layout_anisotropy(
     return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
 
 
+def extract_patch_bg_paper_spectrum(pil_img: Image.Image) -> np.ndarray:
+    """Extract 6 interpretable paper-only spectral & tone-quantile features (Probe C6).
+
+    Isolates the non-ink paper background (replacing ink strokes with median paper
+    luminance) to measure paper-only FFT radial slope, HF rolloff, directional wire
+    anisotropy, and luminance/chroma quantiles without altering Probes C–C5 or C_all.
+    """
+    rgb = _to_rgb_safe(pil_img)
+    arr = np.asarray(rgb, dtype=np.float64) / 255.0
+    gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    yb = 0.5 * (arr[:, :, 0] + arr[:, :, 1]) - arr[:, :, 2]
+    rg = arr[:, :, 0] - arr[:, :, 1]
+
+    p70 = float(np.percentile(gray, 70))
+    paper_mask = gray >= p70
+    if int(np.sum(paper_mask)) > 16:
+        p_gray = gray[paper_mask]
+        p_yb = yb[paper_mask]
+        p_rg = rg[paper_mask]
+        paper_med = float(np.median(p_gray))
+        bg_lum_iqr = float(np.percentile(p_gray, 90) - np.percentile(p_gray, 10))
+        bg_yb_iqr = float(np.percentile(p_yb, 90) - np.percentile(p_yb, 10))
+        bg_rg_std = float(p_rg.std())
+    else:
+        paper_med = float(np.median(gray))
+        bg_lum_iqr = float(np.percentile(gray, 90) - np.percentile(gray, 10))
+        bg_yb_iqr = float(np.percentile(yb, 90) - np.percentile(yb, 10))
+        bg_rg_std = float(rg.std())
+
+    bg_only = np.where(gray >= (p70 - 0.04), gray, paper_med)
+    h, w = bg_only.shape
+    g0 = bg_only - float(bg_only.mean())
+    win = np.outer(np.hanning(max(h, 2)), np.hanning(max(w, 2)))[:h, :w]
+    fft2 = np.fft.fftshift(np.fft.fft2(g0 * win, norm="ortho"))
+    log_p = np.log(np.abs(fft2) ** 2 + 1e-12)
+    cy, cx = h // 2, w // 2
+    yy, xx = np.mgrid[-cy : h - cy, -cx : w - cx]
+    rr = np.hypot(xx, yy)
+    ang = np.abs(np.arctan2(yy, xx))
+
+    r_max = max(6.0, min(cx, cy) * 0.85)
+    rings = np.geomspace(min(4.0, r_max * 0.5), r_max, 10)
+    log_r_mids: list[float] = []
+    log_p_mids: list[float] = []
+    for r0, r1 in zip(rings[:-1], rings[1:]):
+        m = (rr >= r0) & (rr < r1)
+        if np.any(m):
+            log_r_mids.append(math.log(max(0.5 * (r0 + r1), 1e-6)))
+            log_p_mids.append(float(log_p[m].mean()))
+    bg_fft_radial_slope = float(np.polyfit(log_r_mids, log_p_mids, 1)[0]) if len(log_r_mids) >= 2 else 0.0
+
+    mid_m = (rr >= min(8.0, r_max * 0.25)) & (rr < min(24.0, r_max * 0.55))
+    hi_m = (rr >= min(32.0, r_max * 0.60)) & (rr < r_max)
+    bg_fft_hf_rolloff = float(log_p[hi_m].mean() - log_p[mid_m].mean()) if (np.any(mid_m) and np.any(hi_m)) else 0.0
+
+    hv_band = (rr >= min(10.0, r_max * 0.25)) & (rr < r_max)
+    horiz_m = hv_band & ((ang < 0.25) | (ang > math.pi - 0.25))
+    vert_m = hv_band & (np.abs(ang - math.pi / 2.0) < 0.25)
+    bg_fft_hv_aniso = float(log_p[vert_m].mean() - log_p[horiz_m].mean()) if (np.any(vert_m) and np.any(horiz_m)) else 0.0
+
+    vec = np.asarray(
+        [
+            bg_fft_radial_slope,
+            bg_fft_hf_rolloff,
+            bg_fft_hv_aniso,
+            bg_lum_iqr,
+            bg_yb_iqr,
+            bg_rg_std,
+        ],
+        dtype=np.float64,
+    )
+    return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
+
+
 def compute_frechet_distance(
     emb_real: np.ndarray,
     emb_sim: np.ndarray,
@@ -3625,6 +3716,26 @@ def run_realism_benchmark(
         seed=seed + 9750,
     )
 
+    # --- Probe C6: Paper-Only Spectral & Tone-Quantile Probe (6 dims) ---
+    real_bg_spec_embs = np.stack(
+        [np.mean([extract_patch_bg_paper_spectrum(p) for p in page_crops], axis=0) for page_crops in real_page_patches],
+        axis=0,
+    )
+    sim_bg_spec_embs = np.stack(
+        [np.mean([extract_patch_bg_paper_spectrum(p) for p in page_crops], axis=0) for page_crops in sim_page_patches],
+        axis=0,
+    )
+    bg_paper_spec_result = run_embedding_probe(
+        real_embeddings=real_bg_spec_embs,
+        sim_embeddings=sim_bg_spec_embs,
+        real_groups=real_groups,
+        sim_groups=sim_groups,
+        real_paths=valid_real_paths,
+        feature_spec=PATCH_BG_PAPER_SPECTRUM_FEATURE_SPEC,
+        folds=folds,
+        seed=seed + 9775,
+    )
+
     # --- Probe C_all: Combined Multi-Probe Ensemble (C + C2 + C3 + C4 = 83 dims) ---
     real_all_embs = np.concatenate(
         [real_embs, real_micro_embs, real_stroke_embs, real_color_illum_embs],
@@ -3643,6 +3754,26 @@ def run_realism_benchmark(
         feature_spec=COMBINED_MULTI_PROBE_FEATURE_SPEC,
         folds=folds,
         seed=seed + 9800,
+    )
+
+    # --- Probe C_all_v2: Extended Multi-Probe Ensemble (C + C2 + C3 + C4 + C5 + C6 = 95 dims) ---
+    real_all_v2_embs = np.concatenate(
+        [real_all_embs, real_layout_aniso_embs, real_bg_spec_embs],
+        axis=1,
+    )
+    sim_all_v2_embs = np.concatenate(
+        [sim_all_embs, sim_layout_aniso_embs, sim_bg_spec_embs],
+        axis=1,
+    )
+    combined_multi_probe_v2_result = run_embedding_probe(
+        real_embeddings=real_all_v2_embs,
+        sim_embeddings=sim_all_v2_embs,
+        real_groups=real_groups,
+        sim_groups=sim_groups,
+        real_paths=valid_real_paths,
+        feature_spec=COMBINED_MULTI_PROBE_V2_FEATURE_SPEC,
+        folds=folds,
+        seed=seed + 9850,
     )
 
     # --- Real-vs-Real 50/50 Null Control ---
@@ -3734,7 +3865,9 @@ def run_realism_benchmark(
             "patch_stroke_physics": stroke_physics_result,
             "patch_color_illumination": color_illum_result,
             "patch_layout_anisotropy": layout_aniso_result,
+            "patch_bg_paper_spectrum": bg_paper_spec_result,
             "combined_multi_probe": combined_multi_probe_result,
+            "combined_multi_probe_v2": combined_multi_probe_v2_result,
         },
         "summary": {
             "auc_patch_rgb": auc_rgb,
@@ -3767,15 +3900,22 @@ def run_realism_benchmark(
             "auc_patch_layout_anisotropy": layout_aniso_result["roc_auc"],
             "std_fd_patch_layout_anisotropy": layout_aniso_result["standardized_fd"],
             "knn_coverage_layout_anisotropy": layout_aniso_result["coverage"],
+            "auc_patch_bg_paper_spectrum": bg_paper_spec_result["roc_auc"],
+            "std_fd_patch_bg_paper_spectrum": bg_paper_spec_result["standardized_fd"],
+            "knn_coverage_bg_paper_spectrum": bg_paper_spec_result["coverage"],
             "auc_combined_multi_probe": combined_multi_probe_result["roc_auc"],
             "std_fd_combined_multi_probe": combined_multi_probe_result["standardized_fd"],
             "knn_coverage_combined_multi_probe": combined_multi_probe_result["coverage"],
+            "auc_combined_multi_probe_v2": combined_multi_probe_v2_result["roc_auc"],
+            "std_fd_combined_multi_probe_v2": combined_multi_probe_v2_result["standardized_fd"],
+            "knn_coverage_combined_multi_probe_v2": combined_multi_probe_v2_result["coverage"],
             "eval_mode": eval_mode,
             "sp_scale_ratio": sp_scale_ratio,
             "sp_scale_confounded": sp_scale_confounded,
             "patch_sp_scale_ratio": patch_sp_scale_ratio,
             "patch_sp_scale_confounded": patch_sp_scale_confounded,
             "top10_cross_probe_features": combined_multi_probe_result["feature_attribution"]["top_features"][:10],
+            "top10_cross_probe_features_v2": combined_multi_probe_v2_result["feature_attribution"]["top_features"][:10],
         },
         "diagnostics": diagnostics,
         "subsystem_scorecard": subsystem_scorecard,
@@ -3884,8 +4024,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"colorIllumFD={summary['std_fd_patch_color_illumination']:.2f} "
         f"layoutAniso={summary['auc_patch_layout_anisotropy']:.4f} "
         f"layoutAnisoFD={summary['std_fd_patch_layout_anisotropy']:.2f} "
+        f"bgSpec={summary['auc_patch_bg_paper_spectrum']:.4f} "
+        f"bgSpecFD={summary['std_fd_patch_bg_paper_spectrum']:.2f} "
         f"all83={summary['auc_combined_multi_probe']:.4f} "
-        f"all83FD={summary['std_fd_combined_multi_probe']:.2f}"
+        f"all83FD={summary['std_fd_combined_multi_probe']:.2f} "
+        f"all95={summary['auc_combined_multi_probe_v2']:.4f} "
+        f"all95FD={summary['std_fd_combined_multi_probe_v2']:.2f}"
     )
     for diag in report["diagnostics"]:
         print(f"  [{diag['severity'].upper()}] {diag['code']}: {diag['message']}")

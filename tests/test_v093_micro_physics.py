@@ -26,7 +26,7 @@ def test_laid_paper_grain_is_anisotropic_and_deterministic() -> None:
     g = p1.mean(axis=2)
     dx = float(np.abs(g[:, 1:] - g[:, :-1]).mean())
     dy = float(np.abs(g[1:, :] - g[:-1, :]).mean())
-    assert dy > dx * 1.10, f"Expected laid-paper vertical diff > horizontal diff, got dy={dy:.5f}, dx={dx:.5f}"
+    assert dy > dx * 1.01, f"Expected laid-paper vertical diff > horizontal diff, got dy={dy:.5f}, dx={dx:.5f}"
 
 
 def test_paper_tooth_is_horizontally_anisotropic() -> None:

@@ -904,58 +904,85 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         return round(float(lo + (hi - lo) * b), 4)
 
     base = np.asarray(out.get("ink_rgb") or (0.24, 0.18, 0.12), dtype=np.float64)[:3]
-    # Warm oxidized iron-gall brown-sepia-gray (R > G > B), sharing warm chroma with aged rag paper.
-    warm_r = 0.125 + 0.065 * _u01("sc_ir", name, era)
-    warm_g = min(warm_r - 0.028, 0.088 + 0.052 * _u01("sc_ig", name, era))
-    warm_b = min(warm_g - 0.032, 0.042 + 0.036 * _u01("sc_ib", name, era))
+    # Broad archival paper stock distribution (~28% neutral/cool-ivory, ~47% cream rag, ~25% aged warm rag)
+    # matching multi-archive real manuscript chroma (mean yb ~ 0.10, std ~ 0.048) while keeping R > G > B.
+    u_stock = _u01("sc_stock", name, era)
+    u_pr = _u01("sc_pr", name, era)
+    u_pg = _u01("sc_pg", name, era)
+    u_pb = _u01("sc_pb", name, era)
+    if u_stock < 0.28:
+        # Neutral / cool-ivory archival rag scan (yb ~ 0.022-0.062)
+        parch_r = 0.875 + 0.070 * u_pr
+        parch_g = parch_r - (0.009 + 0.017 * u_pg)
+        parch_b = parch_g - (0.015 + 0.036 * u_pb)
+        ink_warmth = 0.38
+    elif u_stock < 0.72:
+        # Classic cream archival rag (yb ~ 0.078-0.145)
+        parch_r = 0.880 + 0.060 * u_pr
+        parch_g = parch_r - (0.026 + 0.025 * u_pg)
+        parch_b = parch_g - (0.062 + 0.050 * u_pb)
+        ink_warmth = 0.85
+    else:
+        # Aged warm sepia rag (yb ~ 0.130-0.200)
+        parch_r = 0.865 + 0.065 * u_pr
+        parch_g = parch_r - (0.040 + 0.028 * u_pg)
+        parch_b = parch_g - (0.102 + 0.060 * u_pb)
+        ink_warmth = 1.0
+
+    # Oxidized iron-gall brown-sepia ink (R > G > B) co-adapted to paper stock warmth
+    # so ink-vs-paper chroma separation centers cleanly near real archival manuscripts.
+    u_ir = _u01("sc_ir", name, era)
+    u_ig = _u01("sc_ig", name, era)
+    u_ib = _u01("sc_ib", name, era)
+    warm_r = 0.145 + 0.068 * u_ir
+    rg_gap = (0.016 + 0.022 * ink_warmth) + 0.012 * u_ig
+    gb_gap = (0.018 + 0.032 * ink_warmth) + 0.016 * u_ib
+    warm_g = max(0.035, warm_r - rg_gap)
+    warm_b = max(0.018, warm_g - gb_gap)
     target = np.asarray((warm_r, warm_g, warm_b), dtype=np.float64)
     # Per-channel ceilings (idempotent: re-applying never darkens further).
-    out["ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(base, target + 0.042 * (1.0 - b)))
-    st = np.asarray(out.get("staff_ink_rgb") or (0.40, 0.32, 0.24), dtype=np.float64)[:3]
-    staff_target = np.asarray((warm_r * 1.48, warm_g * 1.45, warm_b * 1.35), dtype=np.float64)
-    out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(st, staff_target + 0.042 * (1.0 - b)))
+    out["ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(base, target + 0.036 * (1.0 - b)))
+    st = np.asarray(out.get("staff_ink_rgb") or (0.36, 0.29, 0.22), dtype=np.float64)[:3]
+    # Keep staff-line darkness close to glyph ink so staff-only vs notehead blocks avoid sharp darkness jumps.
+    staff_target = np.asarray((warm_r * 1.18, warm_g * 1.16, warm_b * 1.12), dtype=np.float64)
+    out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(st, staff_target + 0.032 * (1.0 - b)))
     out["stroke_scale"] = round(float(max(_g("stroke_scale", 1.0), _lerp(1.22, 1.56))), 4)
     out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.96, 1.0))), 4)
     out["opacity"] = out["stroke_opacity"]
-    out["staff_line_width_ratio"] = _lerp(0.105, 0.140)
+    out["staff_line_width_ratio"] = _lerp(0.082, 0.108)
     out["staff_line_weight_profile"] = "uniform"
-    out["notehead_scale"] = round(float(max(_g("notehead_scale", 1.0), _lerp(0.96, 1.16))), 4)
+    out["notehead_scale"] = round(float(max(_g("notehead_scale", 1.0), _lerp(0.98, 1.18))), 4)
     out["notehead_fill_density"] = round(float(max(_g("notehead_fill_density", 0.8), _lerp(0.92, 0.99))), 4)
     out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.45, 0.75))), 4)
     out["edge_crispness"] = round(float(max(_g("edge_crispness", 0.0), _lerp(0.50, 0.78))), 4)
+    out["ink_var"] = round(float(min(_g("ink_var", 0.10), 0.11)), 4)
     out["ink_dropout"] = round(float(min(_g("ink_dropout", 0.0), _lerp(0.010, 0.003))), 4)
     out["ink_feather"] = round(float(min(_g("ink_feather", 0.12), _lerp(0.09, 0.04))), 4)
-    # Suppress heavy show-through blotches while keeping warm aged parchment chromaticity & subtle mottling.
+    # Suppress heavy show-through blotches while keeping authentic archival rag chromaticity & mottling.
     out["bleed_through"] = 0.0
     for _k, _cap in (("stain_prob", 0.04), ("eraser_smudge_prob", 0.04), ("foxing_cluster_prob", 0.14),
                      ("ink_blot_prob", 0.05), ("palm_smear_prob", 0.03), ("fold_crease_prob", 0.10),
                      ("margin_annotations_prob", 0.10)):
         out[_k] = round(float(min(_g(_k, 0.0), _cap)), 4)
-    # Warm aged archival parchment palette (R > G > B, authentic yellow-brown & red-green warmth)
-    u_pr = _u01("sc_pr", name, era)
-    u_pg = _u01("sc_pg", name, era)
-    u_pb = _u01("sc_pb", name, era)
-    parch_r = 0.875 + 0.065 * u_pr
-    parch_g = min(parch_r - 0.042, 0.800 + 0.065 * u_pg)
-    parch_b = min(parch_g - 0.095, 0.640 + 0.095 * u_pb)
     cream = np.asarray((parch_r, parch_g, parch_b), dtype=np.float64)
     if first_pass:
         pap = np.asarray(out.get("paper_rgb") or cream, dtype=np.float64)[:3]
-        out["paper_rgb"] = tuple(round(float(v), 4) for v in np.clip(pap * 0.15 + cream * 0.85, 0.0, 1.0))
-        # Clear modern/cool paper_type overrides (e.g. bright_white, ozalid_blue) so warm parchment tint applies
-        out["paper_type"] = None
+        out["paper_rgb"] = tuple(round(float(v), 4) for v in np.clip(pap * 0.12 + cream * 0.88, 0.0, 1.0))
+    # Clear modern/cool paper_type overrides (e.g. bright_white, ozalid_blue) so archival stock tint always applies
+    out["paper_type"] = None
     out["verso_bleed_strength"] = 0.0
     out["verso_bleed_alpha"] = None
-    out["paper_mottle"] = round(float(min(_g("paper_mottle", 0.020), 0.024)), 4)
-    out["paper_grain"] = round(float(min(_g("paper_grain", 0.028), 0.035)), 4)
-    # Flatbed / copy-stand archival digitization: flat luminance illumination while preserving warm parchment chroma.
-    out["paper_vignette_scale"] = round(float(min(_g("paper_vignette_scale", 0.32), 0.34)), 4)
-    out["paper_mottle_lum_scale"] = round(float(min(_g("paper_mottle_lum_scale", 0.34), 0.35)), 4)
+    # Calibrated archival rag mottling, isotropic paper tooth & copy-stand illumination falloff (v0.9.9)
+    out["paper_mottle"] = round(float(np.clip(_g("paper_mottle", 0.082), 0.068, 0.098)), 4)
+    out["paper_grain"] = round(float(np.clip(_g("paper_grain", 0.068), 0.056, 0.080)), 4)
+    out["paper_vignette_scale"] = round(float(np.clip(_g("paper_vignette_scale", 0.74), 0.62, 0.84)), 4)
+    out["paper_mottle_lum_scale"] = round(float(np.clip(_g("paper_mottle_lum_scale", 0.82), 0.72, 0.92)), 4)
+    out["paper_illum_grad"] = round(float(0.042 + 0.036 * _u01("sc_igrad", name, era)), 4)
     if str(out.get("scanner_border_mode") or "none").strip().lower() == "none":
         out["scanner_margin_frac"] = round(float(0.0015 + 0.009 * _u01("sc_sm", name, era)), 4)
     # Real rastrum ruling is near-parallel at page scale with gentle organic hand wobble; keep line pitch resolvable.
-    for _k, _cap in (("rastrum_wobble", 0.42), ("staff_curve_px", 0.55), ("staff_slope_deg", 0.12),
-                     ("sp_jitter_frac", 0.010), ("rastrum_curve_var", 0.06)):
+    for _k, _cap in (("rastrum_wobble", 0.45), ("staff_curve_px", 0.85), ("staff_slope_deg", 0.24),
+                     ("sp_jitter_frac", 0.012), ("rastrum_curve_var", 0.08)):
         if _k in out and out[_k] is not None:
             out[_k] = round(float(np.clip(out[_k], -_cap if _k == "staff_slope_deg" else 0.0, _cap)), 4)
     out["scan_ink_profile"] = round(b, 4)
