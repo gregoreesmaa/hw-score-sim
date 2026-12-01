@@ -1342,6 +1342,7 @@ def _apply_optical_scanner_mtf(
     sigma: float,
     grain_sigma: float,
     rng: np.random.Generator,
+    laid_wire_amp: float = 0.0,
 ) -> None:
     """Apply physical optical scanner MTF (separable Gaussian PSF) and ink-coupled micro-grain in-place.
 
@@ -1400,59 +1401,51 @@ def _apply_optical_scanner_mtf(
                 + k[4] * p_v[4:, :, :]
             )
     gs = float(np.clip(grain_sigma, 0.0, 0.05))
-    if gs > 1e-5:
+    lw = float(np.clip(laid_wire_amp, 0.0, 0.02))
+    if gs > 1e-5 or lw > 1e-6:
         h_b, w_b = buf.shape[0], buf.shape[1]
         lum = np.float32(0.299) * buf[:, :, 0] + np.float32(0.587) * buf[:, :, 1] + np.float32(0.114) * buf[:, :, 2]
         ink_w = np.clip((np.float32(0.70) - lum) * np.float32(2.1), np.float32(0.0), np.float32(1.0))
-        noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-        amp_fine = np.float32(gs) * (np.float32(0.68) + np.float32(2.05) * ink_w)
-        # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
-        # preserves macro block-level ink luminance uniformity while matching authentic quill drying grain.
-        b4 = layout_quirks._bilinear_upsample(
-            rng.standard_normal((max(4, h_b // 4), max(4, w_b // 4))).astype(np.float32),
-            h_b,
-            w_b,
-        )
-        b8 = layout_quirks._bilinear_upsample(
-            rng.standard_normal((max(4, h_b // 8), max(4, w_b // 8))).astype(np.float32),
-            h_b,
-            w_b,
-        )
-        b12 = layout_quirks._bilinear_upsample(
-            rng.standard_normal((max(4, h_b // 12), max(4, w_b // 12))).astype(np.float32),
-            h_b,
-            w_b,
-        )
-        ink_blotch = np.float32(0.38) * b4 + np.float32(0.42) * b8 + np.float32(0.20) * b12
-        amp_pool = np.float32(gs * 5.20) * ink_w
-        # Zero-mean post-PSF band-pass 2-4 px isotropic paper tooth weighted by (1 - ink_w)
-        # so rag/stationery mid-HF fiber spectrum survives optical PSF + downscale without
-        # altering ink edge acutance or inflating low-frequency paper luminance IQR.
         paper_w = np.float32(1.0) - ink_w
-        t2 = layout_quirks._bilinear_upsample(
-            rng.standard_normal((max(4, h_b // 2), max(4, w_b // 2))).astype(np.float32),
-            h_b,
-            w_b,
-        )
-        t3 = layout_quirks._bilinear_upsample(
-            rng.standard_normal((max(4, h_b // 3), max(4, w_b // 3))).astype(np.float32),
-            h_b,
-            w_b,
-        )
-        t4 = layout_quirks._bilinear_upsample(
-            rng.standard_normal((max(4, h_b // 4), max(4, w_b // 4))).astype(np.float32),
-            h_b,
-            w_b,
-        )
-        paper_tooth = np.float32(0.35) * t2 + np.float32(0.40) * t3 + np.float32(0.25) * t4
-        if h_b >= 24 and w_b >= 24:
-            sub = 12
-            ch, cw = max(2, h_b // sub), max(2, w_b // sub)
-            coarse = paper_tooth[: ch * sub, : cw * sub].reshape(ch, sub, cw, sub).mean(axis=(1, 3))
-            paper_tooth = paper_tooth - layout_quirks._bilinear_upsample(coarse.astype(np.float32), h_b, w_b)
-        paper_tooth -= np.float32(paper_tooth.mean())
-        amp_tooth = np.float32(gs * 1.90) * paper_w
-        buf += (noise * amp_fine + ink_blotch * amp_pool + paper_tooth * amp_tooth)[:, :, None]
+        delta = np.zeros((h_b, w_b), dtype=np.float32)
+        if gs > 1e-5:
+            noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
+            # Pure 1-2 px post-PSF paper micro-grain + ink-coupled fine grain (no 2-4 px band-pass bump)
+            amp_fine = np.float32(gs) * (np.float32(1.32) * paper_w + np.float32(2.73) * ink_w)
+            # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
+            # preserves macro block-level ink luminance uniformity while matching authentic quill drying grain.
+            b4 = layout_quirks._bilinear_upsample(
+                rng.standard_normal((max(4, h_b // 4), max(4, w_b // 4))).astype(np.float32),
+                h_b,
+                w_b,
+            )
+            b8 = layout_quirks._bilinear_upsample(
+                rng.standard_normal((max(4, h_b // 8), max(4, w_b // 8))).astype(np.float32),
+                h_b,
+                w_b,
+            )
+            b12 = layout_quirks._bilinear_upsample(
+                rng.standard_normal((max(4, h_b // 12), max(4, w_b // 12))).astype(np.float32),
+                h_b,
+                w_b,
+            )
+            ink_blotch = np.float32(0.38) * b4 + np.float32(0.42) * b8 + np.float32(0.20) * b12
+            amp_pool = np.float32(gs * 5.20) * ink_w
+            t2 = layout_quirks._bilinear_upsample(
+                rng.standard_normal((max(4, h_b // 2), max(4, w_b // 2))).astype(np.float32),
+                h_b,
+                w_b,
+            )
+            t2 = t2 - np.float32(t2.mean())
+            amp_t2 = np.float32(gs * 0.18) * paper_w
+            delta = delta + noise * amp_fine + ink_blotch * amp_pool + t2 * amp_t2
+        if lw > 1e-6:
+            # Faint 1D horizontal laid-wire anisotropy on archival rag paper (near-zero on crisp modern stationery)
+            wy = rng.standard_normal((max(4, h_b // 3), max(2, w_b // 48))).astype(np.float32)
+            wire = layout_quirks._bilinear_upsample(wy, h_b, w_b)
+            wire = wire - np.float32(wire.mean())
+            delta = delta + wire * (np.float32(lw) * paper_w)
+        buf += delta[:, :, None]
         np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
 
 
@@ -1478,6 +1471,7 @@ def render_score_handwritten(
     ink_contrast_mode: Optional[str] = None,
     scanner_border_mode: Optional[str] = None,
     bottom_blank_staves: Optional[int] = None,
+    omit_continuation_clefs_keys: bool = False,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -1661,16 +1655,25 @@ def render_score_handwritten(
 
     # 18th/19th-century manuscript realism: optionally omit redundant opening clef & key signature
     # on Systems 2+ (active_sys_idx >= 1) when unchanged from System 0, keeping exact GT unchanged.
-    if omit_cont_header_prob is not None:
-        eff_omit_cont_prob = float(np.clip(omit_cont_header_prob, 0.0, 1.0))
-    else:
-        eff_omit_cont_prob = float(
-            np.clip(style.get("omit_cont_header_prob", 0.35 if eff_hist_clean else 0.0), 0.0, 1.0)
-        )
-    omit_cont_header_active = bool(
-        eff_omit_cont_prob > 0.0
-        and float(np.random.default_rng(int(seed) ^ 0x4F6D6974).random()) < eff_omit_cont_prob
+    eff_omit_cont_clefs_keys = bool(
+        omit_continuation_clefs_keys
+        or raw_style.get("omit_continuation_clefs_keys", False)
+        or style.get("omit_continuation_clefs_keys", False)
     )
+    if eff_omit_cont_clefs_keys:
+        eff_omit_cont_prob = 1.0
+        omit_cont_header_active = True
+    else:
+        if omit_cont_header_prob is not None:
+            eff_omit_cont_prob = float(np.clip(omit_cont_header_prob, 0.0, 1.0))
+        else:
+            eff_omit_cont_prob = float(
+                np.clip(style.get("omit_cont_header_prob", 0.35 if eff_hist_clean else 0.0), 0.0, 1.0)
+            )
+        omit_cont_header_active = bool(
+            eff_omit_cont_prob > 0.0
+            and float(np.random.default_rng(int(seed) ^ 0x4F6D6974).random()) < eff_omit_cont_prob
+        )
     sys0_part_header: Dict[int, Tuple[str, int]] = {}
     active_sys_idx = 0
 
@@ -2633,8 +2636,16 @@ def render_score_handwritten(
             psf_sigma = float(mtf_rng.uniform(0.60, 0.74))
         grain_cfg = style.get("optical_sensor_grain")
         sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0125, 0.0175))
-        if psf_sigma > 1e-3 or sensor_grain > 1e-5:
-            _apply_optical_scanner_mtf(canvas.buf, psf_sigma, sensor_grain, mtf_rng)
+        lw_cfg = style.get("optical_laid_wire_amp")
+        if lw_cfg is not None:
+            laid_wire_amp = float(np.clip(lw_cfg, 0.0, 0.02))
+        else:
+            mottle_v = float(np.clip(style.get("paper_mottle", 0.08), 0.0, 0.35))
+            grain_v = float(np.clip(style.get("paper_grain", 0.02), 0.0, 0.12))
+            arch_frac = float(np.clip((mottle_v - 0.035) / 0.065, 0.0, 1.0))
+            laid_wire_amp = float(arch_frac * (0.0055 + 0.0015 * min(1.0, grain_v / 0.04)))
+        if psf_sigma > 1e-3 or sensor_grain > 1e-5 or laid_wire_amp > 1e-6:
+            _apply_optical_scanner_mtf(canvas.buf, psf_sigma, sensor_grain, mtf_rng, laid_wire_amp=laid_wire_amp)
 
     # 4. Optical substrate calibration, composite & save output PNG + companion Bezier GT JSON
     _substrate_cal.apply_substrate_cal(canvas.buf, seed=int(seed))
@@ -2663,6 +2674,7 @@ def render_score_handwritten(
         "verso_bleed_alpha": float(style["verso_bleed_alpha"]) if "verso_bleed_alpha" in style and style["verso_bleed_alpha"] is not None else None,
         "omit_cont_header_prob": float(eff_omit_cont_prob),
         "omit_cont_header": bool(omit_cont_header_active),
+        "omit_continuation_clefs_keys": bool(eff_omit_cont_clefs_keys),
         "systems": gt_systems,
     }
     if manuscript_marks_log:

@@ -285,6 +285,7 @@ def render_sample(
     verso_bleed: Optional[float] = None,
     dense_landscape: bool = False,
     scanner_margin_frac: Optional[float] = None,
+    omit_continuation_clefs_keys: bool = False,
 ) -> RenderSample:
     """Render a score in memory and return a `RenderSample` with schema-1.0 GT metadata.
 
@@ -337,6 +338,7 @@ def render_sample(
             verso_bleed=verso_bleed,
             dense_landscape=bool(dense_landscape),
             scanner_margin_frac=scanner_margin_frac,
+            omit_continuation_clefs_keys=bool(omit_continuation_clefs_keys),
         )
 
         # Load PIL image cleanly into memory before temp directory cleanup
