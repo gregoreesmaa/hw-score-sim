@@ -945,15 +945,15 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         blended_ink = 0.15 * np.minimum(base, target) + 0.85 * target + 0.024 * (1.0 - b)
         out["ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_ink, 0.01, 0.24))
     st = np.asarray(out.get("staff_ink_rgb") or (0.36, 0.29, 0.22), dtype=np.float64)[:3]
-    # Keep staff-line darkness tightly matched to glyph ink so staff-only vs notehead blocks avoid darkness jumps.
-    staff_target = np.asarray((warm_r * 1.12, warm_g * 1.10, warm_b * 1.08), dtype=np.float64)
+    # Keep staff-line darkness tightly matched to glyph ink while avoiding excessive horizontal Gabor dominance.
+    staff_target = np.asarray((warm_r * 1.20, warm_g * 1.18, warm_b * 1.15), dtype=np.float64)
     if first_pass:
         blended_st = 0.15 * np.minimum(st, staff_target) + 0.85 * staff_target + 0.022 * (1.0 - b)
-        out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_st, 0.01, 0.28))
+        out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_st, 0.01, 0.30))
     out["stroke_scale"] = round(float(max(_g("stroke_scale", 1.0), _lerp(1.30, 1.64))), 4)
     out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.96, 1.0))), 4)
     out["opacity"] = out["stroke_opacity"]
-    out["staff_line_width_ratio"] = _lerp(0.096, 0.124)
+    out["staff_line_width_ratio"] = _lerp(0.088, 0.114)
     out["staff_line_weight_profile"] = "uniform"
     out["notehead_scale"] = round(float(max(_g("notehead_scale", 1.0), _lerp(1.04, 1.24))), 4)
     out["notehead_fill_density"] = round(float(max(_g("notehead_fill_density", 0.8), _lerp(0.93, 0.99))), 4)

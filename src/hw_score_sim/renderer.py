@@ -1425,7 +1425,34 @@ def _apply_optical_scanner_mtf(
         )
         ink_blotch = np.float32(0.38) * b4 + np.float32(0.42) * b8 + np.float32(0.20) * b12
         amp_pool = np.float32(gs * 5.20) * ink_w
-        buf += (noise * amp_fine + ink_blotch * amp_pool)[:, :, None]
+        # Zero-mean post-PSF band-pass 2-4 px isotropic paper tooth weighted by (1 - ink_w)
+        # so rag/stationery mid-HF fiber spectrum survives optical PSF + downscale without
+        # altering ink edge acutance or inflating low-frequency paper luminance IQR.
+        paper_w = np.float32(1.0) - ink_w
+        t2 = layout_quirks._bilinear_upsample(
+            rng.standard_normal((max(4, h_b // 2), max(4, w_b // 2))).astype(np.float32),
+            h_b,
+            w_b,
+        )
+        t3 = layout_quirks._bilinear_upsample(
+            rng.standard_normal((max(4, h_b // 3), max(4, w_b // 3))).astype(np.float32),
+            h_b,
+            w_b,
+        )
+        t4 = layout_quirks._bilinear_upsample(
+            rng.standard_normal((max(4, h_b // 4), max(4, w_b // 4))).astype(np.float32),
+            h_b,
+            w_b,
+        )
+        paper_tooth = np.float32(0.35) * t2 + np.float32(0.40) * t3 + np.float32(0.25) * t4
+        if h_b >= 24 and w_b >= 24:
+            sub = 12
+            ch, cw = max(2, h_b // sub), max(2, w_b // sub)
+            coarse = paper_tooth[: ch * sub, : cw * sub].reshape(ch, sub, cw, sub).mean(axis=(1, 3))
+            paper_tooth = paper_tooth - layout_quirks._bilinear_upsample(coarse.astype(np.float32), h_b, w_b)
+        paper_tooth -= np.float32(paper_tooth.mean())
+        amp_tooth = np.float32(gs * 1.90) * paper_w
+        buf += (noise * amp_fine + ink_blotch * amp_pool + paper_tooth * amp_tooth)[:, :, None]
         np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
 
 
@@ -2603,7 +2630,7 @@ def render_score_handwritten(
         elif is_hairline:
             psf_sigma = float(mtf_rng.uniform(0.48, 0.62))
         else:
-            psf_sigma = float(mtf_rng.uniform(0.66, 0.82))
+            psf_sigma = float(mtf_rng.uniform(0.60, 0.74))
         grain_cfg = style.get("optical_sensor_grain")
         sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0125, 0.0175))
         if psf_sigma > 1e-3 or sensor_grain > 1e-5:
