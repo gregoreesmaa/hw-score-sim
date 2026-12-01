@@ -1334,6 +1334,53 @@ def plan_measure_beam_groups(
 # ---------------------------------------------------------------------------
 
 
+def _apply_optical_scanner_mtf(
+    buf: np.ndarray,
+    sigma: float,
+    grain_sigma: float,
+    rng: np.random.Generator,
+) -> None:
+    """Apply physical optical scanner MTF (separable Gaussian PSF) and ink-coupled micro-grain in-place.
+
+    Replaces sharp 1-pixel digital anti-aliasing steps with a smooth optical lens/scanner
+    point-spread function and subtle reflectance-coupled pigment/sensor texture while
+    preserving staff-line continuity and OMR legibility.
+    """
+    if buf.ndim != 3 or buf.shape[0] < 5 or buf.shape[1] < 5:
+        return
+    sig = float(np.clip(sigma, 0.0, 2.0))
+    if sig > 1e-3:
+        offs = np.array([-2.0, -1.0, 0.0, 1.0, 2.0], dtype=np.float32)
+        k = np.exp(-0.5 * (offs / np.float32(sig)) ** 2).astype(np.float32)
+        k /= float(k.sum())
+        # Horizontal 5-tap pass
+        p_h = np.pad(buf, ((0, 0), (2, 2), (0, 0)), mode="edge")
+        tmp = (
+            k[0] * p_h[:, :-4, :]
+            + k[1] * p_h[:, 1:-3, :]
+            + k[2] * p_h[:, 2:-2, :]
+            + k[3] * p_h[:, 3:-1, :]
+            + k[4] * p_h[:, 4:, :]
+        )
+        # Vertical 5-tap pass
+        p_v = np.pad(tmp, ((2, 2), (0, 0), (0, 0)), mode="edge")
+        buf[:] = (
+            k[0] * p_v[:-4, :, :]
+            + k[1] * p_v[1:-3, :, :]
+            + k[2] * p_v[2:-2, :, :]
+            + k[3] * p_v[3:-1, :, :]
+            + k[4] * p_v[4:, :, :]
+        )
+    gs = float(np.clip(grain_sigma, 0.0, 0.05))
+    if gs > 1e-5:
+        lum = np.float32(0.299) * buf[:, :, 0] + np.float32(0.587) * buf[:, :, 1] + np.float32(0.114) * buf[:, :, 2]
+        ink_w = np.clip((np.float32(0.70) - lum) * np.float32(2.0), np.float32(0.0), np.float32(1.0))
+        noise = rng.standard_normal((buf.shape[0], buf.shape[1]), dtype=np.float32)
+        amp = np.float32(gs) * (np.float32(0.20) + np.float32(3.60) * ink_w)
+        buf += (noise * amp)[:, :, None]
+        np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
+
+
 def render_score_handwritten(
     score_path: Union[str, Path],
     style_name: Union[str, Dict[str, Any]],
@@ -2497,6 +2544,15 @@ def render_score_handwritten(
         sps = [st.sp for s in systems if not s.is_blank_prerule for st in s.staves]
         avg_sp = float(sum(sps) / len(sps)) if sps else 12.0
         layout_quirks.draw_margin_annotations(canvas, style, np_rng, staff_ys=staff_ys, sp=avg_sp)
+
+    # 3b. Optional optical scanner MTF & reflectance-coupled ink-absorption micro-grain
+    if not clean_paper:
+        psf_cfg = style.get("optical_psf_sigma")
+        psf_sigma = float(psf_cfg) if psf_cfg is not None else 0.0
+        grain_cfg = style.get("optical_sensor_grain")
+        sensor_grain = float(grain_cfg) if grain_cfg is not None else float(np_rng.uniform(0.0085, 0.0135))
+        if psf_sigma > 1e-3 or sensor_grain > 1e-5:
+            _apply_optical_scanner_mtf(canvas.buf, psf_sigma, sensor_grain, np_rng)
 
     # 4. Optical substrate calibration, composite & save output PNG + companion Bezier GT JSON
     _substrate_cal.apply_substrate_cal(canvas.buf, seed=int(seed))

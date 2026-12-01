@@ -91,17 +91,37 @@ def make_manuscript_paper(
     img[:, :, 1] = page_rgb[1]
     img[:, :, 2] = page_rgb[2]
 
-    # 1. Laid paper grain (fine fiber noise + subtle horizontal laid lines + faint chain lines)
+    # 1. Anisotropic band-limited laid-paper fiber grain (laid wire lines + rag fiber bundles + chain ribs)
     if paper_grain > 0.0:
+        # Subtle pixel-scale micro-tooth (avoids artificial flat-spectrum digital white noise)
         fine_noise = rng.standard_normal((height, width), dtype=np.float32)
-        fine_noise *= np.float32(paper_grain * 0.36)
-        # Subtle high-frequency horizontal laid-wire texture
-        laid_period = float(rng.uniform(4.5, 8.0))
+        fine_noise *= np.float32(paper_grain * 0.09)
+        # Horizontally-elongated laid rag-fiber bundles (smooth along wire axis, textured across rows)
+        laid_h = max(32, height // 2)
+        laid_w = max(16, width // 6)
+        laid_fibers = _bilinear_upsample(
+            rng.standard_normal((laid_h, laid_w)).astype(np.float32),
+            height,
+            width,
+        )
+        fine_noise += laid_fibers * np.float32(paper_grain * 0.24)
+        # Multi-harmonic horizontal laid-wire texture (authentic 18th/19th-century mold wire ribs)
+        laid_period = float(rng.uniform(3.8, 7.2))
+        laid_phase = float(rng.uniform(0.0, 2.0 * np.pi))
         y_idx = np.arange(height, dtype=np.float32)
-        laid_wave = np.sin(2.0 * np.pi * y_idx / laid_period + float(rng.uniform(0.0, 2.0 * np.pi)))
-        laid_1d = (laid_wave * (paper_grain * 0.14)).astype(np.float32)
+        laid_wave = (
+            0.78 * np.sin(2.0 * np.pi * y_idx / laid_period + laid_phase)
+            + 0.22 * np.sin(4.0 * np.pi * y_idx / laid_period + 1.7 * laid_phase)
+        )
+        laid_1d = (laid_wave * (paper_grain * 0.16)).astype(np.float32)
         fine_noise += laid_1d[:, None]
-        # Subtle vertical rag-paper fiber streaks
+        # Faint vertical chain-line ribs perpendicular to laid wires
+        chain_period = float(rng.uniform(40.0, 68.0))
+        x_idx = np.arange(width, dtype=np.float32)
+        chain_wave = np.cos(2.0 * np.pi * x_idx / chain_period + float(rng.uniform(0.0, 2.0 * np.pi)))
+        chain_1d = (np.power(np.clip(chain_wave, 0.0, 1.0), 6.0) * (paper_grain * 0.07)).astype(np.float32)
+        fine_noise -= chain_1d[None, :]
+        # Medium-scale rag-paper fiber streaks
         fiber_h = max(16, height // 12)
         fiber_w = max(32, width // 6)
         fiber = _bilinear_upsample(

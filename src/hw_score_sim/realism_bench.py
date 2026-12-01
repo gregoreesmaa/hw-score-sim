@@ -122,6 +122,30 @@ DEFAULT_EMBEDDING_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
     ("gabor_s1_o3_std", "directional_gabor_2x4"),
 )
 
+PATCH_MICRO_PHYSICS_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
+    # spectral_mtf (3): 2D FFT radial spectral slope, high-freq MTF rolloff, H-vs-V anisotropy
+    ("fft_radial_slope", "spectral_mtf"),
+    ("fft_hf_rolloff", "spectral_mtf"),
+    ("fft_hv_aniso", "spectral_mtf"),
+    # edge_acutance (3): edge sharpness ratio, Laplacian-to-gradient ringing, gradient kurtosis
+    ("edge_acutance_95_50", "edge_acutance"),
+    ("lap_to_grad_95", "edge_acutance"),
+    ("grad_kurtosis", "edge_acutance"),
+    # ink_paper_coupling (3): local micro-roughness inside ink vs paper & their ratio
+    ("ink_resid_noise", "ink_paper_coupling"),
+    ("paper_resid_noise", "ink_paper_coupling"),
+    ("ink_paper_var_ratio", "ink_paper_coupling"),
+    # paper_anisotropy (1): horizontal vs vertical fiber grain ratio on paper background
+    ("paper_grain_aniso", "paper_anisotropy"),
+    # binary_morphology (6): Sauvola-binarized stroke area, run lengths, perimeter/area roughness
+    ("bin_ink_frac", "binary_morphology"),
+    ("bin_h_run_med", "binary_morphology"),
+    ("bin_h_run_p90", "binary_morphology"),
+    ("bin_v_run_med", "binary_morphology"),
+    ("bin_v_run_p90", "binary_morphology"),
+    ("bin_perim_area", "binary_morphology"),
+)
+
 
 def _require_torch():
     """Import PyTorch lazily so core ``hw_score_sim`` stays torch-free."""
@@ -1656,6 +1680,141 @@ def extract_default_embedding(pil_img: Image.Image) -> np.ndarray:
     return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
 
 
+def _binary_run_length_stats(arr2d: np.ndarray) -> tuple[float, float]:
+    """Compute (median, p90) horizontal foreground run length on a 2D binary uint8 array."""
+    if arr2d.size == 0:
+        return 0.0, 0.0
+    pad = np.pad(arr2d, ((0, 0), (1, 1)), mode="constant", constant_values=0)
+    diff = np.diff(pad.astype(np.int8), axis=1)
+    starts = np.argwhere(diff == 1)
+    ends = np.argwhere(diff == -1)
+    if len(starts) == 0 or len(starts) != len(ends):
+        return 0.0, 0.0
+    lens = (ends[:, 1] - starts[:, 1]).astype(np.float64)
+    return float(np.median(lens)), float(np.percentile(lens, 90))
+
+
+def extract_patch_micro_physics(pil_img: Image.Image) -> np.ndarray:
+    """Extract 16 interpretable patch-level micro-texture & stroke-physics features.
+
+    Measures 2D FFT radial spectral slope & scanner MTF rolloff, edge-gradient
+    acutance & Laplacian ringing, ink-to-paper local variance coupling, laid-paper
+    directional grain anisotropy, and Sauvola-binarized stroke-width morphology.
+    """
+    rgb = _to_rgb_safe(pil_img)
+    g = np.asarray(rgb.convert("L"), dtype=np.float64) / 255.0
+    gn = _normalize_gray_robust(g).astype(np.float64)
+    h, w = gn.shape
+
+    # 1. 2D FFT radial spectral slope, high-freq rolloff & H/V anisotropy
+    g0 = gn - gn.mean()
+    win = np.outer(np.hanning(max(h, 2)), np.hanning(max(w, 2)))[:h, :w]
+    fft2 = np.fft.fftshift(np.fft.fft2(g0 * win, norm="ortho"))
+    log_p = np.log(np.abs(fft2) ** 2 + 1e-12)
+    cy, cx = h // 2, w // 2
+    yy, xx = np.mgrid[-cy : h - cy, -cx : w - cx]
+    rr = np.hypot(xx, yy)
+    ang = np.abs(np.arctan2(yy, xx))
+
+    r_max = max(6.0, min(cx, cy) * 0.85)
+    rings = np.geomspace(min(4.0, r_max * 0.5), r_max, 10)
+    log_r_mids: list[float] = []
+    log_p_mids: list[float] = []
+    for r0, r1 in zip(rings[:-1], rings[1:]):
+        m = (rr >= r0) & (rr < r1)
+        if np.any(m):
+            log_r_mids.append(math.log(max(0.5 * (r0 + r1), 1e-6)))
+            log_p_mids.append(float(log_p[m].mean()))
+    slope = float(np.polyfit(log_r_mids, log_p_mids, 1)[0]) if len(log_r_mids) >= 2 else 0.0
+
+    mid_m = (rr >= min(8.0, r_max * 0.25)) & (rr < min(24.0, r_max * 0.55))
+    hi_m = (rr >= min(32.0, r_max * 0.60)) & (rr < r_max)
+    hf_rolloff = float(log_p[hi_m].mean() - log_p[mid_m].mean()) if (np.any(mid_m) and np.any(hi_m)) else 0.0
+
+    hv_band = (rr >= min(12.0, r_max * 0.3)) & (rr < r_max)
+    horiz_m = hv_band & ((ang < 0.25) | (ang > math.pi - 0.25))
+    vert_m = hv_band & (np.abs(ang - math.pi / 2.0) < 0.25)
+    hv_aniso = float(log_p[vert_m].mean() - log_p[horiz_m].mean()) if (np.any(vert_m) and np.any(horiz_m)) else 0.0
+
+    # 2. Edge-gradient acutance & Laplacian-to-gradient ringing
+    if h >= 3 and w >= 3:
+        gx = gn[1:-1, 2:] - gn[1:-1, :-2]
+        gy = gn[2:, 1:-1] - gn[:-2, 1:-1]
+        gmag = np.hypot(gx, gy)
+        lap = (
+            -4.0 * gn[1:-1, 1:-1]
+            + gn[:-2, 1:-1]
+            + gn[2:, 1:-1]
+            + gn[1:-1, :-2]
+            + gn[1:-1, 2:]
+        )
+        g95 = float(np.percentile(gmag, 95))
+        g50 = float(np.percentile(gmag, 50)) + 1e-6
+        edge_acutance = min(50.0, g95 / g50)
+        lap_to_grad = min(10.0, float(np.percentile(np.abs(lap), 95)) / (g95 + 1e-6))
+        raw_kurt = float(np.mean(((gmag - gmag.mean()) / (gmag.std() + 1e-6)) ** 4))
+        g_kurt = math.log1p(max(0.0, min(raw_kurt, 1e4)))
+    else:
+        edge_acutance, lap_to_grad, g_kurt = 0.0, 0.0, 0.0
+
+    # 3. Ink-to-paper local variance coupling
+    gn_pil = Image.fromarray((np.clip(gn, 0.0, 1.0) * 255.0).round().astype(np.uint8), mode="L")
+    sm = np.asarray(gn_pil.filter(ImageFilter.BoxBlur(1)), dtype=np.float64) / 255.0
+    resid = np.abs(gn - sm)
+    ink_mask = gn < 0.35
+    paper_mask = gn > 0.75
+    ink_noise = float(resid[ink_mask].mean()) if int(np.sum(ink_mask)) > 16 else 0.0
+    paper_noise = float(resid[paper_mask].mean()) if int(np.sum(paper_mask)) > 16 else 0.0
+    ink_paper_var_ratio = min(50.0, ink_noise / (paper_noise + 1e-5))
+
+    # 4. Paper-only directional grain anisotropy (laid wire lines -> pdy > pdx)
+    if h >= 2 and w >= 2:
+        p_dx = np.abs(gn[:, 1:] - gn[:, :-1])
+        p_dy = np.abs(gn[1:, :] - gn[:-1, :])
+        pm_x = (gn[:, 1:] > 0.72) & (gn[:, :-1] > 0.72)
+        pm_y = (gn[1:, :] > 0.72) & (gn[:-1, :] > 0.72)
+        pdx_m = float(p_dx[pm_x].mean()) if int(np.sum(pm_x)) > 32 else 0.0
+        pdy_m = float(p_dy[pm_y].mean()) if int(np.sum(pm_y)) > 32 else 0.0
+        paper_grain_aniso = (pdy_m - pdx_m) / (pdy_m + pdx_m + 1e-6)
+    else:
+        paper_grain_aniso = 0.0
+
+    # 5. Sauvola-binarized stroke-width & perimeter-to-area morphology
+    bmap = _sauvola_binarize(gn, window=25, k=0.2, r=0.5)
+    ink_bin = (bmap < 0.5).astype(np.uint8)
+    ink_frac = float(ink_bin.mean())
+    h_med, h_p90 = _binary_run_length_stats(ink_bin)
+    v_med, v_p90 = _binary_run_length_stats(ink_bin.T)
+    perim = float(
+        np.sum(np.abs(np.diff(ink_bin.astype(np.int8), axis=1)))
+        + np.sum(np.abs(np.diff(ink_bin.astype(np.int8), axis=0)))
+    )
+    bin_perim_area = perim / (float(np.sum(ink_bin)) + 1e-6)
+
+    vec = np.asarray(
+        [
+            slope,
+            hf_rolloff,
+            hv_aniso,
+            edge_acutance,
+            lap_to_grad,
+            g_kurt,
+            ink_noise,
+            paper_noise,
+            ink_paper_var_ratio,
+            paper_grain_aniso,
+            ink_frac,
+            h_med,
+            h_p90,
+            v_med,
+            v_p90,
+            bin_perim_area,
+        ],
+        dtype=np.float64,
+    )
+    return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
+
+
 def compute_frechet_distance(
     emb_real: np.ndarray,
     emb_sim: np.ndarray,
@@ -2595,6 +2754,8 @@ def run_realism_benchmark(
     top_k_gradcam: int = 6,
     seed: int = 42,
     no_cudnn: bool = False,
+    patch_views: Sequence[str] | None = None,
+    skip_fullpage: bool = False,
 ) -> dict[str, Any]:
     """Run the complete 3-probe adversarial realism suite and write ``report.json`` + Grad-CAMs."""
     # Validate numeric arguments up front.
@@ -2735,8 +2896,22 @@ def run_realism_benchmark(
 
     patch_labels_np = np.asarray(patch_labels, dtype=np.int64)
     gradcam_patch_views = {"rgb", "binary", "highfreq_gray"}
+    if patch_views is None:
+        active_patch_views: tuple[str, ...] = PATCH_VIEW_MODES
+    else:
+        resolved_views: list[str] = []
+        for raw_v in patch_views:
+            cv = _VIEW_ALIASES.get(str(raw_v).strip(), str(raw_v).strip())
+            if cv not in PATCH_VIEW_MODES:
+                raise ValueError(f"Unknown patch view {raw_v!r}; expected subset of {PATCH_VIEW_MODES}")
+            if cv not in resolved_views:
+                resolved_views.append(cv)
+        active_patch_views = tuple(resolved_views)
+
     patch_results: dict[str, dict[str, Any]] = {}
     for view_idx, mode in enumerate(PATCH_VIEW_MODES):
+        if mode not in active_patch_views:
+            continue
         view_tensors = np.stack([transform_patch_view(im, mode=mode) for im in patch_images], axis=0)
         do_cam = top_k_gradcam > 0 and mode in gradcam_patch_views
         res = _train_and_eval_cnn_kfold(
@@ -2759,33 +2934,44 @@ def run_realism_benchmark(
         patch_results[f"patch_{mode}"] = res
 
     # --- Probe B: CoordConv + Spatial Pyramid full-page macro-layout CNN (gray_norm) ---
-    fp_images = [
-        letterbox_page(im, size=fullpage_size, interior_crop_frac=interior_crop_frac) for im in real_pages
-    ] + [
-        letterbox_page(im, size=fullpage_size, interior_crop_frac=interior_crop_frac) for im in sim_pages
-    ]
-    fp_tensors = np.stack([transform_patch_view(im, mode="gray_norm") for im in fp_images], axis=0)
-    fp_labels_np = np.concatenate(
-        [np.zeros(len(real_pages), dtype=np.int64), np.ones(len(sim_pages), dtype=np.int64)]
-    )
-    fp_groups = real_groups + sim_groups
-    fullpage_result = _train_and_eval_cnn_kfold(
-        tensors=fp_tensors,
-        labels=fp_labels_np,
-        groups=fp_groups,
-        model_factory=lambda: build_fullpage_forensic_cnn(in_channels=3),
-        folds=folds,
-        epochs=epochs,
-        batch_size=max(2, batch_size // 2),
-        device=device,
-        seed=seed + len(PATCH_VIEW_MODES) * 1000,
-        no_cudnn=no_cudnn,
-        allow_hflip=False,
-        top_k_gradcam=top_k_gradcam,
-        source_images=fp_images,
-        gradcam_dir=out_path / "gradcam_fullpage",
-        gradcam_prefix="fullpage",
-    )
+    if skip_fullpage:
+        fullpage_result: dict[str, Any] = {
+            "roc_auc": 0.5,
+            "pooled_oof_auc": 0.5,
+            "auc_mean": 0.5,
+            "auc_std": 0.0,
+            "skipped": True,
+            "underfit_warning": False,
+            "overfit_warning": False,
+        }
+    else:
+        fp_images = [
+            letterbox_page(im, size=fullpage_size, interior_crop_frac=interior_crop_frac) for im in real_pages
+        ] + [
+            letterbox_page(im, size=fullpage_size, interior_crop_frac=interior_crop_frac) for im in sim_pages
+        ]
+        fp_tensors = np.stack([transform_patch_view(im, mode="gray_norm") for im in fp_images], axis=0)
+        fp_labels_np = np.concatenate(
+            [np.zeros(len(real_pages), dtype=np.int64), np.ones(len(sim_pages), dtype=np.int64)]
+        )
+        fp_groups = real_groups + sim_groups
+        fullpage_result = _train_and_eval_cnn_kfold(
+            tensors=fp_tensors,
+            labels=fp_labels_np,
+            groups=fp_groups,
+            model_factory=lambda: build_fullpage_forensic_cnn(in_channels=3),
+            folds=folds,
+            epochs=epochs,
+            batch_size=max(2, batch_size // 2),
+            device=device,
+            seed=seed + len(PATCH_VIEW_MODES) * 1000,
+            no_cudnn=no_cudnn,
+            allow_hflip=False,
+            top_k_gradcam=top_k_gradcam,
+            source_images=fp_images,
+            gradcam_dir=out_path / "gradcam_fullpage",
+            gradcam_prefix="fullpage",
+        )
 
     # --- Probe C: Patch-averaged default embeddings (or custom embed_fn) + PRDC + Attribution ---
     if embed_fn is None:
@@ -2826,16 +3012,42 @@ def run_realism_benchmark(
             seed=seed + 9000,
         )
 
+    # --- Probe C2: Interpretable Patch Micro-Physics Forensic Probe (16 dims) ---
+    real_micro_embs = np.stack(
+        [
+            np.mean([extract_patch_micro_physics(p) for p in page_crops], axis=0)
+            for page_crops in real_page_patches
+        ],
+        axis=0,
+    )
+    sim_micro_embs = np.stack(
+        [
+            np.mean([extract_patch_micro_physics(p) for p in page_crops], axis=0)
+            for page_crops in sim_page_patches
+        ],
+        axis=0,
+    )
+    micro_physics_result = run_embedding_probe(
+        real_embeddings=real_micro_embs,
+        sim_embeddings=sim_micro_embs,
+        real_groups=real_groups,
+        sim_groups=sim_groups,
+        real_paths=valid_real_paths,
+        feature_spec=PATCH_MICRO_PHYSICS_FEATURE_SPEC,
+        folds=folds,
+        seed=seed + 9500,
+    )
+
     # --- Real-vs-Real 50/50 Null Control ---
     null_control = run_null_control(real_embs, real_groups, folds=folds, seed=seed)
 
     # --- Forensic Diagnostics & Subsystem Scorecard ---
-    auc_rgb = patch_results["patch_rgb"]["roc_auc"]
-    auc_gray = patch_results["patch_gray"]["roc_auc"]
-    auc_gray_norm = patch_results["patch_gray_norm"]["roc_auc"]
-    auc_lf = patch_results["patch_lowfreq_gray"]["roc_auc"]
-    auc_hf = patch_results["patch_highfreq_gray"]["roc_auc"]
-    auc_bin = patch_results["patch_binary"]["roc_auc"]
+    auc_rgb = patch_results.get("patch_rgb", {}).get("roc_auc", 0.5)
+    auc_gray = patch_results.get("patch_gray", {}).get("roc_auc", 0.5)
+    auc_gray_norm = patch_results.get("patch_gray_norm", {}).get("roc_auc", 0.5)
+    auc_lf = patch_results.get("patch_lowfreq_gray", {}).get("roc_auc", 0.5)
+    auc_hf = patch_results.get("patch_highfreq_gray", {}).get("roc_auc", 0.5)
+    auc_bin = patch_results.get("patch_binary", {}).get("roc_auc", 0.5)
     auc_fp = fullpage_result["roc_auc"]
     auc_emb = embed_result["roc_auc"]
 
@@ -2908,6 +3120,7 @@ def run_realism_benchmark(
             **patch_results,
             "fullpage": fullpage_result,
             "embedding": embed_result,
+            "patch_micro_physics": micro_physics_result,
         },
         "summary": {
             "auc_patch_rgb": auc_rgb,
@@ -2928,6 +3141,9 @@ def run_realism_benchmark(
             "knn_density": embed_result["density"],
             "knn_coverage": embed_result["coverage"],
             "variance_ratio": embed_result["variance_ratio"],
+            "auc_patch_micro_physics": micro_physics_result["roc_auc"],
+            "std_fd_patch_micro_physics": micro_physics_result["standardized_fd"],
+            "knn_coverage_micro_physics": micro_physics_result["coverage"],
         },
         "diagnostics": diagnostics,
         "subsystem_scorecard": subsystem_scorecard,
@@ -2966,12 +3182,23 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed (default: 42).")
     parser.add_argument("--no-cudnn", action="store_true", help="Disable cuDNN (recommended on Windows).")
+    parser.add_argument(
+        "--patch-views",
+        default=None,
+        help="Optional comma-separated subset of patch views (e.g. rgb,highfreq_gray,binary); default runs all 6.",
+    )
+    parser.add_argument(
+        "--skip-fullpage",
+        action="store_true",
+        help="Skip Probe B full-page CNN (for fast patch-focused CPU iterations).",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
+    pv = [s.strip() for s in args.patch_views.split(",") if s.strip()] if args.patch_views else None
     report = run_realism_benchmark(
         real_dir=args.real_dir,
         sim_dir=args.sim_dir,
@@ -2985,6 +3212,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         photo_degrade_bin=args.photo_degrade_bin,
         seed=args.seed,
         no_cudnn=args.no_cudnn,
+        patch_views=pv,
+        skip_fullpage=args.skip_fullpage,
     )
     summary = report["summary"]
     print(
@@ -2998,7 +3227,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"fullpage={summary['auc_fullpage']:.4f} "
         f"embed={summary['auc_embed']:.4f} "
         f"stdFD={summary['standardized_fd']:.4f} "
-        f"cov={summary['knn_coverage']:.3f}"
+        f"cov={summary['knn_coverage']:.3f} "
+        f"micro={summary['auc_patch_micro_physics']:.4f} "
+        f"microFD={summary['std_fd_patch_micro_physics']:.2f}"
     )
     for diag in report["diagnostics"]:
         print(f"  [{diag['severity'].upper()}] {diag['code']}: {diag['message']}")

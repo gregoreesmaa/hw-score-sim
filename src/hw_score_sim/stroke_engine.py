@@ -49,11 +49,10 @@ def _get_min_ratio(style: dict) -> float:
 
 
 def _generate_paper_tooth(rng: np.random.Generator, tile_size: int = 256) -> np.ndarray:
-    """Generate a seamless tileable paper-tooth texture in [0, 1]."""
-    # Combine coarse (64x64) and fine (256x256) noise for realistic paper fiber.
+    """Generate a seamless tileable anisotropic laid-paper tooth texture in [0, 1]."""
+    # Combine coarse rag (64x64), horizontally-elongated laid fibers (128x32), and fine tooth.
     coarse_n = tile_size // 4
     coarse = rng.random((coarse_n, coarse_n), dtype=np.float32)
-    # Bilinear-ish upsample via periodic interpolation.
     xs = np.linspace(0, coarse_n, tile_size, endpoint=False, dtype=np.float32)
     x0 = np.floor(xs).astype(np.int32) % coarse_n
     x1 = (x0 + 1) % coarse_n
@@ -61,8 +60,23 @@ def _generate_paper_tooth(rng: np.random.Generator, tile_size: int = 256) -> np.
     c_horiz = coarse[:, x0] * (1.0 - fx[None, :]) + coarse[:, x1] * fx[None, :]
     c_full = c_horiz[x0, :] * (1.0 - fx[:, None]) + c_horiz[x1, :] * fx[:, None]
 
+    # Horizontally-elongated laid rag fibers (smooth along x, higher-freq across y)
+    aniso_h = max(8, tile_size // 2)
+    aniso_w = max(8, tile_size // 8)
+    aniso_grid = rng.random((aniso_h, aniso_w), dtype=np.float32)
+    ay = np.linspace(0, aniso_h, tile_size, endpoint=False, dtype=np.float32)
+    ax = np.linspace(0, aniso_w, tile_size, endpoint=False, dtype=np.float32)
+    ay0 = np.floor(ay).astype(np.int32) % aniso_h
+    ay1 = (ay0 + 1) % aniso_h
+    fay = ay - np.floor(ay)
+    ax0 = np.floor(ax).astype(np.int32) % aniso_w
+    ax1 = (ax0 + 1) % aniso_w
+    fax = ax - np.floor(ax)
+    a_horiz = aniso_grid[:, ax0] * (1.0 - fax[None, :]) + aniso_grid[:, ax1] * fax[None, :]
+    a_full = a_horiz[ay0, :] * (1.0 - fay[:, None]) + a_horiz[ay1, :] * fay[:, None]
+
     fine = rng.random((tile_size, tile_size), dtype=np.float32)
-    tooth = 0.55 * c_full + 0.45 * fine
+    tooth = 0.36 * c_full + 0.40 * a_full + 0.24 * fine
     return np.clip(tooth, 0.0, 1.0).astype(np.float32)
 
 
@@ -339,17 +353,22 @@ def _apply_ink_feather(
     tooth: Optional[np.ndarray] = None,
     edge_crispness: float = 0.0,
 ) -> np.ndarray:
-    """Add an organic porous-paper wet-ink feathering/bleed halo around a stroke patch."""
+    """Add organic directional capillary wet-ink feathering/wicking along laid paper fibers."""
     f = float(np.clip(ink_feather, 0.0, 1.0))
     if f <= 1e-4 or patch.size == 0:
         return patch
     crisp = float(np.clip(edge_crispness, 0.0, 1.0))
     radius = max(1, int(round(1.0 + 2.5 * f * (1.0 - 0.35 * crisp))))
     halo = _soft_blur_2d(patch, radius)
+    # Directional capillary wicking along horizontal laid rag fibers
+    if patch.shape[1] >= 5:
+        p_h = np.pad(halo, ((0, 0), (1, 1)), mode="edge")
+        h_wick = np.float32(0.25) * p_h[:, :-2] + np.float32(0.50) * p_h[:, 1:-1] + np.float32(0.25) * p_h[:, 2:]
+        halo = np.float32(0.55) * halo + np.float32(0.45) * h_wick
     if tooth is None:
         tooth = canvas.get_tooth_patch(x0, y0, x1, y1)
     # Porous fibers wick ink unevenly outward; crisp iron-gall attenuates soft outer halo.
-    fiber_mod = np.float32(0.50) + np.float32(0.85) * tooth
+    fiber_mod = np.float32(0.45) + np.float32(0.95) * tooth
     halo_gain = np.float32(0.55 * f * (1.0 - 0.50 * crisp))
     feathered = np.clip(halo * fiber_mod * halo_gain, np.float32(0.0), np.float32(0.85))
     return np.maximum(patch, feathered)
@@ -370,6 +389,7 @@ def _stamp_discs_to_canvas(
     nib_anisotropy: float = 0.0,
     nib_angle_rad: float = 0.0,
     ink_mass: float = 0.0,
+    ink_granulation: float = 0.24,
 ) -> None:
     """Rasterize variable-radius anti-aliased discs (or chisel-nib footprints) into a local bbox and blend."""
     if len(xs) == 0:
@@ -391,6 +411,7 @@ def _stamp_discs_to_canvas(
     crisp_f = 0.0 if edge_crispness <= 0.0 else (1.0 if edge_crispness >= 1.0 else float(edge_crispness))
     aniso_f = 0.0 if nib_anisotropy <= 0.0 else (1.0 if nib_anisotropy >= 1.0 else float(nib_anisotropy))
     mass_f = 0.0 if ink_mass <= 0.0 else (1.0 if ink_mass >= 1.0 else float(ink_mass))
+    gran_f = 0.0 if ink_granulation <= 0.0 else (1.0 if ink_granulation >= 1.0 else float(ink_granulation))
     feather_pad = int(math.ceil(feather_f * 4.0)) + 1 if feather_f > 1e-4 else 0
     pad = int(math.ceil(max_r + 1.5)) + feather_pad
     x0 = max(0, int(math.floor(float(np.min(xs)))) - pad)
@@ -426,6 +447,7 @@ def _stamp_discs_to_canvas(
                 nib_anisotropy=aniso_f,
                 nib_angle_rad=nib_angle_rad,
                 ink_mass=mass_f,
+                ink_granulation=gran_f,
             )
         return
 
@@ -521,7 +543,7 @@ def _stamp_discs_to_canvas(
                 np.maximum(sub, cov[i], out=sub)
 
     tooth: Optional[np.ndarray] = None
-    if feather_f > 1e-4 or grain_strength > 0.0:
+    if feather_f > 1e-4 or grain_strength > 0.0 or gran_f > 1e-4:
         tooth = canvas.get_tooth_patch(x0, y0, x1, y1)
 
     if feather_f > 1e-4:
@@ -538,13 +560,13 @@ def _stamp_discs_to_canvas(
         )
         patch *= grain_mod
 
-    if pool_patch is not None or mass_f > 1e-4:
-        # Iron-gall capillary rim darkening + endpoint/junction ink_mass pooling.
+    if pool_patch is not None or mass_f > 1e-4 or (gran_f > 1e-4 and tooth is not None):
+        # Iron-gall capillary rim darkening, endpoint pooling, and porous-fiber ink granulation.
         eff_pool = pool_patch if pool_patch is not None else np.zeros_like(patch)
         if mass_f > 1e-4:
             # Edge perimeter rim where wet iron-gall concentrates as it dries.
             rim = np.clip(patch * (np.float32(1.0) - patch) * np.float32(4.0), np.float32(0.0), np.float32(1.0))
-            eff_pool = np.clip(eff_pool + rim * np.float32(0.42 * mass_f), np.float32(0.0), np.float32(1.0))
+            eff_pool = np.clip(eff_pool + rim * np.float32(0.46 * mass_f), np.float32(0.0), np.float32(1.0))
         eff_alpha = np.clip(
             patch * np.float32(stroke_opacity) + eff_pool * np.float32(0.20),
             np.float32(0.0),
@@ -554,8 +576,24 @@ def _stamp_discs_to_canvas(
             np.float32(1.0) - np.float32(0.35) * eff_pool,
             np.float32(0.50),
             np.float32(1.0),
-        )[..., None]
-        local_ink = np.clip(ink_rgb[None, None, :] * darken, np.float32(0.0), np.float32(1.0))
+        )
+        if gran_f > 1e-4 and tooth is not None:
+            # Zero-mean porous pigment granulation + fiber-coupled edge micro-roughness:
+            # wet ink settles darker in fiber valleys and slightly lighter on fiber ridges,
+            # preserving average stroke contrast while coupling local variance to paper fibers.
+            tooth_c = tooth - np.float32(0.5)
+            local_ink = np.clip(
+                ink_rgb[None, None, :] * darken[..., None] + tooth_c[..., None] * np.float32(0.28 * gran_f),
+                np.float32(0.0),
+                np.float32(1.0),
+            )
+            eff_alpha = np.clip(
+                eff_alpha * (np.float32(1.0) - np.float32(0.32 * gran_f) * tooth_c),
+                np.float32(0.0),
+                np.float32(1.0),
+            )
+        else:
+            local_ink = np.clip(ink_rgb[None, None, :] * darken[..., None], np.float32(0.0), np.float32(1.0))
         dst = canvas.buf[y0:y1, x0:x1]
         diff = local_ink - dst
         diff *= eff_alpha[..., None]
@@ -731,6 +769,7 @@ def draw_calligraphic_polyline(
         alphas *= (1.0 - ink_dropout * 0.85) + (ink_dropout * 0.85) * drop_scale
 
     ink_feather = float(np.clip(style.get("ink_feather", 0.0), 0.0, 1.0))
+    ink_granulation = float(np.clip(style.get("ink_granulation", 0.24), 0.0, 1.0))
     radii = np.maximum(0.28, 0.5 * widths)
 
     # 6. Optional pressure-gated split-nib double-edge (parted quill/fountain-pen tines).
@@ -762,6 +801,7 @@ def draw_calligraphic_polyline(
             nib_anisotropy=nib_anisotropy,
             nib_angle_rad=nib_angle,
             ink_mass=ink_mass,
+            ink_granulation=ink_granulation,
         )
         return
 
@@ -780,6 +820,7 @@ def draw_calligraphic_polyline(
         nib_anisotropy=nib_anisotropy,
         nib_angle_rad=nib_angle,
         ink_mass=ink_mass,
+        ink_granulation=ink_granulation,
     )
 
 

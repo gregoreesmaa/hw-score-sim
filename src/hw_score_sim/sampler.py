@@ -685,18 +685,18 @@ class ScribeSampler:
                 resolved = apply_sepia_archival_profile(resolved, mode="aged")
                 resolved["edge_crispness"] = round(float(rng.uniform(0.35, 0.75)), 4)
                 resolved["ink_mass"] = round(float(rng.uniform(0.25, 0.60)), 4)
-            elif u_reg < 0.74:
+            elif u_reg < 0.80:
                 # Light / faded graphite pencil sketch
-                g_val = float(rng.uniform(0.26, 0.42))
+                g_val = float(rng.uniform(0.24, 0.38))
                 resolved["ink_rgb"] = (round(g_val, 4), round(g_val + 0.01, 4), round(g_val + 0.02, 4))
-                resolved["staff_ink_rgb"] = (round(g_val + 0.10, 4), round(g_val + 0.09, 4), round(g_val + 0.08, 4))
-                resolved["grain_strength"] = round(float(rng.uniform(0.32, 0.55)), 4)
-                resolved["ink_dropout"] = round(float(rng.uniform(0.16, 0.32)), 4)
+                resolved["staff_ink_rgb"] = (round(g_val + 0.09, 4), round(g_val + 0.08, 4), round(g_val + 0.07, 4))
+                resolved["grain_strength"] = round(float(rng.uniform(0.30, 0.52)), 4)
+                resolved["ink_dropout"] = round(float(rng.uniform(0.14, 0.28)), 4)
                 resolved["eraser_smudge_prob"] = round(float(rng.uniform(0.25, 0.65)), 4)
                 resolved["edge_crispness"] = round(float(rng.uniform(0.15, 0.45)), 4)
-                resolved["ink_mass"] = round(float(rng.uniform(0.05, 0.22)), 4)
+                resolved["ink_mass"] = round(float(rng.uniform(0.08, 0.26)), 4)
             else:
-                # v0.9.2 faint iron-gall sepia + verso bleed-through (~26% share)
+                # v0.9.2 faint iron-gall sepia + verso bleed-through (~20% share)
                 resolved = apply_hairline_ink_profile(resolved, mode="faint_sepia_bleed")
 
             resolved["nib_angle_deg"] = round(float(rng.uniform(25.0, 55.0)), 2)
@@ -751,27 +751,27 @@ class ScribeSampler:
             from .profile_resolver import apply_hairline_ink_profile, apply_scan_ink_profile
 
             u_ic = float(rng.random())
-            if u_ic < 0.26:
+            if u_ic < 0.20:
                 resolved = apply_hairline_ink_profile(resolved, mode="faint_sepia_bleed")
-            elif u_ic < 0.45:
+            elif u_ic < 0.28:
                 hl_mode = "faint_sepia" if float(rng.random()) < 0.55 else "pencil_hairline"
                 resolved = apply_hairline_ink_profile(resolved, mode=hl_mode)
-            elif u_ic < 0.65:
-                # Medium warm iron-gall contrast (interior p50-p5 roughly 85-135)
-                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.10, 0.35)))
-                m_r = float(rng.uniform(0.12, 0.22))
+            elif u_ic < 0.58:
+                # Medium warm iron-gall contrast (interior p50-p5 roughly 90-145)
+                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.18, 0.45)))
+                m_r = float(rng.uniform(0.11, 0.20))
                 m_g = float(m_r * rng.uniform(0.76, 0.88))
                 m_b = float(m_r * rng.uniform(0.58, 0.74))
                 resolved["ink_rgb"] = (round(m_r, 4), round(m_g, 4), round(m_b, 4))
                 resolved["staff_ink_rgb"] = (
-                    round(float(np.clip(m_r + 0.10, 0.22, 0.38)), 4),
-                    round(float(np.clip(m_g + 0.10, 0.18, 0.34)), 4),
-                    round(float(np.clip(m_b + 0.09, 0.14, 0.30)), 4),
+                    round(float(np.clip(m_r + 0.09, 0.20, 0.35)), 4),
+                    round(float(np.clip(m_g + 0.09, 0.16, 0.31)), 4),
+                    round(float(np.clip(m_b + 0.08, 0.12, 0.27)), 4),
                 )
-                resolved["stroke_scale"] = round(float(rng.uniform(0.98, 1.18)), 4)
-                resolved["stroke_opacity"] = round(float(rng.uniform(0.88, 0.96)), 4)
+                resolved["stroke_scale"] = round(float(rng.uniform(1.06, 1.28)), 4)
+                resolved["stroke_opacity"] = round(float(rng.uniform(0.90, 0.97)), 4)
                 resolved["opacity"] = resolved["stroke_opacity"]
-                resolved["staff_line_width_ratio"] = round(float(rng.uniform(0.110, 0.138)), 4)
+                resolved["staff_line_width_ratio"] = round(float(rng.uniform(0.115, 0.145)), 4)
                 resolved["staff_line_weight_profile"] = "uniform"
                 resolved.pop("scan_ink_profile", None)
             else:
