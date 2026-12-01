@@ -179,13 +179,13 @@ def make_manuscript_paper(
             width,
         )
         gentle_w = float(0.42 * (0.30 + 0.70 * min(mottle_lum_scale, 1.0)))
-        mid_w_f = float(0.48 * (0.35 + 0.65 * min(mottle_lum_scale, 1.0)))
-        rag_w = float(0.38 * (0.35 + 0.65 * min(mottle_lum_scale, 1.0)))
+        mid_w_f = float(0.58 * (0.35 + 0.65 * min(mottle_lum_scale, 1.0)))
+        rag_w = float(0.40 * (0.35 + 0.65 * min(mottle_lum_scale, 1.0)))
         mottle = (
             np.float32(gentle_w) * gentle_tone
             + np.float32(mid_w_f) * mid_rag
             + np.float32(rag_w) * fine_rag
-        ) * np.float32(min(paper_mottle, 0.25) * 0.145)
+        ) * np.float32(min(paper_mottle, 0.25) * 0.155)
         # Decompose warm parchment mottling (0.76, 0.95, 1.26) into luminance + zero-lum chroma
         # so flatbed archival scans control luminance mottling while keeping warm rag chroma variation.
         lum_part = np.float32(0.92853 * mottle_lum_scale)
@@ -196,7 +196,7 @@ def make_manuscript_paper(
         yb_page_gain = float(rng.uniform(0.75, 1.25))
         chroma_rag = (
             np.float32(0.55) * mid_rag + np.float32(0.45) * fine_rag
-        ) * np.float32(min(paper_mottle, 0.25) * 0.30 * yb_page_gain)
+        ) * np.float32(min(paper_mottle, 0.25) * 0.25 * yb_page_gain)
         img[:, :, 0] += chroma_rag * np.float32(0.18)
         img[:, :, 1] += chroma_rag * np.float32(0.08)
         img[:, :, 2] -= chroma_rag * np.float32(0.88)
@@ -220,7 +220,7 @@ def make_manuscript_paper(
         )
         rg_chroma = (
             np.float32(0.45) * rg_mid + np.float32(0.35) * rg_fine + np.float32(0.20) * rg_iso
-        ) * np.float32(min(paper_mottle, 0.25) * 0.27 * rg_page_gain)
+        ) * np.float32(min(paper_mottle, 0.25) * 0.23 * rg_page_gain)
         # Zero-luminance R-G opponent vector: 0.299*(+0.6625) + 0.587*(-0.3375) + 0.114*(0.0) = 0.0
         img[:, :, 0] += rg_chroma * np.float32(0.6625)
         img[:, :, 1] -= rg_chroma * np.float32(0.3375)

@@ -3278,6 +3278,8 @@ def run_realism_benchmark(
     no_cudnn: bool = False,
     patch_views: Sequence[str] | None = None,
     skip_fullpage: bool = False,
+    modern_frac: float = 0.0,
+    modern_sim_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run the complete 3-probe adversarial realism suite and write ``report.json`` + Grad-CAMs."""
     # Validate numeric arguments up front.
@@ -3297,6 +3299,8 @@ def run_realism_benchmark(
         raise ValueError(f"pre_blur_radius must be finite and >= 0.0, got {pre_blur_radius}")
     if not math.isfinite(float(interior_crop_frac)) or not (0.0 <= float(interior_crop_frac) <= 0.45):
         raise ValueError(f"interior_crop_frac must be finite and in [0.0, 0.45], got {interior_crop_frac}")
+    if not math.isfinite(float(modern_frac)) or not (0.0 <= float(modern_frac) <= 1.0):
+        raise ValueError(f"modern_frac must be finite and in [0.0, 1.0], got {modern_frac}")
     if int(epochs) < 1:
         raise ValueError(f"epochs must be >= 1, got {epochs}")
     if int(folds) < 2:
@@ -3323,7 +3327,39 @@ def run_realism_benchmark(
             raise ValueError("Either real_dir or real_ref_manifest must be provided.")
         real_root = Path(real_dir)
         real_paths = _collect_image_paths(real_root, max_pages=max_pages, seed=seed)
-    sim_paths = _collect_image_paths(sim_root, max_pages=max_pages, seed=seed + 1)
+    eff_modern_frac = float(modern_frac)
+    sim_group_overrides: dict[Path, str] = {}
+    if eff_modern_frac <= 0.0:
+        sim_paths = _collect_image_paths(sim_root, max_pages=max_pages, seed=seed + 1)
+    else:
+        target_sim_n = int(max_pages) if max_pages is not None else len(real_paths)
+        n_modern = int(round(target_sim_n * eff_modern_frac))
+        n_archival = max(0, target_sim_n - n_modern)
+        if modern_sim_dir is not None:
+            modern_root = Path(modern_sim_dir)
+            arch_paths = _collect_image_paths(sim_root, max_pages=n_archival, seed=seed + 1) if n_archival > 0 else []
+            mod_paths = _collect_image_paths(modern_root, max_pages=n_modern, seed=seed + 2) if n_modern > 0 else []
+            if len(mod_paths) < n_modern or len(arch_paths) < n_archival:
+                raise ValueError(
+                    f"Insufficient sim pages for modern_frac={eff_modern_frac:.2f}: "
+                    f"requested archival={n_archival} (found {len(arch_paths)}), "
+                    f"modern={n_modern} (found {len(mod_paths)})."
+                )
+            for mp in mod_paths:
+                sim_group_overrides[mp] = f"sim_modern::{mp.stem}"
+            sim_paths = arch_paths + mod_paths
+        else:
+            all_sim = _collect_image_paths(sim_root, max_pages=None, seed=seed + 1)
+            mod_pool = [p for p in all_sim if "modern_" in p.name.lower() or "modern_" in str(p.parent).lower()]
+            arch_pool = [p for p in all_sim if p not in set(mod_pool)]
+            if len(mod_pool) < n_modern or len(arch_pool) < n_archival:
+                raise ValueError(
+                    f"Insufficient sim pages in {sim_root} for modern_frac={eff_modern_frac:.2f}: "
+                    f"requested archival={n_archival} (found {len(arch_pool)}), "
+                    f"modern={n_modern} (found {len(mod_pool)}). "
+                    f"Supply --modern-sim-dir or include modern_* pages in --sim-dir."
+                )
+            sim_paths = arch_pool[:n_archival] + mod_pool[:n_modern]
     sim_orig_paths = list(sim_paths)
 
     eff_photo_degrade_bin = None if bool(scan_only) else photo_degrade_bin
@@ -3369,6 +3405,11 @@ def run_realism_benchmark(
         sim_pages.append(im)
         valid_sim_orig_paths.append(orig_p)
     sim_groups = infer_manuscript_groups(valid_sim_orig_paths, root=sim_root, domain_prefix="sim")
+    if sim_group_overrides:
+        sim_groups = [
+            sim_group_overrides.get(p, g)
+            for p, g in zip(valid_sim_orig_paths, sim_groups)
+        ]
 
     if len(real_pages) < 2 or len(sim_pages) < 2:
         raise ValueError(
@@ -3854,6 +3895,8 @@ def run_realism_benchmark(
             "photo_degrade_bin": str(eff_photo_degrade_bin) if eff_photo_degrade_bin is not None else None,
             "seed": int(seed),
             "no_cudnn": bool(no_cudnn),
+            "modern_frac": float(eff_modern_frac),
+            "modern_sim_dir": str(modern_sim_dir) if modern_sim_dir is not None else None,
         },
         "domain_stats": domain_stats,
         "null_control": null_control,
@@ -3919,6 +3962,7 @@ def run_realism_benchmark(
             "round_scorecard": {
                 "eval_mode": eval_mode,
                 "real_source": "manifest" if real_ref_manifest is not None else "dir",
+                "modern_frac": float(eff_modern_frac),
                 "n_real_pages": len(real_paths),
                 "n_sim_pages": len(sim_paths),
                 "probes": {
@@ -4052,6 +4096,17 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip Probe B full-page CNN (for fast patch-focused CPU iterations).",
     )
+    parser.add_argument(
+        "--modern-frac",
+        type=float,
+        default=0.0,
+        help="Optional fraction [0.0, 1.0] of modern 20c/21c preset sim pages to mix with archival pages (default: 0.0).",
+    )
+    parser.add_argument(
+        "--modern-sim-dir",
+        default=None,
+        help="Optional directory of modern_presets sim pages used when --modern-frac > 0.0 (else auto-partitions --sim-dir by modern_*).",
+    )
     return parser
 
 
@@ -4078,6 +4133,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         no_cudnn=args.no_cudnn,
         patch_views=pv,
         skip_fullpage=args.skip_fullpage,
+        modern_frac=args.modern_frac,
+        modern_sim_dir=args.modern_sim_dir,
     )
     summary = report["summary"]
     sp_r = summary.get("sp_scale_ratio")

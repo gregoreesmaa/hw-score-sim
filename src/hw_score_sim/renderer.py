@@ -1405,9 +1405,9 @@ def _apply_optical_scanner_mtf(
         lum = np.float32(0.299) * buf[:, :, 0] + np.float32(0.587) * buf[:, :, 1] + np.float32(0.114) * buf[:, :, 2]
         ink_w = np.clip((np.float32(0.70) - lum) * np.float32(2.1), np.float32(0.0), np.float32(1.0))
         noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-        amp_fine = np.float32(gs) * (np.float32(0.38) + np.float32(1.55) * ink_w)
-        # Subtle smooth post-PSF scanner sensor/pigment undulation (4-8 px ink-coupled capillary texture;
-        # primary quill-ink concentration variation is applied pre-PSF inside stroke_engine).
+        amp_fine = np.float32(gs) * (np.float32(0.68) + np.float32(2.05) * ink_w)
+        # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
+        # preserves macro block-level ink luminance uniformity while matching authentic quill drying grain.
         b4 = layout_quirks._bilinear_upsample(
             rng.standard_normal((max(4, h_b // 4), max(4, w_b // 4))).astype(np.float32),
             h_b,
@@ -1418,8 +1418,13 @@ def _apply_optical_scanner_mtf(
             h_b,
             w_b,
         )
-        ink_blotch = np.float32(0.35) * b4 + np.float32(0.65) * b8
-        amp_pool = np.float32(gs * 2.55) * ink_w
+        b12 = layout_quirks._bilinear_upsample(
+            rng.standard_normal((max(4, h_b // 12), max(4, w_b // 12))).astype(np.float32),
+            h_b,
+            w_b,
+        )
+        ink_blotch = np.float32(0.38) * b4 + np.float32(0.42) * b8 + np.float32(0.20) * b12
+        amp_pool = np.float32(gs * 5.40) * ink_w
         buf += (noise * amp_fine + ink_blotch * amp_pool)[:, :, None]
         np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
 
@@ -2596,9 +2601,9 @@ def render_score_handwritten(
         if psf_cfg is not None:
             psf_sigma = float(psf_cfg)
         elif is_hairline:
-            psf_sigma = float(mtf_rng.uniform(0.50, 0.64))
+            psf_sigma = float(mtf_rng.uniform(0.44, 0.56))
         else:
-            psf_sigma = float(mtf_rng.uniform(0.68, 0.85))
+            psf_sigma = float(mtf_rng.uniform(0.54, 0.68))
         grain_cfg = style.get("optical_sensor_grain")
         sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0125, 0.0175))
         if psf_sigma > 1e-3 or sensor_grain > 1e-5:
