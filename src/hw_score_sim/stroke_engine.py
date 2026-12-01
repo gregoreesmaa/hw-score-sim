@@ -81,10 +81,10 @@ def _generate_paper_tooth(rng: np.random.Generator, tile_size: int = 256) -> np.
 
 
 def _generate_capillary_pool_tile(rng: np.random.Generator, tile_size: int = 256) -> np.ndarray:
-    """Generate a seamless tileable multi-scale 2-4 px capillary ink-pooling field in [-1, 1].
+    """Generate a seamless tileable multi-scale 2-8 px capillary ink-pooling field in [-1, 1].
 
-    Captures wet iron-gall / quill ink flocculation and pressure pooling inside strokes
-    at 2-4 px spatial wavelengths that survive optical PSF and JPEG compression.
+    Captures wet iron-gall / quill ink flocculation and medium-scale pressure pooling inside
+    strokes at 2-8 px spatial wavelengths that survive optical PSF, degradation, and JPEG.
     """
     def _upsample_tile(grid_n: int) -> np.ndarray:
         grid = rng.standard_normal((grid_n, grid_n)).astype(np.float32)
@@ -98,11 +98,17 @@ def _generate_capillary_pool_tile(rng: np.random.Generator, tile_size: int = 256
     s2 = _upsample_tile(max(16, tile_size // 2))   # ~2.0 px blotches
     s3 = _upsample_tile(max(16, tile_size // 3))   # ~3.0 px blotches
     s4 = _upsample_tile(max(16, tile_size // 4))   # ~4.0 px blotches
-    field = np.float32(0.45) * s2 + np.float32(0.35) * s3 + np.float32(0.20) * s4
+    s8 = _upsample_tile(max(12, tile_size // 8))   # ~8.0 px medium quill-pressure pooling
+    field = (
+        np.float32(0.24) * s2
+        + np.float32(0.24) * s3
+        + np.float32(0.24) * s4
+        + np.float32(0.28) * s8
+    )
     field -= np.float32(field.mean())
     std = float(field.std())
     if std > 1e-6:
-        field *= np.float32(0.55 / std)
+        field *= np.float32(0.58 / std)
     return np.clip(field, np.float32(-1.0), np.float32(1.0)).astype(np.float32)
 
 
@@ -662,12 +668,14 @@ def _stamp_discs_to_canvas(
             local_ink = local_ink + tooth_c[..., None] * np.float32(0.28 * gran_f)
             eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.32 * gran_f) * tooth_c)
         if pool_f > 1e-4 and cap_pool is not None:
-            # Multi-scale 2-4 px capillary ink-density blotching / quill pressure pooling
-            # inside dark ink strokes (survives optical PSF blur and JPEG quantization).
-            core_w = np.clip((patch - np.float32(0.18)) * np.float32(1.35), np.float32(0.0), np.float32(1.0))
-            pool_mod = cap_pool * core_w
-            local_ink = local_ink + pool_mod[..., None] * np.float32(0.20 * pool_f)
-            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.26 * pool_f) * pool_mod)
+            # Multi-scale 2-8 px capillary ink-density blotching / quill pressure pooling
+            # inside dark ink strokes (survives optical PSF blur and JPEG quantization),
+            # attenuated at heavily pooled corners/endpoints where wet ink stays dark.
+            core_w = np.clip((patch - np.float32(0.16)) * np.float32(1.40), np.float32(0.0), np.float32(1.0))
+            corner_damp = np.clip(np.float32(1.0) - eff_pool * np.float32(1.5), np.float32(0.0), np.float32(1.0))
+            pool_mod = cap_pool * core_w * corner_damp
+            local_ink = local_ink + pool_mod[..., None] * np.float32(0.24 * pool_f)
+            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.22 * pool_f) * pool_mod)
         local_ink = np.clip(local_ink, np.float32(0.0), np.float32(1.0))
         eff_alpha = np.clip(eff_alpha, np.float32(0.0), np.float32(1.0))
         dst = canvas.buf[y0:y1, x0:x1]
@@ -850,7 +858,30 @@ def draw_calligraphic_polyline(
     if "ink_pooling" in style:
         ink_pooling = float(np.clip(style["ink_pooling"], 0.0, 1.0))
     else:
-        ink_pooling = 0.0 if grain_strength < 0.05 else 0.36
+        ink_pooling = 0.0 if grain_strength < 0.05 else 0.42
+
+    # 5b. Medium-scale 4-8 px along-stroke ink-load / quill-pressure modulation wave.
+    # Couples dip-quill pigment flow to stroke progression (noteheads, beams, stems)
+    # using a local deterministic RNG so canvas.rng remains unperturbed, while preserving
+    # extra ink deposition at sharp curvature corners.
+    if ink_pooling > 1e-4 and total_len > 5.0 and len(res_pts) >= 4:
+        n_load_knots = max(3, int(round(total_len / 7.5)) + 2)
+        p0x = int(round(float(res_pts[0, 0]) * 16.0))
+        p0y = int(round(float(res_pts[0, 1]) * 16.0))
+        load_seed = (p0x * 73856093 ^ p0y * 19349663 ^ len(res_pts) * 83492791 ^ 0x2A5B7C1D) & 0x7FFFFFFF
+        load_wave = _smooth_1d_noise(np.random.default_rng(load_seed), len(res_pts), n_load_knots)
+        load_amp = 0.16 * ink_pooling * (1.20 if kind in ("beam", "notehead") else 1.0)
+        # Preserve full/elevated ink deposition at sharp corners where the quill slows down.
+        corner_keep = pool_strengths if pool_strengths is not None else np.zeros(len(res_pts), dtype=np.float32)
+        straight_w = np.clip(1.0 - 1.5 * corner_keep.astype(np.float64), 0.0, 1.0)
+        alpha_mod = 1.0 + straight_w * (load_amp * load_wave)
+        alphas = np.clip(alphas * alpha_mod, 0.35, 1.0)
+        load_pool = np.clip(0.5 + 0.5 * load_wave, 0.0, 1.0).astype(np.float32) * np.float32(0.50 * ink_pooling)
+        if pool_strengths is None:
+            pool_strengths = load_pool
+        else:
+            pool_strengths = np.clip(pool_strengths + load_pool, 0.0, 1.0)
+
     radii = np.maximum(0.28, 0.5 * widths)
 
     # 6. Optional pressure-gated split-nib double-edge (parted quill/fountain-pen tines).

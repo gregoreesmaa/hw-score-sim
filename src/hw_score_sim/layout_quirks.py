@@ -151,10 +151,10 @@ def make_manuscript_paper(
             width,
         )
         mottle = (0.45 * gentle_tone + 0.55 * fine_rag) * np.float32(min(paper_mottle, 0.25) * 0.11)
-        # Subtle warm sepia aging tint
-        img[:, :, 0] += mottle * 0.82
-        img[:, :, 1] += mottle * 0.96
-        img[:, :, 2] += mottle * 1.15
+        # Warm archival parchment chromaticity mottling (subtle blue-channel aging variation, flat luminance)
+        img[:, :, 0] += mottle * np.float32(0.76)
+        img[:, :, 1] += mottle * np.float32(0.95)
+        img[:, :, 2] += mottle * np.float32(1.26)
 
         # Occasional small, delicate warm-brown foxing specks on aged paper
         if paper_mottle >= 0.08:

@@ -821,37 +821,45 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         return round(float(lo + (hi - lo) * b), 4)
 
     base = np.asarray(out.get("ink_rgb") or (0.2, 0.15, 0.12), dtype=np.float64)[:3]
-    target = np.asarray((0.02 + 0.025 * _u01("sc_ir", name, era), 0.016 + 0.022 * _u01("sc_ig", name, era),
-                         0.012 + 0.018 * _u01("sc_ib", name, era)), dtype=np.float64)
+    target = np.asarray((0.012 + 0.018 * _u01("sc_ir", name, era), 0.010 + 0.015 * _u01("sc_ig", name, era),
+                         0.008 + 0.012 * _u01("sc_ib", name, era)), dtype=np.float64)
     # Per-channel ceilings (idempotent: re-applying never darkens further).
-    out["ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(base, target + 0.05 * (1.0 - b)))
+    out["ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(base, target + 0.042 * (1.0 - b)))
     st = np.asarray(out.get("staff_ink_rgb") or (0.4, 0.33, 0.28), dtype=np.float64)[:3]
-    out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(st, target * 1.35 + 0.04 * (1.0 - b)))
-    out["stroke_scale"] = round(float(max(_g("stroke_scale", 1.0), _lerp(1.15, 1.50))), 4)
-    out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.96, 1.0))), 4)
+    out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(st, target * 1.35 + 0.036 * (1.0 - b)))
+    out["stroke_scale"] = round(float(max(_g("stroke_scale", 1.0), _lerp(1.22, 1.56))), 4)
+    out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.97, 1.0))), 4)
     out["opacity"] = out["stroke_opacity"]
-    out["staff_line_width_ratio"] = _lerp(0.135, 0.175)
+    out["staff_line_width_ratio"] = _lerp(0.140, 0.180)
     out["staff_line_weight_profile"] = "uniform"
-    out["notehead_scale"] = round(float(max(_g("notehead_scale", 1.0), _lerp(0.95, 1.15))), 4)
-    out["notehead_fill_density"] = round(float(max(_g("notehead_fill_density", 0.8), _lerp(0.90, 0.99))), 4)
+    out["notehead_scale"] = round(float(max(_g("notehead_scale", 1.0), _lerp(0.96, 1.16))), 4)
+    out["notehead_fill_density"] = round(float(max(_g("notehead_fill_density", 0.8), _lerp(0.92, 0.99))), 4)
     out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.45, 0.75))), 4)
     out["edge_crispness"] = round(float(max(_g("edge_crispness", 0.0), _lerp(0.68, 0.94))), 4)
     out["ink_dropout"] = round(float(min(_g("ink_dropout", 0.0), _lerp(0.010, 0.003))), 4)
     out["ink_feather"] = round(float(min(_g("ink_feather", 0.12), _lerp(0.09, 0.04))), 4)
-    # Suppress show-through blotches and keep the sheet bright/clean like a flatbed or copy-stand scan.
+    # Suppress heavy show-through blotches while keeping warm aged parchment chromaticity & subtle mottling.
     out["bleed_through"] = 0.0
-    for _k, _cap in (("stain_prob", 0.04), ("eraser_smudge_prob", 0.04), ("foxing_cluster_prob", 0.12),
+    for _k, _cap in (("stain_prob", 0.04), ("eraser_smudge_prob", 0.04), ("foxing_cluster_prob", 0.14),
                      ("ink_blot_prob", 0.05), ("palm_smear_prob", 0.03), ("fold_crease_prob", 0.10),
                      ("margin_annotations_prob", 0.10)):
         out[_k] = round(float(min(_g(_k, 0.0), _cap)), 4)
-    cream = np.asarray((0.935 + 0.04 * _u01("sc_pr", name, era), 0.905 + 0.04 * _u01("sc_pg", name, era),
-                        0.825 + 0.06 * _u01("sc_pb", name, era)), dtype=np.float64)
+    # Warm aged archival parchment palette (R > G > B, authentic yellow-brown & red-green warmth)
+    u_pr = _u01("sc_pr", name, era)
+    u_pg = _u01("sc_pg", name, era)
+    u_pb = _u01("sc_pb", name, era)
+    parch_r = 0.875 + 0.065 * u_pr
+    parch_g = min(parch_r - 0.042, 0.800 + 0.065 * u_pg)
+    parch_b = min(parch_g - 0.095, 0.640 + 0.095 * u_pb)
+    cream = np.asarray((parch_r, parch_g, parch_b), dtype=np.float64)
     if first_pass:
         pap = np.asarray(out.get("paper_rgb") or cream, dtype=np.float64)[:3]
-        out["paper_rgb"] = tuple(round(float(v), 4) for v in np.clip(pap * 0.25 + cream * 0.75, 0.0, 1.0))
+        out["paper_rgb"] = tuple(round(float(v), 4) for v in np.clip(pap * 0.15 + cream * 0.85, 0.0, 1.0))
+        # Clear modern/cool paper_type overrides (e.g. bright_white, ozalid_blue) so warm parchment tint applies
+        out["paper_type"] = None
     out["verso_bleed_strength"] = 0.0
     out["verso_bleed_alpha"] = None
-    out["paper_mottle"] = round(float(min(_g("paper_mottle", 0.0), 0.035)), 4)
+    out["paper_mottle"] = round(float(min(_g("paper_mottle", 0.025), 0.032)), 4)
     if str(out.get("scanner_border_mode") or "none").strip().lower() == "none":
         out["scanner_margin_frac"] = round(float(0.0015 + 0.009 * _u01("sc_sm", name, era)), 4)
     # Real rastrum ruling is straight and near-parallel at page scale; keep line pitch resolvable.

@@ -756,26 +756,26 @@ class ScribeSampler:
             elif u_ic < 0.21:
                 hl_mode = "faint_sepia" if float(rng.random()) < 0.55 else "pencil_hairline"
                 resolved = apply_hairline_ink_profile(resolved, mode=hl_mode)
-            elif u_ic < 0.52:
+            elif u_ic < 0.48:
                 # Medium warm iron-gall contrast with fuller broad-quill body
-                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.28, 0.58)))
-                m_r = float(rng.uniform(0.08, 0.16))
-                m_g = float(m_r * rng.uniform(0.75, 0.87))
-                m_b = float(m_r * rng.uniform(0.56, 0.72))
+                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.36, 0.68)))
+                m_r = float(rng.uniform(0.05, 0.12))
+                m_g = float(m_r * rng.uniform(0.74, 0.86))
+                m_b = float(m_r * rng.uniform(0.54, 0.70))
                 resolved["ink_rgb"] = (round(m_r, 4), round(m_g, 4), round(m_b, 4))
                 resolved["staff_ink_rgb"] = (
-                    round(float(np.clip(m_r + 0.08, 0.16, 0.30)), 4),
-                    round(float(np.clip(m_g + 0.08, 0.13, 0.26)), 4),
-                    round(float(np.clip(m_b + 0.07, 0.10, 0.22)), 4),
+                    round(float(np.clip(m_r + 0.06, 0.12, 0.25)), 4),
+                    round(float(np.clip(m_g + 0.06, 0.10, 0.21)), 4),
+                    round(float(np.clip(m_b + 0.05, 0.08, 0.18)), 4),
                 )
-                resolved["stroke_scale"] = round(float(rng.uniform(1.18, 1.42)), 4)
-                resolved["stroke_opacity"] = round(float(rng.uniform(0.93, 0.99)), 4)
+                resolved["stroke_scale"] = round(float(rng.uniform(1.24, 1.48)), 4)
+                resolved["stroke_opacity"] = round(float(rng.uniform(0.95, 0.995)), 4)
                 resolved["opacity"] = resolved["stroke_opacity"]
-                resolved["staff_line_width_ratio"] = round(float(rng.uniform(0.128, 0.158)), 4)
+                resolved["staff_line_width_ratio"] = round(float(rng.uniform(0.135, 0.168)), 4)
                 resolved["staff_line_weight_profile"] = "uniform"
                 resolved.pop("scan_ink_profile", None)
             else:
-                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.40, 0.88)))
+                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.48, 0.94)))
 
         eff_border_p = self.scanner_border_prob if self.scanner_border_prob is not None else (0.28 if self.archival_diversity else 0.0)
         eff_blank_p = self.bottom_blank_staves_prob if self.bottom_blank_staves_prob is not None else (0.28 if self.archival_diversity else 0.0)

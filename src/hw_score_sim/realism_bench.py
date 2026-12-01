@@ -158,6 +158,18 @@ PATCH_STROKE_PHYSICS_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
     ("edge_shoulder_ratio", "edge_profile"),
 )
 
+PATCH_COLOR_ILLUMINATION_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
+    # parchment_chroma (3): paper yellow-brown mean/std + paper red-green warmth
+    ("paper_yb_mean", "parchment_chroma"),
+    ("paper_yb_std", "parchment_chroma"),
+    ("paper_rg_mean", "parchment_chroma"),
+    # ink_chroma_contrast (1): paper-vs-ink yellow-brown chromaticity separation
+    ("ink_paper_chroma_diff", "ink_chroma_contrast"),
+    # illumination_shading (2): low-freq background illumination gradient + medium-scale rag mottling
+    ("bg_illum_grad_mag", "illumination_shading"),
+    ("bg_mottle_s16_std", "illumination_shading"),
+)
+
 
 def _require_torch():
     """Import PyTorch lazily so core ``hw_score_sim`` stays torch-free."""
@@ -1940,6 +1952,71 @@ def extract_patch_stroke_physics(pil_img: Image.Image) -> np.ndarray:
     return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
 
 
+def extract_patch_color_illumination(pil_img: Image.Image) -> np.ndarray:
+    """Extract 6 interpretable parchment chromaticity & low-frequency illumination features (Probe C4).
+
+    Complements Probes C, C2, and C3 without altering their contracts so all prior
+    probes remain 100% apples-to-apples comparable across simulator versions.
+    """
+    rgb = _to_rgb_safe(pil_img)
+    arr = np.asarray(rgb, dtype=np.float64) / 255.0
+    gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    yb = 0.5 * (arr[:, :, 0] + arr[:, :, 1]) - arr[:, :, 2]
+    rg = arr[:, :, 0] - arr[:, :, 1]
+
+    p70 = float(np.percentile(gray, 70))
+    p20 = float(np.percentile(gray, 20))
+    paper_mask = gray >= p70
+    ink_mask = gray <= min(p20, p70 - 0.08)
+
+    if int(np.sum(paper_mask)) > 16:
+        paper_yb_mean = float(yb[paper_mask].mean())
+        paper_yb_std = float(yb[paper_mask].std())
+        paper_rg_mean = float(rg[paper_mask].mean())
+    else:
+        paper_yb_mean = float(yb.mean())
+        paper_yb_std = float(yb.std())
+        paper_rg_mean = float(rg.mean())
+
+    if int(np.sum(ink_mask)) > 16:
+        ink_yb_mean = float(yb[ink_mask].mean())
+        ink_paper_chroma_diff = paper_yb_mean - ink_yb_mean
+    else:
+        ink_paper_chroma_diff = 0.0
+
+    # Replace dark ink pixels with median paper luminance so illumination/mottling measures paper, not strokes
+    paper_med = float(np.median(gray[paper_mask])) if int(np.sum(paper_mask)) > 16 else float(np.median(gray))
+    bg_only = np.where(gray >= (p70 - 0.05), gray, paper_med)
+    bg_pil = Image.fromarray((np.clip(bg_only, 0.0, 1.0) * 255.0).round().astype(np.uint8), mode="L")
+    sm8 = np.asarray(bg_pil.filter(ImageFilter.BoxBlur(8)), dtype=np.float64) / 255.0
+    sm16 = np.asarray(bg_pil.filter(ImageFilter.BoxBlur(16)), dtype=np.float64) / 255.0
+    sm24 = np.asarray(bg_pil.filter(ImageFilter.BoxBlur(24)), dtype=np.float64) / 255.0
+
+    h, w = sm16.shape
+    if h >= 5 and w >= 5:
+        gx_bg = sm16[1:-1, 2:] - sm16[1:-1, :-2]
+        gy_bg = sm16[2:, 1:-1] - sm16[:-2, 1:-1]
+        bg_illum_grad_mag = float(np.hypot(gx_bg, gy_bg).mean())
+    else:
+        bg_illum_grad_mag = 0.0
+
+    mottle_band = sm8 - sm24
+    bg_mottle_s16_std = float(mottle_band[paper_mask].std()) if int(np.sum(paper_mask)) > 16 else float(mottle_band.std())
+
+    vec = np.asarray(
+        [
+            paper_yb_mean,
+            paper_yb_std,
+            paper_rg_mean,
+            ink_paper_chroma_diff,
+            bg_illum_grad_mag,
+            bg_mottle_s16_std,
+        ],
+        dtype=np.float64,
+    )
+    return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
+
+
 def compute_frechet_distance(
     emb_real: np.ndarray,
     emb_sim: np.ndarray,
@@ -3189,6 +3266,32 @@ def run_realism_benchmark(
         seed=seed + 9600,
     )
 
+    # --- Probe C4: Parchment Chromaticity & Low-Frequency Illumination Probe (6 dims) ---
+    real_color_illum_embs = np.stack(
+        [
+            np.mean([extract_patch_color_illumination(p) for p in page_crops], axis=0)
+            for page_crops in real_page_patches
+        ],
+        axis=0,
+    )
+    sim_color_illum_embs = np.stack(
+        [
+            np.mean([extract_patch_color_illumination(p) for p in page_crops], axis=0)
+            for page_crops in sim_page_patches
+        ],
+        axis=0,
+    )
+    color_illum_result = run_embedding_probe(
+        real_embeddings=real_color_illum_embs,
+        sim_embeddings=sim_color_illum_embs,
+        real_groups=real_groups,
+        sim_groups=sim_groups,
+        real_paths=valid_real_paths,
+        feature_spec=PATCH_COLOR_ILLUMINATION_FEATURE_SPEC,
+        folds=folds,
+        seed=seed + 9700,
+    )
+
     # --- Real-vs-Real 50/50 Null Control ---
     null_control = run_null_control(real_embs, real_groups, folds=folds, seed=seed)
 
@@ -3273,6 +3376,7 @@ def run_realism_benchmark(
             "embedding": embed_result,
             "patch_micro_physics": micro_physics_result,
             "patch_stroke_physics": stroke_physics_result,
+            "patch_color_illumination": color_illum_result,
         },
         "summary": {
             "auc_patch_rgb": auc_rgb,
@@ -3299,6 +3403,9 @@ def run_realism_benchmark(
             "auc_patch_stroke_physics": stroke_physics_result["roc_auc"],
             "std_fd_patch_stroke_physics": stroke_physics_result["standardized_fd"],
             "knn_coverage_stroke_physics": stroke_physics_result["coverage"],
+            "auc_patch_color_illumination": color_illum_result["roc_auc"],
+            "std_fd_patch_color_illumination": color_illum_result["standardized_fd"],
+            "knn_coverage_color_illumination": color_illum_result["coverage"],
         },
         "diagnostics": diagnostics,
         "subsystem_scorecard": subsystem_scorecard,
@@ -3386,7 +3493,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"micro={summary['auc_patch_micro_physics']:.4f} "
         f"microFD={summary['std_fd_patch_micro_physics']:.2f} "
         f"stroke={summary['auc_patch_stroke_physics']:.4f} "
-        f"strokeFD={summary['std_fd_patch_stroke_physics']:.2f}"
+        f"strokeFD={summary['std_fd_patch_stroke_physics']:.2f} "
+        f"colorIllum={summary['auc_patch_color_illumination']:.4f} "
+        f"colorIllumFD={summary['std_fd_patch_color_illumination']:.2f}"
     )
     for diag in report["diagnostics"]:
         print(f"  [{diag['severity'].upper()}] {diag['code']}: {diag['message']}")

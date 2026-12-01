@@ -1350,47 +1350,77 @@ def _apply_optical_scanner_mtf(
         return
     sig = float(np.clip(sigma, 0.0, 2.0))
     if sig > 1e-3:
-        offs = np.array([-2.0, -1.0, 0.0, 1.0, 2.0], dtype=np.float32)
-        k = np.exp(-0.5 * (offs / np.float32(sig)) ** 2).astype(np.float32)
-        k /= float(k.sum())
-        # Horizontal 5-tap pass
-        p_h = np.pad(buf, ((0, 0), (2, 2), (0, 0)), mode="edge")
-        tmp = (
-            k[0] * p_h[:, :-4, :]
-            + k[1] * p_h[:, 1:-3, :]
-            + k[2] * p_h[:, 2:-2, :]
-            + k[3] * p_h[:, 3:-1, :]
-            + k[4] * p_h[:, 4:, :]
-        )
-        # Vertical 5-tap pass
-        p_v = np.pad(tmp, ((2, 2), (0, 0), (0, 0)), mode="edge")
-        buf[:] = (
-            k[0] * p_v[:-4, :, :]
-            + k[1] * p_v[1:-3, :, :]
-            + k[2] * p_v[2:-2, :, :]
-            + k[3] * p_v[3:-1, :, :]
-            + k[4] * p_v[4:, :, :]
-        )
+        if sig > 0.55 and buf.shape[0] >= 7 and buf.shape[1] >= 7:
+            offs = np.array([-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0], dtype=np.float32)
+            k = np.exp(-0.5 * (offs / np.float32(sig)) ** 2).astype(np.float32)
+            k /= float(k.sum())
+            p_h = np.pad(buf, ((0, 0), (3, 3), (0, 0)), mode="edge")
+            tmp = (
+                k[0] * p_h[:, :-6, :]
+                + k[1] * p_h[:, 1:-5, :]
+                + k[2] * p_h[:, 2:-4, :]
+                + k[3] * p_h[:, 3:-3, :]
+                + k[4] * p_h[:, 4:-2, :]
+                + k[5] * p_h[:, 5:-1, :]
+                + k[6] * p_h[:, 6:, :]
+            )
+            p_v = np.pad(tmp, ((3, 3), (0, 0), (0, 0)), mode="edge")
+            buf[:] = (
+                k[0] * p_v[:-6, :, :]
+                + k[1] * p_v[1:-5, :, :]
+                + k[2] * p_v[2:-4, :, :]
+                + k[3] * p_v[3:-3, :, :]
+                + k[4] * p_v[4:-2, :, :]
+                + k[5] * p_v[5:-1, :, :]
+                + k[6] * p_v[6:, :, :]
+            )
+        else:
+            offs = np.array([-2.0, -1.0, 0.0, 1.0, 2.0], dtype=np.float32)
+            k = np.exp(-0.5 * (offs / np.float32(sig)) ** 2).astype(np.float32)
+            k /= float(k.sum())
+            # Horizontal 5-tap pass
+            p_h = np.pad(buf, ((0, 0), (2, 2), (0, 0)), mode="edge")
+            tmp = (
+                k[0] * p_h[:, :-4, :]
+                + k[1] * p_h[:, 1:-3, :]
+                + k[2] * p_h[:, 2:-2, :]
+                + k[3] * p_h[:, 3:-1, :]
+                + k[4] * p_h[:, 4:, :]
+            )
+            # Vertical 5-tap pass
+            p_v = np.pad(tmp, ((2, 2), (0, 0), (0, 0)), mode="edge")
+            buf[:] = (
+                k[0] * p_v[:-4, :, :]
+                + k[1] * p_v[1:-3, :, :]
+                + k[2] * p_v[2:-2, :, :]
+                + k[3] * p_v[3:-1, :, :]
+                + k[4] * p_v[4:, :, :]
+            )
     gs = float(np.clip(grain_sigma, 0.0, 0.05))
     if gs > 1e-5:
         h_b, w_b = buf.shape[0], buf.shape[1]
         lum = np.float32(0.299) * buf[:, :, 0] + np.float32(0.587) * buf[:, :, 1] + np.float32(0.114) * buf[:, :, 2]
         ink_w = np.clip((np.float32(0.70) - lum) * np.float32(2.1), np.float32(0.0), np.float32(1.0))
         noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-        amp_fine = np.float32(gs) * (np.float32(0.16) + np.float32(2.20) * ink_w)
-        # Multi-scale 2-3 px ink-only capillary density pooling (survives optical blur + JPEG)
+        amp_fine = np.float32(gs) * (np.float32(0.16) + np.float32(2.10) * ink_w)
+        # Multi-scale 2-8 px ink-only capillary density pooling (applied post-PSF so it survives blur + JPEG)
         b2 = layout_quirks._bilinear_upsample(
             rng.standard_normal((max(4, h_b // 2), max(4, w_b // 2))).astype(np.float32),
             h_b,
             w_b,
         )
-        b3 = layout_quirks._bilinear_upsample(
-            rng.standard_normal((max(4, h_b // 3), max(4, w_b // 3))).astype(np.float32),
+        b4 = layout_quirks._bilinear_upsample(
+            rng.standard_normal((max(4, h_b // 4), max(4, w_b // 4))).astype(np.float32),
             h_b,
             w_b,
         )
-        ink_blotch = np.float32(0.60) * b2 + np.float32(0.40) * b3
-        amp_pool = np.float32(gs * 4.80) * ink_w
+        b8 = layout_quirks._bilinear_upsample(
+            rng.standard_normal((max(4, h_b // 8), max(4, w_b // 8))).astype(np.float32),
+            h_b,
+            w_b,
+        )
+        ink_blotch = np.float32(0.32) * b2 + np.float32(0.34) * b4 + np.float32(0.34) * b8
+        amp_pool = np.float32(gs * 8.20) * ink_w
         buf += (noise * amp_fine + ink_blotch * amp_pool)[:, :, None]
         np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
 
@@ -2563,9 +2593,9 @@ def render_score_handwritten(
     if not clean_paper:
         mtf_rng = np.random.default_rng((int(seed) ^ 0x4D544631) & 0x7FFFFFFF)
         psf_cfg = style.get("optical_psf_sigma")
-        psf_sigma = float(psf_cfg) if psf_cfg is not None else float(mtf_rng.uniform(0.34, 0.50))
+        psf_sigma = float(psf_cfg) if psf_cfg is not None else float(mtf_rng.uniform(0.42, 0.58))
         grain_cfg = style.get("optical_sensor_grain")
-        sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0090, 0.0145))
+        sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0105, 0.0160))
         if psf_sigma > 1e-3 or sensor_grain > 1e-5:
             _apply_optical_scanner_mtf(canvas.buf, psf_sigma, sensor_grain, mtf_rng)
 
