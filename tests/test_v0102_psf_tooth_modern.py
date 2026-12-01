@@ -24,8 +24,8 @@ def test_v0102_staff_line_balance_preserves_bold_ink_and_chroma() -> None:
         r_sw = float(st["staff_line_width_ratio"])
         ratios.append(r_sw)
         assert 0.088 <= r_sw <= 0.124
-        assert 1.30 <= float(st["stroke_scale"]) <= 1.64
-        assert 1.04 <= float(st["notehead_scale"]) <= 1.24
+        assert 1.37 <= float(st["stroke_scale"]) <= 1.72
+        assert 1.09 <= float(st["notehead_scale"]) <= 1.30
         r, g, b = st["ink_rgb"]
         assert r > g > b
     assert 0.088 <= ratios[0] <= 0.096

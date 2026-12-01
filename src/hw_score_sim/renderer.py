@@ -1440,8 +1440,8 @@ def _apply_optical_scanner_mtf(
         delta = np.zeros((h_b, w_b), dtype=np.float32)
         if gs > 1e-5:
             noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-            # Pure 1-2 px post-PSF paper micro-grain + ink-coupled fine grain (no 2-4 px band-pass bump)
-            amp_fine = np.float32(gs) * (np.float32(1.40) * paper_w + np.float32(2.73) * ink_w)
+            # Pure 1-2 px post-PSF paper micro-grain (+20% paper-only HF lift) + ink-coupled fine grain
+            amp_fine = np.float32(gs) * (np.float32(1.68) * paper_w + np.float32(2.73) * ink_w)
             # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
             # preserves macro block-level ink luminance uniformity while matching authentic quill drying grain.
             b4 = layout_quirks._bilinear_upsample(
@@ -1459,8 +1459,8 @@ def _apply_optical_scanner_mtf(
                 h_b,
                 w_b,
             )
-            ink_blotch = np.float32(0.38) * b4 + np.float32(0.42) * b8 + np.float32(0.20) * b12
-            amp_pool = np.float32(gs * 5.20) * ink_w
+            ink_blotch = np.float32(0.48) * b4 + np.float32(0.36) * b8 + np.float32(0.16) * b12
+            amp_pool = np.float32(gs * 6.50) * ink_w
             t2 = layout_quirks._bilinear_upsample(
                 rng.standard_normal((max(4, h_b // 2), max(4, w_b // 2))).astype(np.float32),
                 h_b,
@@ -1471,7 +1471,7 @@ def _apply_optical_scanner_mtf(
             delta = delta + noise * amp_fine + ink_blotch * amp_pool + t2 * amp_t2
         if lw > 1e-6:
             # Faint 1D horizontal laid-wire anisotropy on archival rag paper (near-zero on crisp modern stationery)
-            wy = rng.standard_normal((max(4, h_b // 3), max(2, w_b // 48))).astype(np.float32)
+            wy = rng.standard_normal((max(4, h_b // 2), max(2, w_b // 48))).astype(np.float32)
             wire = layout_quirks._bilinear_upsample(wy, h_b, w_b)
             wire = wire - np.float32(wire.mean())
             delta = delta + wire * (np.float32(lw) * paper_w)
@@ -2673,7 +2673,7 @@ def render_score_handwritten(
             mottle_v = float(np.clip(style.get("paper_mottle", 0.08), 0.0, 0.35))
             grain_v = float(np.clip(style.get("paper_grain", 0.02), 0.0, 0.12))
             arch_frac = float(np.clip((mottle_v - 0.035) / 0.065, 0.0, 1.0))
-            laid_wire_amp = float(arch_frac * (0.0088 + 0.0024 * min(1.0, grain_v / 0.04)))
+            laid_wire_amp = float(arch_frac * (0.0125 + 0.0034 * min(1.0, grain_v / 0.04)))
         cb_cfg = style.get("optical_capillary_bleed")
         if cb_cfg is not None:
             cap_bleed = float(np.clip(cb_cfg, 0.0, 0.55))

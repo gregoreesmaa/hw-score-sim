@@ -950,12 +950,12 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     if first_pass:
         blended_st = 0.15 * np.minimum(st, staff_target) + 0.85 * staff_target + 0.022 * (1.0 - b)
         out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_st, 0.01, 0.30))
-    out["stroke_scale"] = round(float(max(_g("stroke_scale", 1.0), _lerp(1.30, 1.64))), 4)
+    out["stroke_scale"] = round(float(max(_g("stroke_scale", 1.0), _lerp(1.37, 1.72))), 4)
     out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.96, 1.0))), 4)
     out["opacity"] = out["stroke_opacity"]
     out["staff_line_width_ratio"] = _lerp(0.088, 0.114)
     out["staff_line_weight_profile"] = "uniform"
-    out["notehead_scale"] = round(float(max(_g("notehead_scale", 1.0), _lerp(1.04, 1.24))), 4)
+    out["notehead_scale"] = round(float(max(_g("notehead_scale", 1.0), _lerp(1.09, 1.30))), 4)
     out["notehead_fill_density"] = round(float(max(_g("notehead_fill_density", 0.8), _lerp(0.93, 0.99))), 4)
     out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.48, 0.78))), 4)
     out["ink_pooling"] = round(float(max(_g("ink_pooling", 0.48), _lerp(0.50, 0.72))), 4)
