@@ -107,30 +107,38 @@ def make_manuscript_paper(
             width,
         )
         fine_noise += iso_rag * np.float32(paper_grain * 0.15 * flatbed_lowf_scale)
-        # Gently elongated laid rag-fiber bundles (moderate ~1.6:1 aspect instead of extreme 3:1 stripes)
+        # Moderately elongated laid rag-fiber bundles (~2:1 aspect balances FFT H/V spectrum without stripe artifacts)
         laid_h = max(32, height // 2)
-        laid_w = max(24, width // 3)
+        laid_w = max(20, width // 4)
         laid_fibers = _bilinear_upsample(
             rng.standard_normal((laid_h, laid_w)).astype(np.float32),
             height,
             width,
         )
-        fine_noise += laid_fibers * np.float32(paper_grain * 0.12 * flatbed_lowf_scale)
-        # Subtle multi-harmonic horizontal laid-wire ribs (gentle enough to match archival rag anisotropy)
+        fine_noise += laid_fibers * np.float32(paper_grain * 0.165 * flatbed_lowf_scale)
+        # Balanced multi-harmonic horizontal laid-wire ribs with organic handmade phase jitter
         laid_period = float(rng.uniform(4.2, 7.6))
         laid_phase = float(rng.uniform(0.0, 2.0 * np.pi))
         y_idx = np.arange(height, dtype=np.float32)
+        n_ctrl = max(6, width // 180)
+        x_drift_ctrl = rng.standard_normal(n_ctrl).astype(np.float32) * np.float32(0.38)
+        x_phase = np.interp(
+            np.linspace(0.0, float(n_ctrl - 1), width, dtype=np.float32),
+            np.arange(n_ctrl, dtype=np.float32),
+            x_drift_ctrl,
+        ).astype(np.float32)
+        theta = np.float32(2.0 * np.pi / laid_period) * y_idx[:, None] + np.float32(laid_phase) + x_phase[None, :]
         laid_wave = (
-            0.78 * np.sin(2.0 * np.pi * y_idx / laid_period + laid_phase)
-            + 0.22 * np.sin(4.0 * np.pi * y_idx / laid_period + 1.7 * laid_phase)
+            np.float32(0.78) * np.sin(theta)
+            + np.float32(0.22) * np.sin(np.float32(2.0) * theta + np.float32(0.7 * laid_phase))
         )
-        laid_1d = (laid_wave * (paper_grain * 0.032 * (0.55 + 0.45 * flatbed_lowf_scale))).astype(np.float32)
-        fine_noise += laid_1d[:, None]
+        laid_2d = (laid_wave * np.float32(paper_grain * 0.082 * (0.55 + 0.45 * flatbed_lowf_scale))).astype(np.float32)
+        fine_noise += laid_2d
         # Faint vertical chain-line ribs perpendicular to laid wires (damped in flatbed archival scan mode)
         chain_period = float(rng.uniform(40.0, 68.0))
         x_idx = np.arange(width, dtype=np.float32)
         chain_wave = np.cos(2.0 * np.pi * x_idx / chain_period + float(rng.uniform(0.0, 2.0 * np.pi)))
-        chain_1d = (np.power(np.clip(chain_wave, 0.0, 1.0), 6.0) * (paper_grain * 0.055 * flatbed_lowf_scale)).astype(np.float32)
+        chain_1d = (np.power(np.clip(chain_wave, 0.0, 1.0), 6.0) * (paper_grain * 0.040 * flatbed_lowf_scale)).astype(np.float32)
         fine_noise -= chain_1d[None, :]
         # Medium-scale rag-paper fiber streaks (near-isotropic)
         fiber_h = max(16, height // 10)
@@ -185,12 +193,37 @@ def make_manuscript_paper(
         img[:, :, 1] += mottle * (lum_part + np.float32(0.02147))
         img[:, :, 2] += mottle * (lum_part + np.float32(0.33147))
         # Subtle zero-luminance yellow-brown rag fiber chroma variation (authentic archival paper patina)
+        yb_page_gain = float(rng.uniform(0.75, 1.25))
         chroma_rag = (
             np.float32(0.55) * mid_rag + np.float32(0.45) * fine_rag
-        ) * np.float32(min(paper_mottle, 0.25) * 0.155)
+        ) * np.float32(min(paper_mottle, 0.25) * 0.30 * yb_page_gain)
         img[:, :, 0] += chroma_rag * np.float32(0.18)
         img[:, :, 1] += chroma_rag * np.float32(0.08)
         img[:, :, 2] -= chroma_rag * np.float32(0.88)
+
+        # Independent zero-luminance warm/rose-sepia R-G rag-fiber chroma mottle (archival RGB patina)
+        rg_page_gain = float(rng.uniform(0.68, 1.32))
+        rg_mid = _bilinear_upsample(
+            rng.normal(0.0, 1.0, size=(mid_h, mid_w)).astype(np.float32),
+            height,
+            width,
+        )
+        rg_fine = _bilinear_upsample(
+            rng.normal(0.0, 1.0, size=(fine_h, fine_w)).astype(np.float32),
+            height,
+            width,
+        )
+        rg_iso = _bilinear_upsample(
+            rng.normal(0.0, 1.0, size=(max(24, height // 4), max(24, width // 4))).astype(np.float32),
+            height,
+            width,
+        )
+        rg_chroma = (
+            np.float32(0.45) * rg_mid + np.float32(0.35) * rg_fine + np.float32(0.20) * rg_iso
+        ) * np.float32(min(paper_mottle, 0.25) * 0.27 * rg_page_gain)
+        # Zero-luminance R-G opponent vector: 0.299*(+0.6625) + 0.587*(-0.3375) + 0.114*(0.0) = 0.0
+        img[:, :, 0] += rg_chroma * np.float32(0.6625)
+        img[:, :, 1] -= rg_chroma * np.float32(0.3375)
 
         # Occasional small, delicate warm-brown foxing specks on aged paper
         if paper_mottle >= 0.08:

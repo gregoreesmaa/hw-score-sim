@@ -3916,6 +3916,84 @@ def run_realism_benchmark(
             "patch_sp_scale_confounded": patch_sp_scale_confounded,
             "top10_cross_probe_features": combined_multi_probe_result["feature_attribution"]["top_features"][:10],
             "top10_cross_probe_features_v2": combined_multi_probe_v2_result["feature_attribution"]["top_features"][:10],
+            "round_scorecard": {
+                "eval_mode": eval_mode,
+                "real_source": "manifest" if real_ref_manifest is not None else "dir",
+                "n_real_pages": len(real_paths),
+                "n_sim_pages": len(sim_paths),
+                "probes": {
+                    "C": {
+                        "auc": float(embed_result["roc_auc"]),
+                        "std_fd": float(embed_result["standardized_fd"]),
+                        "coverage": float(embed_result["coverage"]),
+                    },
+                    "C2": {
+                        "auc": float(micro_physics_result["roc_auc"]),
+                        "std_fd": float(micro_physics_result["standardized_fd"]),
+                        "coverage": float(micro_physics_result["coverage"]),
+                    },
+                    "C3": {
+                        "auc": float(stroke_physics_result["roc_auc"]),
+                        "std_fd": float(stroke_physics_result["standardized_fd"]),
+                        "coverage": float(stroke_physics_result["coverage"]),
+                    },
+                    "C4": {
+                        "auc": float(color_illum_result["roc_auc"]),
+                        "std_fd": float(color_illum_result["standardized_fd"]),
+                        "coverage": float(color_illum_result["coverage"]),
+                    },
+                    "C5": {
+                        "auc": float(layout_aniso_result["roc_auc"]),
+                        "std_fd": float(layout_aniso_result["standardized_fd"]),
+                        "coverage": float(layout_aniso_result["coverage"]),
+                    },
+                    "C6": {
+                        "auc": float(bg_paper_spec_result["roc_auc"]),
+                        "std_fd": float(bg_paper_spec_result["standardized_fd"]),
+                        "coverage": float(bg_paper_spec_result["coverage"]),
+                    },
+                    "C_all": {
+                        "auc": float(combined_multi_probe_result["roc_auc"]),
+                        "std_fd": float(combined_multi_probe_result["standardized_fd"]),
+                        "coverage": float(combined_multi_probe_result["coverage"]),
+                    },
+                    "C_all_v2": {
+                        "auc": float(combined_multi_probe_v2_result["roc_auc"]),
+                        "std_fd": float(combined_multi_probe_v2_result["standardized_fd"]),
+                        "coverage": float(combined_multi_probe_v2_result["coverage"]),
+                    },
+                },
+                "patch_cnn": {
+                    "highfreq_gray": auc_hf,
+                    "binary": auc_bin,
+                    "rgb": auc_rgb,
+                    "gray": auc_gray,
+                    "gray_norm": auc_gray_norm,
+                    "lowfreq_gray": auc_lf,
+                },
+                "mean_c2_to_c6_auc": float(
+                    np.mean(
+                        [
+                            micro_physics_result["roc_auc"],
+                            stroke_physics_result["roc_auc"],
+                            color_illum_result["roc_auc"],
+                            layout_aniso_result["roc_auc"],
+                            bg_paper_spec_result["roc_auc"],
+                        ]
+                    )
+                ),
+                "mean_c2_to_c6_std_fd": float(
+                    np.mean(
+                        [
+                            micro_physics_result["standardized_fd"],
+                            stroke_physics_result["standardized_fd"],
+                            color_illum_result["standardized_fd"],
+                            layout_aniso_result["standardized_fd"],
+                            bg_paper_spec_result["standardized_fd"],
+                        ]
+                    )
+                ),
+            },
         },
         "diagnostics": diagnostics,
         "subsystem_scorecard": subsystem_scorecard,

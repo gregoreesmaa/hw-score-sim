@@ -111,7 +111,7 @@ def test_balanced_paper_anisotropy_and_staff_darkness_parity() -> None:
     ink_lum = 0.299 * st["ink_rgb"][0] + 0.587 * st["ink_rgb"][1] + 0.114 * st["ink_rgb"][2]
     staff_lum = 0.299 * st["staff_ink_rgb"][0] + 0.587 * st["staff_ink_rgb"][1] + 0.114 * st["staff_ink_rgb"][2]
     assert abs(staff_lum - ink_lum) < 0.06, f"Expected tight staff-to-ink darkness parity (<0.06), got {abs(staff_lum - ink_lum):.4f}"
-    assert 0.080 <= float(st["staff_line_width_ratio"]) <= 0.112
+    assert 0.095 <= float(st["staff_line_width_ratio"]) <= 0.132
     assert float(st["ink_var"]) <= 0.11
 
 

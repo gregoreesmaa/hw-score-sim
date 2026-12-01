@@ -96,20 +96,20 @@ def _generate_capillary_pool_tile(rng: np.random.Generator, tile_size: int = 256
         h_interp = grid[:, c0] * (np.float32(1.0) - fc[None, :]) + grid[:, c1] * fc[None, :]
         return h_interp[c0, :] * (np.float32(1.0) - fc[:, None]) + h_interp[c1, :] * fc[:, None]
 
-    s4 = _upsample_tile(max(16, tile_size // 4))   # ~4.0 px subtle capillary detail
+    s3 = _upsample_tile(max(24, tile_size // 3))   # ~3.0 px fine capillary pooling
+    s4 = _upsample_tile(max(16, tile_size // 4))   # ~4.0 px capillary detail
     s8 = _upsample_tile(max(12, tile_size // 8))   # ~8.0 px smooth quill-ink pooling
     s12 = _upsample_tile(max(8, tile_size // 12))  # ~12.0 px medium quill-load wave
-    s14 = _upsample_tile(max(8, tile_size // 14))  # ~14.0 px broad pigment concentration
     field = (
-        np.float32(0.14) * s4
-        + np.float32(0.40) * s8
-        + np.float32(0.30) * s12
-        + np.float32(0.16) * s14
+        np.float32(0.24) * s3
+        + np.float32(0.32) * s4
+        + np.float32(0.28) * s8
+        + np.float32(0.16) * s12
     )
     field -= np.float32(field.mean())
     std = float(field.std())
     if std > 1e-6:
-        field *= np.float32(0.68 / std)
+        field *= np.float32(0.78 / std)
     return np.clip(field, np.float32(-1.0), np.float32(1.0)).astype(np.float32)
 
 
@@ -679,8 +679,8 @@ def _stamp_discs_to_canvas(
                 np.float32(1.0),
             )
             pool_mod = cap_pool * core_w * corner_damp
-            local_ink = local_ink + pool_mod[..., None] * np.float32(0.38 * pool_f)
-            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.32 * pool_f) * pool_mod)
+            local_ink = local_ink + pool_mod[..., None] * np.float32(0.46 * pool_f)
+            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.36 * pool_f) * pool_mod)
         local_ink = np.clip(local_ink, np.float32(0.0), np.float32(1.0))
         eff_alpha = np.clip(eff_alpha, np.float32(0.0), np.float32(1.0))
         dst = canvas.buf[y0:y1, x0:x1]
@@ -1357,9 +1357,9 @@ def draw_filled_blob(
             cap_pool = canvas.get_pooling_patch(x0, y0, x1, y1)
             core_w = np.clip((patch - np.float32(0.16)) * np.float32(1.40), np.float32(0.0), np.float32(1.0))
             pool_mod = cap_pool * core_w
-            local_ink = local_ink + pool_mod[..., None] * np.float32(0.38 * ink_pooling)
+            local_ink = local_ink + pool_mod[..., None] * np.float32(0.46 * ink_pooling)
             eff_alpha = np.clip(
-                eff_alpha * (np.float32(1.0) - np.float32(0.30 * ink_pooling) * pool_mod),
+                eff_alpha * (np.float32(1.0) - np.float32(0.36 * ink_pooling) * pool_mod),
                 np.float32(0.0),
                 np.float32(1.0),
             )

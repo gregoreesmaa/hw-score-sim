@@ -80,7 +80,7 @@ def test_warm_iron_gall_ink_lowers_ink_paper_chroma_diff() -> None:
         sr, sg, sb = st["staff_ink_rgb"]
         assert ir > ig > ib, f"Expected warm oxidized iron-gall ink R>G>B, got {(ir, ig, ib)}"
         assert sr > sg > sb, f"Expected warm rastrum staff ink R>G>B, got {(sr, sg, sb)}"
-        assert 0.08 <= (0.299 * ir + 0.587 * ig + 0.114 * ib) <= 0.22
+        assert 0.06 <= (0.299 * ir + 0.587 * ig + 0.114 * ib) <= 0.22
         ink_yb = 0.5 * (ir + ig) - ib
         paper_yb = 0.5 * (pr + pg) - pb
         ink_ybs.append(ink_yb)

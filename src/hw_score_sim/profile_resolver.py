@@ -930,15 +930,15 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         ink_warmth = 1.0
 
     # Oxidized iron-gall brown-sepia ink (R > G > B) co-adapted to paper stock warmth
-    # so ink-vs-paper chroma separation centers cleanly near real archival manuscripts.
+    # with restored bold archival ink mass (v0.10.0) and tight staff-to-glyph darkness parity.
     u_ir = _u01("sc_ir", name, era)
     u_ig = _u01("sc_ig", name, era)
     u_ib = _u01("sc_ib", name, era)
-    warm_r = 0.145 + 0.068 * u_ir
-    rg_gap = (0.016 + 0.022 * ink_warmth) + 0.012 * u_ig
-    gb_gap = (0.018 + 0.032 * ink_warmth) + 0.016 * u_ib
-    warm_g = max(0.035, warm_r - rg_gap)
-    warm_b = max(0.018, warm_g - gb_gap)
+    warm_r = 0.105 + 0.060 * u_ir
+    rg_gap = (0.018 + 0.024 * ink_warmth) + 0.012 * u_ig
+    gb_gap = (0.020 + 0.036 * ink_warmth) + 0.016 * u_ib
+    warm_g = max(0.028, warm_r - rg_gap)
+    warm_b = max(0.010, warm_g - gb_gap)
     target = np.asarray((warm_r, warm_g, warm_b), dtype=np.float64)
     # Per-channel ceilings (idempotent: re-applying never darkens further).
     out["ink_rgb"] = tuple(round(float(v), 4) for v in np.minimum(base, target + 0.036 * (1.0 - b)))
@@ -949,11 +949,12 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     out["stroke_scale"] = round(float(max(_g("stroke_scale", 1.0), _lerp(1.22, 1.56))), 4)
     out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.96, 1.0))), 4)
     out["opacity"] = out["stroke_opacity"]
-    out["staff_line_width_ratio"] = _lerp(0.082, 0.108)
+    out["staff_line_width_ratio"] = _lerp(0.098, 0.128)
     out["staff_line_weight_profile"] = "uniform"
     out["notehead_scale"] = round(float(max(_g("notehead_scale", 1.0), _lerp(0.98, 1.18))), 4)
     out["notehead_fill_density"] = round(float(max(_g("notehead_fill_density", 0.8), _lerp(0.92, 0.99))), 4)
     out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.45, 0.75))), 4)
+    out["ink_pooling"] = round(float(max(_g("ink_pooling", 0.42), _lerp(0.44, 0.66))), 4)
     out["edge_crispness"] = round(float(max(_g("edge_crispness", 0.0), _lerp(0.50, 0.78))), 4)
     out["ink_var"] = round(float(min(_g("ink_var", 0.10), 0.11)), 4)
     out["ink_dropout"] = round(float(min(_g("ink_dropout", 0.0), _lerp(0.010, 0.003))), 4)

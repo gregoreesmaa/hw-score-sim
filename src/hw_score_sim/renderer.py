@@ -1405,8 +1405,8 @@ def _apply_optical_scanner_mtf(
         lum = np.float32(0.299) * buf[:, :, 0] + np.float32(0.587) * buf[:, :, 1] + np.float32(0.114) * buf[:, :, 2]
         ink_w = np.clip((np.float32(0.70) - lum) * np.float32(2.1), np.float32(0.0), np.float32(1.0))
         noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-        amp_fine = np.float32(gs) * (np.float32(0.38) + np.float32(1.25) * ink_w)
-        # Subtle smooth post-PSF scanner sensor/pigment undulation (8 px dominant, no synthetic 2 px HF noise;
+        amp_fine = np.float32(gs) * (np.float32(0.38) + np.float32(1.55) * ink_w)
+        # Subtle smooth post-PSF scanner sensor/pigment undulation (4-8 px ink-coupled capillary texture;
         # primary quill-ink concentration variation is applied pre-PSF inside stroke_engine).
         b4 = layout_quirks._bilinear_upsample(
             rng.standard_normal((max(4, h_b // 4), max(4, w_b // 4))).astype(np.float32),
@@ -1418,8 +1418,8 @@ def _apply_optical_scanner_mtf(
             h_b,
             w_b,
         )
-        ink_blotch = np.float32(0.15) * b4 + np.float32(0.85) * b8
-        amp_pool = np.float32(gs * 2.10) * ink_w
+        ink_blotch = np.float32(0.35) * b4 + np.float32(0.65) * b8
+        amp_pool = np.float32(gs * 2.55) * ink_w
         buf += (noise * amp_fine + ink_blotch * amp_pool)[:, :, None]
         np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
 
