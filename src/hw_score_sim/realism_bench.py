@@ -170,6 +170,13 @@ PATCH_COLOR_ILLUMINATION_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
     ("bg_mottle_s16_std", "illumination_shading"),
 )
 
+COMBINED_MULTI_PROBE_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
+    tuple((name, f"C:{group}") for name, group in DEFAULT_EMBEDDING_FEATURE_SPEC)
+    + tuple((name, f"C2:{group}") for name, group in PATCH_MICRO_PHYSICS_FEATURE_SPEC)
+    + tuple((name, f"C3:{group}") for name, group in PATCH_STROKE_PHYSICS_FEATURE_SPEC)
+    + tuple((name, f"C4:{group}") for name, group in PATCH_COLOR_ILLUMINATION_FEATURE_SPEC)
+)
+
 
 def _require_torch():
     """Import PyTorch lazily so core ``hw_score_sim`` stays torch-free."""
@@ -3292,6 +3299,26 @@ def run_realism_benchmark(
         seed=seed + 9700,
     )
 
+    # --- Probe C_all: Combined Multi-Probe Ensemble (C + C2 + C3 + C4 = 83 dims) ---
+    real_all_embs = np.concatenate(
+        [real_embs, real_micro_embs, real_stroke_embs, real_color_illum_embs],
+        axis=1,
+    )
+    sim_all_embs = np.concatenate(
+        [sim_embs, sim_micro_embs, sim_stroke_embs, sim_color_illum_embs],
+        axis=1,
+    )
+    combined_multi_probe_result = run_embedding_probe(
+        real_embeddings=real_all_embs,
+        sim_embeddings=sim_all_embs,
+        real_groups=real_groups,
+        sim_groups=sim_groups,
+        real_paths=valid_real_paths,
+        feature_spec=COMBINED_MULTI_PROBE_FEATURE_SPEC,
+        folds=folds,
+        seed=seed + 9800,
+    )
+
     # --- Real-vs-Real 50/50 Null Control ---
     null_control = run_null_control(real_embs, real_groups, folds=folds, seed=seed)
 
@@ -3377,6 +3404,7 @@ def run_realism_benchmark(
             "patch_micro_physics": micro_physics_result,
             "patch_stroke_physics": stroke_physics_result,
             "patch_color_illumination": color_illum_result,
+            "combined_multi_probe": combined_multi_probe_result,
         },
         "summary": {
             "auc_patch_rgb": auc_rgb,
@@ -3406,6 +3434,10 @@ def run_realism_benchmark(
             "auc_patch_color_illumination": color_illum_result["roc_auc"],
             "std_fd_patch_color_illumination": color_illum_result["standardized_fd"],
             "knn_coverage_color_illumination": color_illum_result["coverage"],
+            "auc_combined_multi_probe": combined_multi_probe_result["roc_auc"],
+            "std_fd_combined_multi_probe": combined_multi_probe_result["standardized_fd"],
+            "knn_coverage_combined_multi_probe": combined_multi_probe_result["coverage"],
+            "top10_cross_probe_features": combined_multi_probe_result["feature_attribution"]["top_features"][:10],
         },
         "diagnostics": diagnostics,
         "subsystem_scorecard": subsystem_scorecard,
@@ -3495,7 +3527,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"stroke={summary['auc_patch_stroke_physics']:.4f} "
         f"strokeFD={summary['std_fd_patch_stroke_physics']:.2f} "
         f"colorIllum={summary['auc_patch_color_illumination']:.4f} "
-        f"colorIllumFD={summary['std_fd_patch_color_illumination']:.2f}"
+        f"colorIllumFD={summary['std_fd_patch_color_illumination']:.2f} "
+        f"all83={summary['auc_combined_multi_probe']:.4f} "
+        f"all83FD={summary['std_fd_combined_multi_probe']:.2f}"
     )
     for diag in report["diagnostics"]:
         print(f"  [{diag['severity'].upper()}] {diag['code']}: {diag['message']}")

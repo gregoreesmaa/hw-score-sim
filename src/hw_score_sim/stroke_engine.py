@@ -81,10 +81,11 @@ def _generate_paper_tooth(rng: np.random.Generator, tile_size: int = 256) -> np.
 
 
 def _generate_capillary_pool_tile(rng: np.random.Generator, tile_size: int = 256) -> np.ndarray:
-    """Generate a seamless tileable multi-scale 2-8 px capillary ink-pooling field in [-1, 1].
+    """Generate a seamless tileable smooth 8-14 px quill-ink concentration field in [-1, 1].
 
-    Captures wet iron-gall / quill ink flocculation and medium-scale pressure pooling inside
-    strokes at 2-8 px spatial wavelengths that survive optical PSF, degradation, and JPEG.
+    Captures wet iron-gall / quill ink concentration variation inside noteheads, beams, and
+    stems at smooth 8-14 px spatial wavelengths (with subtle 4 px capillary texture) that
+    pass cleanly through the optical scanner PSF without injecting high-frequency pixel noise.
     """
     def _upsample_tile(grid_n: int) -> np.ndarray:
         grid = rng.standard_normal((grid_n, grid_n)).astype(np.float32)
@@ -95,20 +96,20 @@ def _generate_capillary_pool_tile(rng: np.random.Generator, tile_size: int = 256
         h_interp = grid[:, c0] * (np.float32(1.0) - fc[None, :]) + grid[:, c1] * fc[None, :]
         return h_interp[c0, :] * (np.float32(1.0) - fc[:, None]) + h_interp[c1, :] * fc[:, None]
 
-    s2 = _upsample_tile(max(16, tile_size // 2))   # ~2.0 px blotches
-    s3 = _upsample_tile(max(16, tile_size // 3))   # ~3.0 px blotches
-    s4 = _upsample_tile(max(16, tile_size // 4))   # ~4.0 px blotches
-    s8 = _upsample_tile(max(12, tile_size // 8))   # ~8.0 px medium quill-pressure pooling
+    s4 = _upsample_tile(max(16, tile_size // 4))   # ~4.0 px subtle capillary detail
+    s8 = _upsample_tile(max(12, tile_size // 8))   # ~8.0 px smooth quill-ink pooling
+    s12 = _upsample_tile(max(8, tile_size // 12))  # ~12.0 px medium quill-load wave
+    s14 = _upsample_tile(max(8, tile_size // 14))  # ~14.0 px broad pigment concentration
     field = (
-        np.float32(0.24) * s2
-        + np.float32(0.24) * s3
-        + np.float32(0.24) * s4
-        + np.float32(0.28) * s8
+        np.float32(0.15) * s4
+        + np.float32(0.35) * s8
+        + np.float32(0.30) * s12
+        + np.float32(0.20) * s14
     )
     field -= np.float32(field.mean())
     std = float(field.std())
     if std > 1e-6:
-        field *= np.float32(0.58 / std)
+        field *= np.float32(0.62 / std)
     return np.clip(field, np.float32(-1.0), np.float32(1.0)).astype(np.float32)
 
 
@@ -668,14 +669,14 @@ def _stamp_discs_to_canvas(
             local_ink = local_ink + tooth_c[..., None] * np.float32(0.28 * gran_f)
             eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.32 * gran_f) * tooth_c)
         if pool_f > 1e-4 and cap_pool is not None:
-            # Multi-scale 2-8 px capillary ink-density blotching / quill pressure pooling
-            # inside dark ink strokes (survives optical PSF blur and JPEG quantization),
+            # Smooth pre-PSF 8-14 px quill-ink concentration variation inside dark strokes
+            # (survives 7-tap optical PSF and 2x downscale without injecting HF pixel noise),
             # attenuated at heavily pooled corners/endpoints where wet ink stays dark.
             core_w = np.clip((patch - np.float32(0.16)) * np.float32(1.40), np.float32(0.0), np.float32(1.0))
             corner_damp = np.clip(np.float32(1.0) - eff_pool * np.float32(1.5), np.float32(0.0), np.float32(1.0))
             pool_mod = cap_pool * core_w * corner_damp
-            local_ink = local_ink + pool_mod[..., None] * np.float32(0.24 * pool_f)
-            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.22 * pool_f) * pool_mod)
+            local_ink = local_ink + pool_mod[..., None] * np.float32(0.32 * pool_f)
+            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.28 * pool_f) * pool_mod)
         local_ink = np.clip(local_ink, np.float32(0.0), np.float32(1.0))
         eff_alpha = np.clip(eff_alpha, np.float32(0.0), np.float32(1.0))
         dst = canvas.buf[y0:y1, x0:x1]
@@ -860,23 +861,23 @@ def draw_calligraphic_polyline(
     else:
         ink_pooling = 0.0 if grain_strength < 0.05 else 0.42
 
-    # 5b. Medium-scale 4-8 px along-stroke ink-load / quill-pressure modulation wave.
+    # 5b. Smooth 8-14 px along-stroke quill-ink concentration modulation wave.
     # Couples dip-quill pigment flow to stroke progression (noteheads, beams, stems)
     # using a local deterministic RNG so canvas.rng remains unperturbed, while preserving
     # extra ink deposition at sharp curvature corners.
     if ink_pooling > 1e-4 and total_len > 5.0 and len(res_pts) >= 4:
-        n_load_knots = max(3, int(round(total_len / 7.5)) + 2)
+        n_load_knots = max(3, int(round(total_len / 11.0)) + 2)
         p0x = int(round(float(res_pts[0, 0]) * 16.0))
         p0y = int(round(float(res_pts[0, 1]) * 16.0))
         load_seed = (p0x * 73856093 ^ p0y * 19349663 ^ len(res_pts) * 83492791 ^ 0x2A5B7C1D) & 0x7FFFFFFF
         load_wave = _smooth_1d_noise(np.random.default_rng(load_seed), len(res_pts), n_load_knots)
-        load_amp = 0.16 * ink_pooling * (1.20 if kind in ("beam", "notehead") else 1.0)
+        load_amp = 0.22 * ink_pooling * (1.25 if kind in ("beam", "notehead") else 1.0)
         # Preserve full/elevated ink deposition at sharp corners where the quill slows down.
         corner_keep = pool_strengths if pool_strengths is not None else np.zeros(len(res_pts), dtype=np.float32)
         straight_w = np.clip(1.0 - 1.5 * corner_keep.astype(np.float64), 0.0, 1.0)
         alpha_mod = 1.0 + straight_w * (load_amp * load_wave)
         alphas = np.clip(alphas * alpha_mod, 0.35, 1.0)
-        load_pool = np.clip(0.5 + 0.5 * load_wave, 0.0, 1.0).astype(np.float32) * np.float32(0.50 * ink_pooling)
+        load_pool = np.clip(0.5 + 0.5 * load_wave, 0.0, 1.0).astype(np.float32) * np.float32(0.55 * ink_pooling)
         if pool_strengths is None:
             pool_strengths = load_pool
         else:
@@ -1324,13 +1325,31 @@ def draw_filled_blob(
 
     ink_rgb, stroke_opacity = _perturb_ink_color(color_rgb, style, rng)
     stroke_opacity = float(np.clip(stroke_opacity * dip_op_mult, 0.12, 1.0))
-    if ink_mass > 1e-4:
-        # Iron-gall capillary rim pooling: slightly darker ink near outer oval boundary.
-        rim_zone = np.exp(-0.5 * ((signed_px - np.float32(0.9)) / np.float32(0.85)) ** 2) * patch
-        rim_strength = np.clip(rim_zone * np.float32(ink_mass), np.float32(0.0), np.float32(1.0))
+    if "ink_pooling" in style:
+        ink_pooling = float(np.clip(style["ink_pooling"], 0.0, 1.0))
+    else:
+        ink_pooling = 0.0 if grain_strength < 0.05 else 0.42
+    if ink_mass > 1e-4 or ink_pooling > 1e-4:
+        # Iron-gall capillary rim pooling + pre-PSF smooth 8-14 px quill-ink concentration variation.
+        if ink_mass > 1e-4:
+            rim_zone = np.exp(-0.5 * ((signed_px - np.float32(0.9)) / np.float32(0.85)) ** 2) * patch
+            rim_strength = np.clip(rim_zone * np.float32(ink_mass), np.float32(0.0), np.float32(1.0))
+        else:
+            rim_strength = np.zeros_like(patch)
         eff_alpha = np.clip(patch * np.float32(stroke_opacity) + rim_strength * np.float32(0.14), np.float32(0.0), np.float32(1.0))
         darken = np.clip(np.float32(1.0) - np.float32(0.30) * rim_strength, np.float32(0.55), np.float32(1.0))[..., None]
-        local_ink = np.clip(ink_rgb[None, None, :] * darken, np.float32(0.0), np.float32(1.0))
+        local_ink = ink_rgb[None, None, :] * darken
+        if ink_pooling > 1e-4:
+            cap_pool = canvas.get_pooling_patch(x0, y0, x1, y1)
+            core_w = np.clip((patch - np.float32(0.16)) * np.float32(1.40), np.float32(0.0), np.float32(1.0))
+            pool_mod = cap_pool * core_w
+            local_ink = local_ink + pool_mod[..., None] * np.float32(0.30 * ink_pooling)
+            eff_alpha = np.clip(
+                eff_alpha * (np.float32(1.0) - np.float32(0.24 * ink_pooling) * pool_mod),
+                np.float32(0.0),
+                np.float32(1.0),
+            )
+        local_ink = np.clip(local_ink, np.float32(0.0), np.float32(1.0))
         dst = canvas.buf[y0:y1, x0:x1]
         diff = local_ink - dst
         diff *= eff_alpha[..., None]

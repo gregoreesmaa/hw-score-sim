@@ -859,7 +859,11 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         out["paper_type"] = None
     out["verso_bleed_strength"] = 0.0
     out["verso_bleed_alpha"] = None
-    out["paper_mottle"] = round(float(min(_g("paper_mottle", 0.025), 0.032)), 4)
+    out["paper_mottle"] = round(float(min(_g("paper_mottle", 0.016), 0.022)), 4)
+    out["paper_grain"] = round(float(min(_g("paper_grain", 0.028), 0.035)), 4)
+    # Flatbed / copy-stand archival digitization: flat luminance illumination while preserving warm parchment chroma.
+    out["paper_vignette_scale"] = round(float(min(_g("paper_vignette_scale", 0.30), 0.32)), 4)
+    out["paper_mottle_lum_scale"] = round(float(min(_g("paper_mottle_lum_scale", 0.32), 0.35)), 4)
     if str(out.get("scanner_border_mode") or "none").strip().lower() == "none":
         out["scanner_margin_frac"] = round(float(0.0015 + 0.009 * _u01("sc_sm", name, era)), 4)
     # Real rastrum ruling is straight and near-parallel at page scale; keep line pitch resolvable.
@@ -1012,7 +1016,9 @@ def apply_hairline_ink_profile(
         out["bleed_through"] = 0.0
         out["verso_bleed_strength"] = 0.0
         out["verso_bleed_alpha"] = None
-        out["paper_mottle"] = round(float(min(float(out.get("paper_mottle", 0.05)), 0.055)), 4)
+        out["paper_mottle"] = round(float(min(float(out.get("paper_mottle", 0.03)), 0.036)), 4)
+    out["paper_vignette_scale"] = round(float(min(float(out.get("paper_vignette_scale", 0.36)), 0.38)), 4)
+    out["paper_mottle_lum_scale"] = round(float(min(float(out.get("paper_mottle_lum_scale", 0.38)), 0.40)), 4)
     for _k, _cap in (("rastrum_wobble", 0.35), ("staff_curve_px", 0.55), ("staff_slope_deg", 0.10),
                      ("sp_jitter_frac", 0.010), ("rastrum_curve_var", 0.05)):
         if _k in out and out[_k] is not None:
