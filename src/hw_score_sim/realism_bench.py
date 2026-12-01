@@ -146,6 +146,18 @@ PATCH_MICRO_PHYSICS_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
     ("bin_perim_area", "binary_morphology"),
 )
 
+PATCH_STROKE_PHYSICS_FEATURE_SPEC: tuple[tuple[str, str], ...] = (
+    # ink_pooling (3): 2-3 px & 4-6 px band-pass ink pooling + interior ink luminance entropy
+    ("ink_pool_s2_var", "ink_pooling"),
+    ("ink_pool_s4_var", "ink_pooling"),
+    ("ink_local_entropy", "ink_pooling"),
+    # stroke_junction (2): gradient orientation entropy + structure-tensor stroke-junction cornerness
+    ("grad_orient_entropy", "stroke_junction"),
+    ("junction_corner_ratio", "stroke_junction"),
+    # edge_profile (1): multi-scale 2-px vs 1-px edge-shoulder ratio
+    ("edge_shoulder_ratio", "edge_profile"),
+)
+
 
 def _require_torch():
     """Import PyTorch lazily so core ``hw_score_sim`` stays torch-free."""
@@ -1815,6 +1827,119 @@ def extract_patch_micro_physics(pil_img: Image.Image) -> np.ndarray:
     return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
 
 
+def extract_patch_stroke_physics(pil_img: Image.Image) -> np.ndarray:
+    """Extract 6 interpretable multi-scale ink-pooling & stroke-junction texture features (Probe C3).
+
+    Complements ``extract_patch_micro_physics`` (Probe C2) without altering its 16-dim
+    contract so C2 stays apples-to-apples comparable across simulator versions.
+    """
+    rgb = _to_rgb_safe(pil_img)
+    g = np.asarray(rgb.convert("L"), dtype=np.float64) / 255.0
+    gn = _normalize_gray_robust(g).astype(np.float64)
+    h, w = gn.shape
+
+    gn_pil = Image.fromarray((np.clip(gn, 0.0, 1.0) * 255.0).round().astype(np.uint8), mode="L")
+    b1 = np.asarray(gn_pil.filter(ImageFilter.BoxBlur(1)), dtype=np.float64) / 255.0
+    b2 = np.asarray(gn_pil.filter(ImageFilter.BoxBlur(2)), dtype=np.float64) / 255.0
+    b4 = np.asarray(gn_pil.filter(ImageFilter.BoxBlur(4)), dtype=np.float64) / 255.0
+
+    # 1. Multi-scale 2-3 px and 4-6 px band-pass capillary ink-pooling variance inside dark ink
+    ink_mask = gn < 0.38
+    if int(np.sum(ink_mask)) > 16:
+        ink_pool_s2_var = float(np.abs(b1 - b2)[ink_mask].mean())
+        ink_pool_s4_var = float(np.abs(b2 - b4)[ink_mask].mean())
+    else:
+        ink_pool_s2_var = 0.0
+        ink_pool_s4_var = 0.0
+
+    # 2. Local luminance entropy inside dark ink (flat synthetic fills -> low entropy)
+    ink_ent_mask = gn < 0.42
+    if int(np.sum(ink_ent_mask)) > 16:
+        hist, _ = np.histogram(gn[ink_ent_mask], bins=16, range=(0.0, 0.42))
+        probs = hist.astype(np.float64)
+        s_p = float(probs.sum())
+        if s_p > 0.0:
+            probs /= s_p
+            nz = probs > 0.0
+            ink_local_entropy = float(-np.sum(probs[nz] * np.log2(probs[nz])))
+        else:
+            ink_local_entropy = 0.0
+    else:
+        ink_local_entropy = 0.0
+
+    # 3. Gradient orientation entropy, structure-tensor stroke-junction cornerness & edge-shoulder ratio
+    if h >= 5 and w >= 5:
+        gx1 = gn[1:-1, 2:] - gn[1:-1, :-2]
+        gy1 = gn[2:, 1:-1] - gn[:-2, 1:-1]
+        gmag1 = np.hypot(gx1, gy1)
+        g85 = float(np.percentile(gmag1, 85))
+        edge_m = gmag1 > max(g85, 1e-4)
+
+        if int(np.sum(edge_m)) > 16:
+            ang = np.mod(np.arctan2(gy1[edge_m], gx1[edge_m]), math.pi)
+            ohist, _ = np.histogram(ang, bins=8, range=(0.0, math.pi), weights=gmag1[edge_m])
+            os_sum = float(ohist.sum())
+            if os_sum > 0.0:
+                op = ohist / os_sum
+                onz = op > 0.0
+                grad_orient_entropy = float(-np.sum(op[onz] * np.log2(op[onz])))
+            else:
+                grad_orient_entropy = 0.0
+        else:
+            grad_orient_entropy = 0.0
+
+        # Local 3x3 smoothed structure tensor J = [[Jxx, Jxy], [Jxy, Jyy]] on ink edges
+        jxx = gx1 * gx1
+        jyy = gy1 * gy1
+        jxy = gx1 * gy1
+        # Fast 3x3 box average via slicing
+        sxx = (
+            jxx[:-2, :-2] + jxx[:-2, 1:-1] + jxx[:-2, 2:]
+            + jxx[1:-1, :-2] + jxx[1:-1, 1:-1] + jxx[1:-1, 2:]
+            + jxx[2:, :-2] + jxx[2:, 1:-1] + jxx[2:, 2:]
+        ) / 9.0
+        syy = (
+            jyy[:-2, :-2] + jyy[:-2, 1:-1] + jyy[:-2, 2:]
+            + jyy[1:-1, :-2] + jyy[1:-1, 1:-1] + jyy[1:-1, 2:]
+            + jyy[2:, :-2] + jyy[2:, 1:-1] + jyy[2:, 2:]
+        ) / 9.0
+        sxy = (
+            jxy[:-2, :-2] + jxy[:-2, 1:-1] + jxy[:-2, 2:]
+            + jxy[1:-1, :-2] + jxy[1:-1, 1:-1] + jxy[1:-1, 2:]
+            + jxy[2:, :-2] + jxy[2:, 1:-1] + jxy[2:, 2:]
+        ) / 9.0
+        tr = sxx + syy
+        det = sxx * syy - sxy * sxy
+        corner_map = np.clip(4.0 * det / (tr * tr + 1e-8), 0.0, 1.0)
+        ink_edge_m = edge_m[1:-1, 1:-1] & (gn[2:-2, 2:-2] < 0.55)
+        junction_corner_ratio = float(corner_map[ink_edge_m].mean()) if int(np.sum(ink_edge_m)) > 16 else 0.0
+
+        # Multi-scale 2-px vs 1-px gradient ratio (soft capillary shoulder vs hard 1-px ramp)
+        gx2 = gn[2:-2, 4:] - gn[2:-2, :-4]
+        gy2 = gn[4:, 2:-2] - gn[:-4, 2:-2]
+        gmag2 = np.hypot(gx2, gy2)
+        p90_1 = float(np.percentile(gmag1, 90))
+        p90_2 = float(np.percentile(gmag2, 90))
+        edge_shoulder_ratio = min(5.0, p90_2 / (p90_1 + 1e-6))
+    else:
+        grad_orient_entropy = 0.0
+        junction_corner_ratio = 0.0
+        edge_shoulder_ratio = 0.0
+
+    vec = np.asarray(
+        [
+            ink_pool_s2_var,
+            ink_pool_s4_var,
+            ink_local_entropy,
+            grad_orient_entropy,
+            junction_corner_ratio,
+            edge_shoulder_ratio,
+        ],
+        dtype=np.float64,
+    )
+    return np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
+
+
 def compute_frechet_distance(
     emb_real: np.ndarray,
     emb_sim: np.ndarray,
@@ -3038,6 +3163,32 @@ def run_realism_benchmark(
         seed=seed + 9500,
     )
 
+    # --- Probe C3: Multi-Scale Ink-Pooling & Stroke-Junction Physics Probe (6 dims) ---
+    real_stroke_embs = np.stack(
+        [
+            np.mean([extract_patch_stroke_physics(p) for p in page_crops], axis=0)
+            for page_crops in real_page_patches
+        ],
+        axis=0,
+    )
+    sim_stroke_embs = np.stack(
+        [
+            np.mean([extract_patch_stroke_physics(p) for p in page_crops], axis=0)
+            for page_crops in sim_page_patches
+        ],
+        axis=0,
+    )
+    stroke_physics_result = run_embedding_probe(
+        real_embeddings=real_stroke_embs,
+        sim_embeddings=sim_stroke_embs,
+        real_groups=real_groups,
+        sim_groups=sim_groups,
+        real_paths=valid_real_paths,
+        feature_spec=PATCH_STROKE_PHYSICS_FEATURE_SPEC,
+        folds=folds,
+        seed=seed + 9600,
+    )
+
     # --- Real-vs-Real 50/50 Null Control ---
     null_control = run_null_control(real_embs, real_groups, folds=folds, seed=seed)
 
@@ -3121,6 +3272,7 @@ def run_realism_benchmark(
             "fullpage": fullpage_result,
             "embedding": embed_result,
             "patch_micro_physics": micro_physics_result,
+            "patch_stroke_physics": stroke_physics_result,
         },
         "summary": {
             "auc_patch_rgb": auc_rgb,
@@ -3144,6 +3296,9 @@ def run_realism_benchmark(
             "auc_patch_micro_physics": micro_physics_result["roc_auc"],
             "std_fd_patch_micro_physics": micro_physics_result["standardized_fd"],
             "knn_coverage_micro_physics": micro_physics_result["coverage"],
+            "auc_patch_stroke_physics": stroke_physics_result["roc_auc"],
+            "std_fd_patch_stroke_physics": stroke_physics_result["standardized_fd"],
+            "knn_coverage_stroke_physics": stroke_physics_result["coverage"],
         },
         "diagnostics": diagnostics,
         "subsystem_scorecard": subsystem_scorecard,
@@ -3229,7 +3384,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"stdFD={summary['standardized_fd']:.4f} "
         f"cov={summary['knn_coverage']:.3f} "
         f"micro={summary['auc_patch_micro_physics']:.4f} "
-        f"microFD={summary['std_fd_patch_micro_physics']:.2f}"
+        f"microFD={summary['std_fd_patch_micro_physics']:.2f} "
+        f"stroke={summary['auc_patch_stroke_physics']:.4f} "
+        f"strokeFD={summary['std_fd_patch_stroke_physics']:.2f}"
     )
     for diag in report["diagnostics"]:
         print(f"  [{diag['severity'].upper()}] {diag['code']}: {diag['message']}")

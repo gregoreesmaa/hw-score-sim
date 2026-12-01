@@ -685,7 +685,7 @@ class ScribeSampler:
                 resolved = apply_sepia_archival_profile(resolved, mode="aged")
                 resolved["edge_crispness"] = round(float(rng.uniform(0.35, 0.75)), 4)
                 resolved["ink_mass"] = round(float(rng.uniform(0.25, 0.60)), 4)
-            elif u_reg < 0.80:
+            elif u_reg < 0.82:
                 # Light / faded graphite pencil sketch
                 g_val = float(rng.uniform(0.24, 0.38))
                 resolved["ink_rgb"] = (round(g_val, 4), round(g_val + 0.01, 4), round(g_val + 0.02, 4))
@@ -696,7 +696,7 @@ class ScribeSampler:
                 resolved["edge_crispness"] = round(float(rng.uniform(0.15, 0.45)), 4)
                 resolved["ink_mass"] = round(float(rng.uniform(0.08, 0.26)), 4)
             else:
-                # v0.9.2 faint iron-gall sepia + verso bleed-through (~20% share)
+                # v0.9.2 faint iron-gall sepia + verso bleed-through (~18% share)
                 resolved = apply_hairline_ink_profile(resolved, mode="faint_sepia_bleed")
 
             resolved["nib_angle_deg"] = round(float(rng.uniform(25.0, 55.0)), 2)
@@ -751,31 +751,31 @@ class ScribeSampler:
             from .profile_resolver import apply_hairline_ink_profile, apply_scan_ink_profile
 
             u_ic = float(rng.random())
-            if u_ic < 0.20:
+            if u_ic < 0.18:
                 resolved = apply_hairline_ink_profile(resolved, mode="faint_sepia_bleed")
-            elif u_ic < 0.28:
+            elif u_ic < 0.21:
                 hl_mode = "faint_sepia" if float(rng.random()) < 0.55 else "pencil_hairline"
                 resolved = apply_hairline_ink_profile(resolved, mode=hl_mode)
-            elif u_ic < 0.58:
-                # Medium warm iron-gall contrast (interior p50-p5 roughly 90-145)
-                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.18, 0.45)))
-                m_r = float(rng.uniform(0.11, 0.20))
-                m_g = float(m_r * rng.uniform(0.76, 0.88))
-                m_b = float(m_r * rng.uniform(0.58, 0.74))
+            elif u_ic < 0.52:
+                # Medium warm iron-gall contrast with fuller broad-quill body
+                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.28, 0.58)))
+                m_r = float(rng.uniform(0.08, 0.16))
+                m_g = float(m_r * rng.uniform(0.75, 0.87))
+                m_b = float(m_r * rng.uniform(0.56, 0.72))
                 resolved["ink_rgb"] = (round(m_r, 4), round(m_g, 4), round(m_b, 4))
                 resolved["staff_ink_rgb"] = (
-                    round(float(np.clip(m_r + 0.09, 0.20, 0.35)), 4),
-                    round(float(np.clip(m_g + 0.09, 0.16, 0.31)), 4),
-                    round(float(np.clip(m_b + 0.08, 0.12, 0.27)), 4),
+                    round(float(np.clip(m_r + 0.08, 0.16, 0.30)), 4),
+                    round(float(np.clip(m_g + 0.08, 0.13, 0.26)), 4),
+                    round(float(np.clip(m_b + 0.07, 0.10, 0.22)), 4),
                 )
-                resolved["stroke_scale"] = round(float(rng.uniform(1.06, 1.28)), 4)
-                resolved["stroke_opacity"] = round(float(rng.uniform(0.90, 0.97)), 4)
+                resolved["stroke_scale"] = round(float(rng.uniform(1.18, 1.42)), 4)
+                resolved["stroke_opacity"] = round(float(rng.uniform(0.93, 0.99)), 4)
                 resolved["opacity"] = resolved["stroke_opacity"]
-                resolved["staff_line_width_ratio"] = round(float(rng.uniform(0.115, 0.145)), 4)
+                resolved["staff_line_width_ratio"] = round(float(rng.uniform(0.128, 0.158)), 4)
                 resolved["staff_line_weight_profile"] = "uniform"
                 resolved.pop("scan_ink_profile", None)
             else:
-                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.30, 0.80)))
+                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.40, 0.88)))
 
         eff_border_p = self.scanner_border_prob if self.scanner_border_prob is not None else (0.28 if self.archival_diversity else 0.0)
         eff_blank_p = self.bottom_blank_staves_prob if self.bottom_blank_staves_prob is not None else (0.28 if self.archival_diversity else 0.0)

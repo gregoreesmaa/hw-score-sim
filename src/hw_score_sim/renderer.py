@@ -1373,11 +1373,25 @@ def _apply_optical_scanner_mtf(
         )
     gs = float(np.clip(grain_sigma, 0.0, 0.05))
     if gs > 1e-5:
+        h_b, w_b = buf.shape[0], buf.shape[1]
         lum = np.float32(0.299) * buf[:, :, 0] + np.float32(0.587) * buf[:, :, 1] + np.float32(0.114) * buf[:, :, 2]
-        ink_w = np.clip((np.float32(0.70) - lum) * np.float32(2.0), np.float32(0.0), np.float32(1.0))
-        noise = rng.standard_normal((buf.shape[0], buf.shape[1]), dtype=np.float32)
-        amp = np.float32(gs) * (np.float32(0.20) + np.float32(3.60) * ink_w)
-        buf += (noise * amp)[:, :, None]
+        ink_w = np.clip((np.float32(0.70) - lum) * np.float32(2.1), np.float32(0.0), np.float32(1.0))
+        noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
+        amp_fine = np.float32(gs) * (np.float32(0.16) + np.float32(2.20) * ink_w)
+        # Multi-scale 2-3 px ink-only capillary density pooling (survives optical blur + JPEG)
+        b2 = layout_quirks._bilinear_upsample(
+            rng.standard_normal((max(4, h_b // 2), max(4, w_b // 2))).astype(np.float32),
+            h_b,
+            w_b,
+        )
+        b3 = layout_quirks._bilinear_upsample(
+            rng.standard_normal((max(4, h_b // 3), max(4, w_b // 3))).astype(np.float32),
+            h_b,
+            w_b,
+        )
+        ink_blotch = np.float32(0.60) * b2 + np.float32(0.40) * b3
+        amp_pool = np.float32(gs * 4.80) * ink_w
+        buf += (noise * amp_fine + ink_blotch * amp_pool)[:, :, None]
         np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
 
 
@@ -2547,12 +2561,13 @@ def render_score_handwritten(
 
     # 3b. Optional optical scanner MTF & reflectance-coupled ink-absorption micro-grain
     if not clean_paper:
+        mtf_rng = np.random.default_rng((int(seed) ^ 0x4D544631) & 0x7FFFFFFF)
         psf_cfg = style.get("optical_psf_sigma")
-        psf_sigma = float(psf_cfg) if psf_cfg is not None else 0.0
+        psf_sigma = float(psf_cfg) if psf_cfg is not None else float(mtf_rng.uniform(0.34, 0.50))
         grain_cfg = style.get("optical_sensor_grain")
-        sensor_grain = float(grain_cfg) if grain_cfg is not None else float(np_rng.uniform(0.0085, 0.0135))
+        sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0090, 0.0145))
         if psf_sigma > 1e-3 or sensor_grain > 1e-5:
-            _apply_optical_scanner_mtf(canvas.buf, psf_sigma, sensor_grain, np_rng)
+            _apply_optical_scanner_mtf(canvas.buf, psf_sigma, sensor_grain, mtf_rng)
 
     # 4. Optical substrate calibration, composite & save output PNG + companion Bezier GT JSON
     _substrate_cal.apply_substrate_cal(canvas.buf, seed=int(seed))

@@ -80,6 +80,32 @@ def _generate_paper_tooth(rng: np.random.Generator, tile_size: int = 256) -> np.
     return np.clip(tooth, 0.0, 1.0).astype(np.float32)
 
 
+def _generate_capillary_pool_tile(rng: np.random.Generator, tile_size: int = 256) -> np.ndarray:
+    """Generate a seamless tileable multi-scale 2-4 px capillary ink-pooling field in [-1, 1].
+
+    Captures wet iron-gall / quill ink flocculation and pressure pooling inside strokes
+    at 2-4 px spatial wavelengths that survive optical PSF and JPEG compression.
+    """
+    def _upsample_tile(grid_n: int) -> np.ndarray:
+        grid = rng.standard_normal((grid_n, grid_n)).astype(np.float32)
+        coords = np.linspace(0.0, float(grid_n), tile_size, endpoint=False, dtype=np.float32)
+        c0 = np.floor(coords).astype(np.int32) % grid_n
+        c1 = (c0 + 1) % grid_n
+        fc = coords - np.floor(coords)
+        h_interp = grid[:, c0] * (np.float32(1.0) - fc[None, :]) + grid[:, c1] * fc[None, :]
+        return h_interp[c0, :] * (np.float32(1.0) - fc[:, None]) + h_interp[c1, :] * fc[:, None]
+
+    s2 = _upsample_tile(max(16, tile_size // 2))   # ~2.0 px blotches
+    s3 = _upsample_tile(max(16, tile_size // 3))   # ~3.0 px blotches
+    s4 = _upsample_tile(max(16, tile_size // 4))   # ~4.0 px blotches
+    field = np.float32(0.45) * s2 + np.float32(0.35) * s3 + np.float32(0.20) * s4
+    field -= np.float32(field.mean())
+    std = float(field.std())
+    if std > 1e-6:
+        field *= np.float32(0.55 / std)
+    return np.clip(field, np.float32(-1.0), np.float32(1.0)).astype(np.float32)
+
+
 class StrokeCanvas:
     """Float32 RGB canvas (0..1) with coherent paper-tooth texture and ink blending."""
 
@@ -109,6 +135,8 @@ class StrokeCanvas:
             self.buf[:, :, 2] = self.bg_rgb[2]
         self._tooth_tile: Optional[np.ndarray] = None
         self._tooth_full: Optional[np.ndarray] = None
+        self._pool_tile: Optional[np.ndarray] = None
+        self._pool_full: Optional[np.ndarray] = None
         self._stroke_count: int = 0
 
     def advance_ink_dip(self, style: dict) -> tuple[float, float]:
@@ -144,6 +172,23 @@ class StrokeCanvas:
                 np.tile(tile, (reps_y, reps_x))[: self.height, : self.width]
             )
         return self._tooth_full[y0:y1, x0:x1]
+
+    def get_pooling_patch(self, x0: int, y0: int, x1: int, y1: int) -> np.ndarray:
+        """Return multi-scale 2-4 px capillary ink-pooling values in [-1, 1] for [y0:y1, x0:x1]."""
+        if self._pool_full is None:
+            if self._pool_tile is None:
+                # Derive a deterministic child RNG from canvas dimensions/bg without perturbing self.rng.
+                bg_tag = int(round(float(self.bg_rgb.sum()) * 10000.0))
+                seed_val = (self.width * 73856093 ^ self.height * 19349663 ^ bg_tag ^ 0x5F3759DF) & 0x7FFFFFFF
+                self._pool_tile = _generate_capillary_pool_tile(np.random.default_rng(seed_val), tile_size=256)
+            tile = self._pool_tile
+            th, tw = tile.shape
+            reps_y = (self.height + th - 1) // th
+            reps_x = (self.width + tw - 1) // tw
+            self._pool_full = np.ascontiguousarray(
+                np.tile(tile, (reps_y, reps_x))[: self.height, : self.width]
+            )
+        return self._pool_full[y0:y1, x0:x1]
 
     def composite_patch(
         self,
@@ -390,6 +435,8 @@ def _stamp_discs_to_canvas(
     nib_angle_rad: float = 0.0,
     ink_mass: float = 0.0,
     ink_granulation: float = 0.24,
+    ink_shoulder: float = 2.25,
+    ink_pooling: Optional[float] = None,
 ) -> None:
     """Rasterize variable-radius anti-aliased discs (or chisel-nib footprints) into a local bbox and blend."""
     if len(xs) == 0:
@@ -412,8 +459,13 @@ def _stamp_discs_to_canvas(
     aniso_f = 0.0 if nib_anisotropy <= 0.0 else (1.0 if nib_anisotropy >= 1.0 else float(nib_anisotropy))
     mass_f = 0.0 if ink_mass <= 0.0 else (1.0 if ink_mass >= 1.0 else float(ink_mass))
     gran_f = 0.0 if ink_granulation <= 0.0 else (1.0 if ink_granulation >= 1.0 else float(ink_granulation))
+    shoulder_f = 0.0 if ink_shoulder <= 0.0 else (3.0 if ink_shoulder >= 3.0 else float(ink_shoulder))
+    raw_pool = (min(1.0, gran_f * 1.45) if ink_pooling is None else float(ink_pooling))
+    pool_f = 0.0 if raw_pool <= 0.0 else (1.0 if raw_pool >= 1.0 else raw_pool)
+    eff_sh = float(np.clip(shoulder_f * (1.0 - 0.18 * crisp_f), 1.35, 3.0)) if shoulder_f > 1e-4 else 0.0
+    sh_half = 0.5 * eff_sh if eff_sh > 1e-4 else 0.5
     feather_pad = int(math.ceil(feather_f * 4.0)) + 1 if feather_f > 1e-4 else 0
-    pad = int(math.ceil(max_r + 1.5)) + feather_pad
+    pad = int(math.ceil(max_r + sh_half + 1.0)) + feather_pad
     x0 = max(0, int(math.floor(float(np.min(xs)))) - pad)
     y0 = max(0, int(math.floor(float(np.min(ys)))) - pad)
     x1 = min(canvas.width, int(math.ceil(float(np.max(xs)))) + pad + 1)
@@ -423,7 +475,7 @@ def _stamp_discs_to_canvas(
 
     pw = x1 - x0
     ph = y1 - y0
-    rad_i = int(math.ceil(max_r + 1.0))
+    rad_i = int(math.ceil(max_r + sh_half + 0.5))
     win_w = 2 * rad_i + 1
 
     # Chunk sparse long bboxes (e.g. slurs, beams, braces) so we don't allocate/blur giant empty patches.
@@ -448,6 +500,8 @@ def _stamp_discs_to_canvas(
                 nib_angle_rad=nib_angle_rad,
                 ink_mass=mass_f,
                 ink_granulation=gran_f,
+                ink_shoulder=shoulder_f,
+                ink_pooling=pool_f,
             )
         return
 
@@ -475,7 +529,20 @@ def _stamp_discs_to_canvas(
     else:
         dist = np.sqrt(gx * gx + gy * gy)  # (B, W, W)
 
-    if crisp_f > 1e-4:
+    if eff_sh > 1e-4:
+        # C1-smooth capillary ink shoulder (1.2-1.8 px optical ink-bleed edge transition)
+        # capped per-disc at 2*r so thin strokes keep 100% solid centerline opacity.
+        sh_per = np.minimum(
+            np.float32(eff_sh),
+            np.maximum(np.float32(1.0), r_f32 * np.float32(2.0)),
+        )[:, None, None]
+        t_edge = np.clip(
+            (r_f32[:, None, None] + np.float32(0.5) * sh_per - dist) / sh_per,
+            np.float32(0.0),
+            np.float32(1.0),
+        )
+        cov = t_edge * t_edge * (np.float32(3.0) - np.float32(2.0) * t_edge)
+    elif crisp_f > 1e-4:
         edge_gain = np.float32(1.0 + 1.5 * crisp_f)
         cov = np.clip((r_f32[:, None, None] - dist) * edge_gain + np.float32(0.5), np.float32(0.0), np.float32(1.0))
     else:
@@ -546,6 +613,10 @@ def _stamp_discs_to_canvas(
     if feather_f > 1e-4 or grain_strength > 0.0 or gran_f > 1e-4:
         tooth = canvas.get_tooth_patch(x0, y0, x1, y1)
 
+    cap_pool: Optional[np.ndarray] = None
+    if pool_f > 1e-4:
+        cap_pool = canvas.get_pooling_patch(x0, y0, x1, y1)
+
     if feather_f > 1e-4:
         patch = _apply_ink_feather(
             patch, canvas, x0, y0, x1, y1, feather_f, tooth=tooth, edge_crispness=crisp_f
@@ -560,8 +631,14 @@ def _stamp_discs_to_canvas(
         )
         patch *= grain_mod
 
-    if pool_patch is not None or mass_f > 1e-4 or (gran_f > 1e-4 and tooth is not None):
-        # Iron-gall capillary rim darkening, endpoint pooling, and porous-fiber ink granulation.
+    if (
+        pool_patch is not None
+        or mass_f > 1e-4
+        or (gran_f > 1e-4 and tooth is not None)
+        or (pool_f > 1e-4 and cap_pool is not None)
+    ):
+        # Iron-gall capillary rim darkening, endpoint pooling, porous granulation,
+        # and multi-scale 2-4 px capillary ink-density blotching.
         eff_pool = pool_patch if pool_patch is not None else np.zeros_like(patch)
         if mass_f > 1e-4:
             # Edge perimeter rim where wet iron-gall concentrates as it dries.
@@ -577,23 +654,22 @@ def _stamp_discs_to_canvas(
             np.float32(0.50),
             np.float32(1.0),
         )
+        local_ink = ink_rgb[None, None, :] * darken[..., None]
         if gran_f > 1e-4 and tooth is not None:
             # Zero-mean porous pigment granulation + fiber-coupled edge micro-roughness:
-            # wet ink settles darker in fiber valleys and slightly lighter on fiber ridges,
-            # preserving average stroke contrast while coupling local variance to paper fibers.
+            # wet ink settles darker in fiber valleys and slightly lighter on fiber ridges.
             tooth_c = tooth - np.float32(0.5)
-            local_ink = np.clip(
-                ink_rgb[None, None, :] * darken[..., None] + tooth_c[..., None] * np.float32(0.28 * gran_f),
-                np.float32(0.0),
-                np.float32(1.0),
-            )
-            eff_alpha = np.clip(
-                eff_alpha * (np.float32(1.0) - np.float32(0.32 * gran_f) * tooth_c),
-                np.float32(0.0),
-                np.float32(1.0),
-            )
-        else:
-            local_ink = np.clip(ink_rgb[None, None, :] * darken[..., None], np.float32(0.0), np.float32(1.0))
+            local_ink = local_ink + tooth_c[..., None] * np.float32(0.28 * gran_f)
+            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.32 * gran_f) * tooth_c)
+        if pool_f > 1e-4 and cap_pool is not None:
+            # Multi-scale 2-4 px capillary ink-density blotching / quill pressure pooling
+            # inside dark ink strokes (survives optical PSF blur and JPEG quantization).
+            core_w = np.clip((patch - np.float32(0.18)) * np.float32(1.35), np.float32(0.0), np.float32(1.0))
+            pool_mod = cap_pool * core_w
+            local_ink = local_ink + pool_mod[..., None] * np.float32(0.20 * pool_f)
+            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.26 * pool_f) * pool_mod)
+        local_ink = np.clip(local_ink, np.float32(0.0), np.float32(1.0))
+        eff_alpha = np.clip(eff_alpha, np.float32(0.0), np.float32(1.0))
         dst = canvas.buf[y0:y1, x0:x1]
         diff = local_ink - dst
         diff *= eff_alpha[..., None]
@@ -770,6 +846,11 @@ def draw_calligraphic_polyline(
 
     ink_feather = float(np.clip(style.get("ink_feather", 0.0), 0.0, 1.0))
     ink_granulation = float(np.clip(style.get("ink_granulation", 0.24), 0.0, 1.0))
+    ink_shoulder = float(np.clip(style.get("ink_shoulder", 2.25), 0.0, 3.0))
+    if "ink_pooling" in style:
+        ink_pooling = float(np.clip(style["ink_pooling"], 0.0, 1.0))
+    else:
+        ink_pooling = 0.0 if grain_strength < 0.05 else 0.36
     radii = np.maximum(0.28, 0.5 * widths)
 
     # 6. Optional pressure-gated split-nib double-edge (parted quill/fountain-pen tines).
@@ -802,6 +883,8 @@ def draw_calligraphic_polyline(
             nib_angle_rad=nib_angle,
             ink_mass=ink_mass,
             ink_granulation=ink_granulation,
+            ink_shoulder=ink_shoulder,
+            ink_pooling=ink_pooling,
         )
         return
 
@@ -821,6 +904,8 @@ def draw_calligraphic_polyline(
         nib_angle_rad=nib_angle,
         ink_mass=ink_mass,
         ink_granulation=ink_granulation,
+        ink_shoulder=ink_shoulder,
+        ink_pooling=ink_pooling,
     )
 
 
