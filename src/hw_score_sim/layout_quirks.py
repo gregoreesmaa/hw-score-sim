@@ -638,6 +638,35 @@ def make_manuscript_paper(
             img[:, :mx_l, :] = bed_rgb[None, None, :] + bed_noise_l
             img[:, width - mx_r :, :] = bed_rgb[None, None, :] + bed_noise_r
 
+    # 11. Balanced 2-3 px isotropic cotton-fiber tooth (scales proportionally with paper_mottle
+    # so the paper mid-HF/LF spectral ratio remains neutral under optical PSF softness).
+    if paper_mottle > 0.0 or paper_grain > 0.0:
+        tooth_scale = float(min(paper_mottle, 0.25) * (0.55 + 0.45 * min(mottle_lum_scale, 1.0)))
+        tooth_amp = float(0.145 * tooth_scale + 0.085 * paper_grain)
+        if tooth_amp > 1e-6:
+            tooth_seed = (
+                int(round(float(page_rgb[0]) * 1_000_000.0))
+                ^ (int(round(float(page_rgb[1]) * 1_000_000.0)) * 2654435761)
+                ^ (int(round(float(page_rgb[2]) * 1_000_000.0)) * 2246822519)
+                ^ (height * 131 + width * 17)
+            ) & 0x7FFFFFFF
+            tooth_rng = np.random.default_rng(tooth_seed)
+            t2_h, t2_w = max(32, height // 2), max(32, width // 2)
+            t3_h, t3_w = max(24, height // 3), max(24, width // 3)
+            tooth_2px = _bilinear_upsample(
+                tooth_rng.standard_normal((t2_h, t2_w)).astype(np.float32),
+                height,
+                width,
+            )
+            tooth_3px = _bilinear_upsample(
+                tooth_rng.standard_normal((t3_h, t3_w)).astype(np.float32),
+                height,
+                width,
+            )
+            cotton_tooth = np.float32(0.58) * tooth_2px + np.float32(0.42) * tooth_3px
+            cotton_tooth -= np.float32(cotton_tooth.mean())
+            img += (cotton_tooth * np.float32(tooth_amp))[:, :, None]
+
     return np.clip(img, 0.0, 1.0).astype(np.float32, copy=False)
 
 

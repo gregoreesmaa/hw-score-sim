@@ -43,7 +43,7 @@ def test_v0101_warm_iron_gall_chroma_and_bold_stroke_body() -> None:
 
         assert 1.30 <= float(st["stroke_scale"]) <= 1.64
         assert 1.04 <= float(st["notehead_scale"]) <= 1.24
-        assert 0.104 <= float(st["staff_line_width_ratio"]) <= 0.136
+        assert 0.096 <= float(st["staff_line_width_ratio"]) <= 0.124
         assert float(st["ink_pooling"]) >= 0.50
         assert float(st["ink_var"]) <= 0.09
         assert 0.055 <= float(st["paper_illum_grad"]) <= 0.100

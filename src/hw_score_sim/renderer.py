@@ -1424,7 +1424,7 @@ def _apply_optical_scanner_mtf(
             w_b,
         )
         ink_blotch = np.float32(0.38) * b4 + np.float32(0.42) * b8 + np.float32(0.20) * b12
-        amp_pool = np.float32(gs * 5.40) * ink_w
+        amp_pool = np.float32(gs * 5.20) * ink_w
         buf += (noise * amp_fine + ink_blotch * amp_pool)[:, :, None]
         np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
 
@@ -2601,9 +2601,9 @@ def render_score_handwritten(
         if psf_cfg is not None:
             psf_sigma = float(psf_cfg)
         elif is_hairline:
-            psf_sigma = float(mtf_rng.uniform(0.44, 0.56))
+            psf_sigma = float(mtf_rng.uniform(0.48, 0.62))
         else:
-            psf_sigma = float(mtf_rng.uniform(0.54, 0.68))
+            psf_sigma = float(mtf_rng.uniform(0.66, 0.82))
         grain_cfg = style.get("optical_sensor_grain")
         sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0125, 0.0175))
         if psf_sigma > 1e-3 or sensor_grain > 1e-5:
