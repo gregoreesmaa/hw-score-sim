@@ -168,12 +168,14 @@ def layout_score_pages(
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
     elif is_dense_archival:
         # Dense archival manuscript layout (8-20 staves/page, oblong or portrait):
-        # covers standard (~6-8 px) and sub-6px dense archival (~4.3-5.8 px) at 1024px.
+        # aligns rendered staff spacing to Real RISM's ~5.0-7.2 px range at max_dim=1024.
         target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 8), 20))
         staff_step = avail_h / float(target_staves)
-        sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 7.4), 6.2, 12.5))
-        sp_floor = max(4.2, 4.3 * float(max(page_w, page_h)) / 1024.0) if bool(style.get("dense_archival_fill_page", False)) else 5.5
-        sp = float(np.clip(staff_step / sp_div, sp_floor, 16.5))
+        sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 9.6), 6.2, 12.5))
+        scale_1024 = float(max(page_w, page_h)) / 1024.0
+        sp_floor = max(4.2, 4.3 * scale_1024) if bool(style.get("dense_archival_fill_page", False)) else max(5.0, 4.8 * scale_1024)
+        sp_ceil = min(16.5, max(7.2, 7.2 * scale_1024))
+        sp = float(np.clip(staff_step / sp_div, sp_floor, sp_ceil))
         staff_h = 4.0 * sp
         base_gap = max(2.0 * sp, staff_step - staff_h)
         intra_gap = (base_gap * 0.92) if n_staves > 1 else 0.0

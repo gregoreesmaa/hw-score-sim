@@ -101,15 +101,15 @@ def _generate_capillary_pool_tile(rng: np.random.Generator, tile_size: int = 256
     s12 = _upsample_tile(max(8, tile_size // 12))  # ~12.0 px medium quill-load wave
     s14 = _upsample_tile(max(8, tile_size // 14))  # ~14.0 px broad pigment concentration
     field = (
-        np.float32(0.15) * s4
-        + np.float32(0.35) * s8
+        np.float32(0.14) * s4
+        + np.float32(0.40) * s8
         + np.float32(0.30) * s12
-        + np.float32(0.20) * s14
+        + np.float32(0.16) * s14
     )
     field -= np.float32(field.mean())
     std = float(field.std())
     if std > 1e-6:
-        field *= np.float32(0.62 / std)
+        field *= np.float32(0.68 / std)
     return np.clip(field, np.float32(-1.0), np.float32(1.0)).astype(np.float32)
 
 
@@ -531,7 +531,7 @@ def _stamp_discs_to_canvas(
         sin_a = np.float32(math.sin(nib_angle_rad))
         u_nib = gx * cos_a + gy * sin_a
         v_nib = -gx * sin_a + gy * cos_a
-        inv_minor = np.float32(1.0 / max(0.38, 1.0 - 0.55 * aniso_f))
+        inv_minor = np.float32(1.0 / max(0.30, 1.0 - 0.64 * aniso_f))
         dist = np.sqrt(u_nib * u_nib + (v_nib * inv_minor) ** 2)
     else:
         dist = np.sqrt(gx * gx + gy * gy)  # (B, W, W)
@@ -671,12 +671,16 @@ def _stamp_discs_to_canvas(
         if pool_f > 1e-4 and cap_pool is not None:
             # Smooth pre-PSF 8-14 px quill-ink concentration variation inside dark strokes
             # (survives 7-tap optical PSF and 2x downscale without injecting HF pixel noise),
-            # attenuated at heavily pooled corners/endpoints where wet ink stays dark.
+            # preserved across the stroke core and gently damped only at heavily pooled corners.
             core_w = np.clip((patch - np.float32(0.16)) * np.float32(1.40), np.float32(0.0), np.float32(1.0))
-            corner_damp = np.clip(np.float32(1.0) - eff_pool * np.float32(1.5), np.float32(0.0), np.float32(1.0))
+            corner_damp = np.clip(
+                np.float32(1.0) - np.maximum(eff_pool - np.float32(0.45), np.float32(0.0)) * np.float32(1.3),
+                np.float32(0.25),
+                np.float32(1.0),
+            )
             pool_mod = cap_pool * core_w * corner_damp
-            local_ink = local_ink + pool_mod[..., None] * np.float32(0.32 * pool_f)
-            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.28 * pool_f) * pool_mod)
+            local_ink = local_ink + pool_mod[..., None] * np.float32(0.38 * pool_f)
+            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.32 * pool_f) * pool_mod)
         local_ink = np.clip(local_ink, np.float32(0.0), np.float32(1.0))
         eff_alpha = np.clip(eff_alpha, np.float32(0.0), np.float32(1.0))
         dst = canvas.buf[y0:y1, x0:x1]
@@ -770,12 +774,15 @@ def draw_calligraphic_polyline(
     grad2 = _polyline_grad(res_pts)
     theta = np.arctan2(grad2[:, 1], grad2[:, 0])
 
-    # 2. Broad-nib / italic angle width physics.
+    # 2. Broad-nib / italic angle width physics (30-50 deg oblique calligraphic contrast).
     nib_angle = _get_nib_angle_rad(style)
     min_ratio = _get_min_ratio(style)
+    nib_aniso_w = float(np.clip(style.get("nib_anisotropy", 0.0), 0.0, 1.0))
     if kind == "beam":
-        # Beams are dragged broadly; keep thickness fuller.
-        min_ratio = max(min_ratio, 0.72)
+        # Beams are dragged broadly but retain authentic oblique broad-nib modulation.
+        min_ratio = max(min_ratio * (1.0 - 0.18 * nib_aniso_w), 0.56)
+    elif kind in ("flag", "slur", "tie", "notehead", "notehead_quill_dab", "notehead_dense", "notehead_scribble"):
+        min_ratio = max(0.22, min_ratio * (1.0 - 0.28 * nib_aniso_w))
     nib_factor = min_ratio + (1.0 - min_ratio) * np.abs(np.sin(theta - nib_angle))
 
     # 3. Pressure envelope (tapered start/end + mid-stroke undulation + ink-pool dots).
@@ -1285,11 +1292,11 @@ def draw_filled_blob(
         - np.float32(c3 * math.sin(p3)) * s3_phi
     )
     if nib_anisotropy > 1e-4:
-        # Subtle broad-nib quill-dab 4-fold chisel squaring aligned to nib angle.
+        # Broad-nib quill-dab 4-fold chisel squaring aligned to oblique nib angle.
         c4_phi = np.float32(2.0) * c2_phi * c2_phi - np.float32(1.0)
         s4_phi = np.float32(2.0) * s2_phi * c2_phi
         nib_rel = _get_nib_angle_rad(style) - theta0
-        dab_amp = np.float32(0.065 * nib_anisotropy)
+        dab_amp = np.float32(0.105 * nib_anisotropy)
         boundary = boundary + dab_amp * (
             np.float32(math.cos(4.0 * nib_rel)) * c4_phi
             + np.float32(math.sin(4.0 * nib_rel)) * s4_phi
@@ -1343,9 +1350,9 @@ def draw_filled_blob(
             cap_pool = canvas.get_pooling_patch(x0, y0, x1, y1)
             core_w = np.clip((patch - np.float32(0.16)) * np.float32(1.40), np.float32(0.0), np.float32(1.0))
             pool_mod = cap_pool * core_w
-            local_ink = local_ink + pool_mod[..., None] * np.float32(0.30 * ink_pooling)
+            local_ink = local_ink + pool_mod[..., None] * np.float32(0.38 * ink_pooling)
             eff_alpha = np.clip(
-                eff_alpha * (np.float32(1.0) - np.float32(0.24 * ink_pooling) * pool_mod),
+                eff_alpha * (np.float32(1.0) - np.float32(0.30 * ink_pooling) * pool_mod),
                 np.float32(0.0),
                 np.float32(1.0),
             )

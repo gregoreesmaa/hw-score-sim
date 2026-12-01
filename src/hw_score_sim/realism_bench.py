@@ -393,14 +393,14 @@ def predegrade_sim_images(
 # ---------------------------------------------------------------------------
 
 
-def estimate_staff_spacing_px(gray: np.ndarray, n_strips: int = 6) -> tuple[float | None, float]:
+def estimate_staff_spacing_px(gray: np.ndarray, n_strips: int = 12) -> tuple[float | None, float]:
     """Estimate interline staff spacing in pixels via strip-averaged vertical-projection ACF.
 
     Splits the interior crop into ``n_strips`` vertical column strips, computes the
     detrended vertical-projection autocorrelation per strip, averages across strips
-    (skew-invariant up to ~5 deg), and applies a sub-harmonic guard to avoid ``2*sp``
+    (skew-invariant up to ~8 deg), and applies 2x/3x sub-harmonic guards to avoid
     harmonic lock. Returns ``(sp_px, peak_prominence)`` where ``sp_px`` is ``None`` if
-    no reliable periodic staff peak is detected in ``[4, 40]`` px.
+    no reliable periodic staff peak is detected in ``[4, 24]`` px.
     """
     arr = np.asarray(gray, dtype=np.float64)
     if arr.ndim == 3:
@@ -464,23 +464,38 @@ def estimate_staff_spacing_px(gray: np.ndarray, n_strips: int = 6) -> tuple[floa
     if best_val < 0.12 or prominence < 0.08:
         return None, prominence
 
-    # Guard against 2*sp harmonic lock: prefer the smallest true local peak >= 0.75 * best_val.
+    # Guard against 2*sp / 3*sp harmonic lock: prefer the smallest true local peak >= 0.72 * best_val,
+    # then verify whether a genuine local peak exists at chosen_lag / 2 or chosen_lag / 3 (+/- 1 px).
     chosen_idx = best_idx
     n_lags = len(acf)
+
+    def _is_local_peak(idx: int) -> bool:
+        left_val = float(acf_full[idx])
+        left_ok = float(acf[idx]) >= left_val
+        right_ok = idx == n_lags - 1 or float(acf[idx]) >= float(acf[idx + 1])
+        return left_ok and right_ok
+
     for i in range(n_lags):
-        left_val = float(acf_full[i])
-        left_ok = float(acf[i]) >= left_val
-        right_ok = i == n_lags - 1 or float(acf[i]) >= float(acf[i + 1])
-        if left_ok and right_ok and float(acf[i]) >= 0.75 * best_val:
+        if _is_local_peak(i) and float(acf[i]) >= 0.72 * best_val:
             chosen_idx = i
             break
 
     chosen_lag = int(lags[chosen_idx])
-    half_lag = chosen_lag // 2
-    if half_lag >= min_sp:
-        half_idx = half_lag - min_sp
-        if float(acf[half_idx]) >= 0.70 * best_val:
-            chosen_lag = half_lag
+    for div in (3, 2):
+        sub_center = int(round(float(chosen_lag) / float(div)))
+        if sub_center >= min_sp:
+            best_sub_lag: int | None = None
+            best_sub_val = -1.0
+            for cand in (sub_center - 1, sub_center, sub_center + 1):
+                if min_sp <= cand < chosen_lag:
+                    c_idx = cand - min_sp
+                    c_val = float(acf[c_idx])
+                    if _is_local_peak(c_idx) and c_val >= max(0.12, 0.60 * best_val) and c_val > best_sub_val:
+                        best_sub_val = c_val
+                        best_sub_lag = cand
+            if best_sub_lag is not None:
+                chosen_lag = best_sub_lag
+                break
 
     return float(chosen_lag), prominence
 
@@ -2912,6 +2927,108 @@ def _collect_image_paths(directory: str | Path, max_pages: int | None, seed: int
     return paths
 
 
+def _load_manifest_image_paths(
+    manifest_path: str | Path,
+    max_pages: int | None,
+    seed: int,
+) -> tuple[list[Path], dict[Path, str]]:
+    """Load real reference image paths (and optional manuscript groups) from a JSONL or JSON manifest.
+
+    Each record should contain ``image``, ``image_path``, or ``path``. Relative paths are
+    resolved against ``manifest_path.parent``. Optional ``group`` / ``manuscript_group`` /
+    ``work_id`` / ``rism_id`` fields override heuristic manuscript grouping. When
+    ``max_pages`` is smaller than the manifest size and ``archive``/``source`` labels are
+    present, sampling is stratified across archives deterministically.
+    """
+    mpath = Path(manifest_path)
+    if not mpath.is_file():
+        raise FileNotFoundError(f"Real reference manifest does not exist: {mpath}")
+
+    raw_text = mpath.read_text(encoding="utf-8", errors="replace").strip()
+    if not raw_text:
+        raise ValueError(f"Real reference manifest is empty: {mpath}")
+
+    records: list[dict[str, Any]] = []
+    if raw_text.startswith("["):
+        parsed = json.loads(raw_text)
+        if not isinstance(parsed, list):
+            raise ValueError(f"Expected JSON list in manifest: {mpath}")
+        records = [r for r in parsed if isinstance(r, dict)]
+    else:
+        for line in raw_text.splitlines():
+            s = line.strip()
+            if not s:
+                continue
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                records.append(obj)
+
+    entries: list[tuple[Path, str | None, str]] = []
+    seen: set[Path] = set()
+    base_dir = mpath.parent
+    for rec in records:
+        raw_p = rec.get("image") or rec.get("image_path") or rec.get("path")
+        if not raw_p:
+            continue
+        p = Path(str(raw_p))
+        if not p.is_absolute():
+            p = (base_dir / p).resolve()
+        if not p.is_file() or p.suffix.lower() not in IMAGE_EXTENSIONS:
+            continue
+        if p in seen:
+            continue
+        seen.add(p)
+        raw_grp = (
+            rec.get("group")
+            or rec.get("manuscript_group")
+            or rec.get("work_id")
+            or rec.get("rism_id")
+        )
+        grp_str: str | None = None
+        if raw_grp is not None and str(raw_grp).strip():
+            g = str(raw_grp).strip()
+            grp_str = g if g.startswith("real:") else f"real:{g}"
+        archive = str(rec.get("archive") or rec.get("source") or "default").strip() or "default"
+        entries.append((p, grp_str, archive))
+
+    if not entries:
+        raise ValueError(f"No valid existing images found in manifest: {mpath}")
+
+    if max_pages is not None and len(entries) > int(max_pages):
+        rng = np.random.default_rng(int(seed))
+        target = int(max_pages)
+        by_archive: dict[str, list[int]] = {}
+        for idx, (_, _, arch) in enumerate(entries):
+            by_archive.setdefault(arch, []).append(idx)
+
+        if len(by_archive) <= 1:
+            chosen_idx = sorted(int(i) for i in rng.choice(len(entries), size=target, replace=False))
+        else:
+            # Stratified round-robin allocation proportional-with-floor across archives.
+            arch_names = sorted(by_archive.keys())
+            shuffled = {a: list(rng.permutation(by_archive[a])) for a in arch_names}
+            chosen_set: list[int] = []
+            pointers = {a: 0 for a in arch_names}
+            while len(chosen_set) < target:
+                progressed = False
+                for a in arch_names:
+                    if len(chosen_set) >= target:
+                        break
+                    ptr = pointers[a]
+                    if ptr < len(shuffled[a]):
+                        chosen_set.append(int(shuffled[a][ptr]))
+                        pointers[a] = ptr + 1
+                        progressed = True
+                if not progressed:
+                    break
+            chosen_idx = sorted(chosen_set)
+        entries = [entries[i] for i in chosen_idx]
+
+    paths = [p for p, _, _ in entries]
+    group_overrides = {p: g for p, g, _ in entries if g is not None}
+    return paths, group_overrides
+
+
 def _load_valid_pages(
     paths: Sequence[Path],
     root: Path,
@@ -2942,10 +3059,11 @@ def _load_valid_pages(
 
 
 def run_realism_benchmark(
-    real_dir: str | Path,
-    sim_dir: str | Path,
-    out_dir: str | Path,
+    real_dir: str | Path | None = None,
+    sim_dir: str | Path = "",
+    out_dir: str | Path = "",
     *,
+    real_ref_manifest: str | Path | None = None,
     max_pages: int | None = 100,
     patches_per_page: int = 6,
     patch_size: int = 256,
@@ -2959,6 +3077,7 @@ def run_realism_benchmark(
     batch_size: int = 16,
     device: str = "auto",
     photo_degrade_bin: str | Path | None = None,
+    scan_only: bool = False,
     embed_fn: Callable[[Image.Image], np.ndarray] | None = None,
     top_k_gradcam: int = 6,
     seed: int = 42,
@@ -2997,17 +3116,29 @@ def run_realism_benchmark(
 
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
-    real_root = Path(real_dir)
     sim_root = Path(sim_dir)
 
-    real_paths = _collect_image_paths(real_root, max_pages=max_pages, seed=seed)
+    real_group_overrides: dict[Path, str] = {}
+    if real_ref_manifest is not None:
+        real_paths, real_group_overrides = _load_manifest_image_paths(
+            real_ref_manifest, max_pages=max_pages, seed=seed
+        )
+        real_root = Path(real_ref_manifest).parent
+    else:
+        if real_dir is None:
+            raise ValueError("Either real_dir or real_ref_manifest must be provided.")
+        real_root = Path(real_dir)
+        real_paths = _collect_image_paths(real_root, max_pages=max_pages, seed=seed)
     sim_paths = _collect_image_paths(sim_root, max_pages=max_pages, seed=seed + 1)
     sim_orig_paths = list(sim_paths)
 
-    if photo_degrade_bin is not None:
+    eff_photo_degrade_bin = None if bool(scan_only) else photo_degrade_bin
+    eval_mode = "scan_only" if eff_photo_degrade_bin is None else "degraded"
+
+    if eff_photo_degrade_bin is not None:
         sim_paths = predegrade_sim_images(
             sim_paths=sim_paths,
-            photo_degrade_bin=photo_degrade_bin,
+            photo_degrade_bin=eff_photo_degrade_bin,
             cache_dir=out_path / "sim_degraded_cache",
             max_width=1536,
             seed=seed,
@@ -3022,6 +3153,11 @@ def run_realism_benchmark(
         jpeg_quality=jpeg_quality,
         pre_blur_radius=pre_blur_radius,
     )
+    if real_group_overrides:
+        real_groups = [
+            real_group_overrides.get(p, g)
+            for p, g in zip(valid_real_paths, real_groups)
+        ]
     sim_pages: list[Image.Image] = []
     valid_sim_orig_paths: list[Path] = []
     skipped_sim = 0
@@ -3102,6 +3238,42 @@ def run_realism_benchmark(
             patch_fallback_rate=float(sim_fb_total) / max(len(sim_pages) * patches_per_page, 1),
         ),
     }
+
+    # Scale-normalized sp confounder check (page-level & extracted-patch-level)
+    def _median_patch_sp(page_patch_lists: Sequence[Sequence[Image.Image]]) -> float | None:
+        vals: list[float] = []
+        for plist in page_patch_lists:
+            if not plist:
+                continue
+            g_p = np.asarray(_to_rgb_safe(plist[0]).convert("L"), dtype=np.float32) / 255.0
+            sp_p, _ = estimate_staff_spacing_px(g_p)
+            if sp_p is not None and sp_p > 0.0:
+                vals.append(float(sp_p))
+        return float(np.median(vals)) if vals else None
+
+    real_patch_sp_p50 = _median_patch_sp(real_page_patches)
+    sim_patch_sp_p50 = _median_patch_sp(sim_page_patches)
+    domain_stats["real"]["patch_sp_px_p50"] = real_patch_sp_p50
+    domain_stats["sim"]["patch_sp_px_p50"] = sim_patch_sp_p50
+
+    r_sp_page = domain_stats["real"].get("sp_px_p50")
+    s_sp_page = domain_stats["sim"].get("sp_px_p50")
+    sp_scale_ratio = (
+        float(s_sp_page) / float(r_sp_page)
+        if (r_sp_page and s_sp_page and r_sp_page > 0 and s_sp_page > 0)
+        else None
+    )
+    sp_scale_confounded = bool(
+        sp_scale_ratio is not None and abs(math.log(sp_scale_ratio)) > math.log(1.25)
+    )
+    patch_sp_scale_ratio = (
+        float(sim_patch_sp_p50) / float(real_patch_sp_p50)
+        if (real_patch_sp_p50 and sim_patch_sp_p50 and real_patch_sp_p50 > 0 and sim_patch_sp_p50 > 0)
+        else None
+    )
+    patch_sp_scale_confounded = bool(
+        patch_sp_scale_ratio is not None and abs(math.log(patch_sp_scale_ratio)) > math.log(1.25)
+    )
 
     patch_labels_np = np.asarray(patch_labels, dtype=np.int64)
     gradcam_patch_views = {"rgb", "binary", "highfreq_gray"}
@@ -3371,7 +3543,8 @@ def run_realism_benchmark(
 
     report: dict[str, Any] = {
         "config": {
-            "real_dir": str(real_dir),
+            "real_dir": str(real_dir) if real_dir is not None else None,
+            "real_ref_manifest": str(real_ref_manifest) if real_ref_manifest is not None else None,
             "sim_dir": str(sim_dir),
             "out_dir": str(out_path),
             "n_real_pages": len(real_pages),
@@ -3391,7 +3564,9 @@ def run_realism_benchmark(
             "folds": int(folds),
             "batch_size": int(batch_size),
             "device": str(device),
-            "photo_degrade_bin": str(photo_degrade_bin) if photo_degrade_bin is not None else None,
+            "eval_mode": eval_mode,
+            "scan_only": bool(scan_only),
+            "photo_degrade_bin": str(eff_photo_degrade_bin) if eff_photo_degrade_bin is not None else None,
             "seed": int(seed),
             "no_cudnn": bool(no_cudnn),
         },
@@ -3437,6 +3612,11 @@ def run_realism_benchmark(
             "auc_combined_multi_probe": combined_multi_probe_result["roc_auc"],
             "std_fd_combined_multi_probe": combined_multi_probe_result["standardized_fd"],
             "knn_coverage_combined_multi_probe": combined_multi_probe_result["coverage"],
+            "eval_mode": eval_mode,
+            "sp_scale_ratio": sp_scale_ratio,
+            "sp_scale_confounded": sp_scale_confounded,
+            "patch_sp_scale_ratio": patch_sp_scale_ratio,
+            "patch_sp_scale_confounded": patch_sp_scale_confounded,
             "top10_cross_probe_features": combined_multi_probe_result["feature_attribution"]["top_features"][:10],
         },
         "diagnostics": diagnostics,
@@ -3455,7 +3635,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         prog="python -m hw_score_sim.realism_bench",
         description="3-Probe Adversarial Sim-vs-Real Realism Classifier & Neural Forensics Suite",
     )
-    parser.add_argument("--real-dir", required=True, help="Directory of real archival manuscript images.")
+    parser.add_argument("--real-dir", default=None, help="Directory of real archival manuscript images.")
+    parser.add_argument(
+        "--real-ref-manifest",
+        default=None,
+        help="Optional JSONL manifest of real archival manuscript images (overrides --real-dir; preserves archive stratification & manuscript groups).",
+    )
     parser.add_argument("--sim-dir", required=True, help="Directory of synthetic handwritten score images.")
     parser.add_argument("--out-dir", required=True, help="Output directory for report.json and Grad-CAM overlays.")
     parser.add_argument("--max-pages", type=int, default=100, help="Maximum pages sampled per domain (default: 100).")
@@ -3467,6 +3652,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--photo-degrade-bin",
         default=None,
         help="Optional path to photo-degrade binary to pre-degrade sim images into a temp cache.",
+    )
+    parser.add_argument(
+        "--scan-only",
+        action="store_true",
+        help="Evaluate pure flatbed archival scans (bypasses --photo-degrade-bin even if supplied).",
     )
     parser.add_argument(
         "--interior-crop-frac",
@@ -3492,11 +3682,14 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_arg_parser()
     args = parser.parse_args(argv)
+    if args.real_dir is None and args.real_ref_manifest is None:
+        parser.error("Either --real-dir or --real-ref-manifest must be provided.")
     pv = [s.strip() for s in args.patch_views.split(",") if s.strip()] if args.patch_views else None
     report = run_realism_benchmark(
         real_dir=args.real_dir,
         sim_dir=args.sim_dir,
         out_dir=args.out_dir,
+        real_ref_manifest=args.real_ref_manifest,
         max_pages=args.max_pages,
         patches_per_page=args.patches_per_page,
         interior_crop_frac=args.interior_crop_frac,
@@ -3504,14 +3697,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         folds=args.folds,
         device=args.device,
         photo_degrade_bin=args.photo_degrade_bin,
+        scan_only=args.scan_only,
         seed=args.seed,
         no_cudnn=args.no_cudnn,
         patch_views=pv,
         skip_fullpage=args.skip_fullpage,
     )
     summary = report["summary"]
+    sp_r = summary.get("sp_scale_ratio")
+    sp_r_str = f"{sp_r:.2f}x" if sp_r is not None else "n/a"
     print(
-        "Realism Benchmark Summary: "
+        f"Realism Benchmark Summary [{summary.get('eval_mode', 'scan_only')} | sp_ratio={sp_r_str}]: "
         f"rgb={summary['auc_patch_rgb']:.4f} "
         f"gray={summary['auc_patch_gray']:.4f} "
         f"gray_norm={summary['auc_patch_gray_norm']:.4f} "

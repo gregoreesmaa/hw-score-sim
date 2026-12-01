@@ -550,7 +550,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 6,
         "barline_overshoot_sp": (0.24, 0.46),
         "rastrum_curve_var": (0.06, 0.18),
-        "sp_divisor": 7.2,
+        "sp_divisor": 9.0,
     },
     "oblong_12": {
         "target_staves": 12,
@@ -560,7 +560,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 7,
         "barline_overshoot_sp": (0.26, 0.50),
         "rastrum_curve_var": (0.08, 0.22),
-        "sp_divisor": 7.4,
+        "sp_divisor": 9.4,
     },
     "portrait_10": {
         "target_staves": 10,
@@ -570,7 +570,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 6,
         "barline_overshoot_sp": (0.22, 0.44),
         "rastrum_curve_var": (0.06, 0.18),
-        "sp_divisor": 7.3,
+        "sp_divisor": 9.2,
     },
     "portrait_12": {
         "target_staves": 12,
@@ -580,7 +580,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 6,
         "barline_overshoot_sp": (0.26, 0.48),
         "rastrum_curve_var": (0.08, 0.22),
-        "sp_divisor": 7.5,
+        "sp_divisor": 9.6,
     },
     "portrait_14": {
         "target_staves": 14,
@@ -590,7 +590,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 7,
         "barline_overshoot_sp": (0.28, 0.52),
         "rastrum_curve_var": (0.10, 0.24),
-        "sp_divisor": 7.6,
+        "sp_divisor": 9.6,
     },
     "fair_copy_8": {
         "target_staves": 8,
@@ -600,7 +600,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 5,
         "barline_overshoot_sp": (0.18, 0.34),
         "rastrum_curve_var": (0.04, 0.12),
-        "sp_divisor": 7.4,
+        "sp_divisor": 9.0,
     },
     "compact_12": {
         "target_staves": 12,
@@ -610,7 +610,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 7,
         "barline_overshoot_sp": (0.26, 0.50),
         "rastrum_curve_var": (0.08, 0.22),
-        "sp_divisor": 9.0,
+        "sp_divisor": 10.6,
     },
     "compact_oblong_12": {
         "target_staves": 11,
@@ -620,7 +620,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 7,
         "barline_overshoot_sp": (0.26, 0.50),
         "rastrum_curve_var": (0.08, 0.22),
-        "sp_divisor": 8.8,
+        "sp_divisor": 10.4,
     },
     "compact_14": {
         "target_staves": 14,
@@ -630,7 +630,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 7,
         "barline_overshoot_sp": (0.26, 0.52),
         "rastrum_curve_var": (0.08, 0.24),
-        "sp_divisor": 9.2,
+        "sp_divisor": 10.2,
     },
     "compact_16": {
         "target_staves": 16,
@@ -640,7 +640,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 7,
         "barline_overshoot_sp": (0.28, 0.54),
         "rastrum_curve_var": (0.10, 0.26),
-        "sp_divisor": 9.5,
+        "sp_divisor": 10.0,
     },
     "compact_18": {
         "target_staves": 18,
@@ -650,7 +650,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 8,
         "barline_overshoot_sp": (0.28, 0.56),
         "rastrum_curve_var": (0.10, 0.28),
-        "sp_divisor": 9.8,
+        "sp_divisor": 10.2,
     },
     "dense_quartet": {
         "target_staves": 12,
@@ -693,7 +693,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 7,
         "barline_overshoot_sp": (0.35, 0.62),
         "rastrum_curve_var": (0.14, 0.28),
-        "sp_divisor": 7.0,
+        "sp_divisor": 8.8,
     },
     "faint_sepia_bleed": {
         "target_staves": 12,
@@ -703,7 +703,7 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
         "bars_per_sys": 6,
         "barline_overshoot_sp": (0.22, 0.44),
         "rastrum_curve_var": (0.06, 0.16),
-        "sp_divisor": 8.6,
+        "sp_divisor": 9.8,
         "hairline_ink_mode": "faint_sepia_bleed",
     },
 }
@@ -773,12 +773,13 @@ def apply_dense_archival_profile(
     out["staff_ruling_mode"] = "rastrum_coherent_quill"
     out["rastrum_wobble"] = max(float(out.get("rastrum_wobble", 0.0)), _lerp_u(0.65, 1.85, "da_rw"))
 
-    # Authentic broad-edge chisel-nib & crisp iron-gall contrast defaults
-    if not (25.0 <= float(out.get("nib_angle_deg", 0.0)) <= 55.0):
-        out["nib_angle_deg"] = _lerp_u(25.0, 55.0, "da_na")
-    out["nib_anisotropy"] = max(float(out.get("nib_anisotropy", 0.0)), _lerp_u(0.38, 0.82, "da_aniso"))
+    # Authentic broad-edge chisel-nib (30-50 deg oblique quill angle) & crisp iron-gall contrast defaults
+    if not (28.0 <= float(out.get("nib_angle_deg", 0.0)) <= 52.0):
+        out["nib_angle_deg"] = _lerp_u(30.0, 50.0, "da_na")
+    out["nib_anisotropy"] = max(float(out.get("nib_anisotropy", 0.0)), _lerp_u(0.56, 0.90, "da_aniso"))
     out["edge_crispness"] = max(float(out.get("edge_crispness", 0.0)), _lerp_u(0.40, 0.85, "da_crisp"))
     out["ink_mass"] = max(float(out.get("ink_mass", 0.0)), _lerp_u(0.24, 0.62, "da_mass"))
+    out["ink_pooling"] = max(float(out.get("ink_pooling", 0.0)), _lerp_u(0.30, 0.56, "da_pool"))
 
     if clean_paper:
         out["scanner_margin_frac"] = 0.0
@@ -859,11 +860,11 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         out["paper_type"] = None
     out["verso_bleed_strength"] = 0.0
     out["verso_bleed_alpha"] = None
-    out["paper_mottle"] = round(float(min(_g("paper_mottle", 0.016), 0.022)), 4)
+    out["paper_mottle"] = round(float(min(_g("paper_mottle", 0.020), 0.024)), 4)
     out["paper_grain"] = round(float(min(_g("paper_grain", 0.028), 0.035)), 4)
     # Flatbed / copy-stand archival digitization: flat luminance illumination while preserving warm parchment chroma.
-    out["paper_vignette_scale"] = round(float(min(_g("paper_vignette_scale", 0.30), 0.32)), 4)
-    out["paper_mottle_lum_scale"] = round(float(min(_g("paper_mottle_lum_scale", 0.32), 0.35)), 4)
+    out["paper_vignette_scale"] = round(float(min(_g("paper_vignette_scale", 0.32), 0.34)), 4)
+    out["paper_mottle_lum_scale"] = round(float(min(_g("paper_mottle_lum_scale", 0.34), 0.35)), 4)
     if str(out.get("scanner_border_mode") or "none").strip().lower() == "none":
         out["scanner_margin_frac"] = round(float(0.0015 + 0.009 * _u01("sc_sm", name, era)), 4)
     # Real rastrum ruling is straight and near-parallel at page scale; keep line pitch resolvable.
