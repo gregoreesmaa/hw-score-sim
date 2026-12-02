@@ -237,7 +237,7 @@ def layout_score_pages(
     extra_bottom_reserve = 0.0
     if req_bottom_blank > 0 and not use_hc_unused:
         cand_res = float(req_bottom_blank) * blank_step_h
-        if avail_h >= system_h + cand_res + staff_h * 0.5:
+        if avail_h >= 2.2 * system_h + cand_res + staff_h * 0.5:
             extra_bottom_reserve = cand_res
         else:
             req_bottom_blank = 0
@@ -425,8 +425,12 @@ def layout_score_pages(
             if not _append_blank_staff():
                 break
     elif (is_dense_landscape or is_dense_archival) and bool(style.get("dense_fill_blank_staves", True)):
+        # Fill remaining pre-ruled staves naturally down to the bottom margin so dense archival leaves
+        # never show a single orphan blank staff floating above a large unruled bottom gap.
         target_staves_dl = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 20))
-        while sum(len(s.staves) for s in systems) < target_staves_dl:
+        while sum(len(s.staves) for s in systems) < target_staves_dl or (
+            len(systems) > 0 and (page_h - margin_bottom - y_cursor) >= blank_step_h * 1.15
+        ):
             if not _append_blank_staff():
                 break
 
@@ -1578,11 +1582,14 @@ def _apply_optical_scanner_mtf(
         delta = np.zeros((h_b, w_b), dtype=np.float32)
         if gs > 1e-5:
             noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-            w_hf1 = float(rng.uniform(1.55, 2.55))
-            w_t2 = float(rng.uniform(0.08, 0.36))
-            w_t4 = float(rng.uniform(0.02, 0.14))
+            # Crisp post-PSF CCD/paper HF micro-tooth with trimmed mid-frequency paper bulge (v0.10.14):
+            # lifts bg_fft_hf_rolloff & paper_grain_aniso while raising ink-to-paper micro-variance coupling.
+            w_hf1 = float(rng.uniform(1.80, 2.75))
+            w_t2 = float(rng.uniform(0.03, 0.18))
+            w_t4 = float(rng.uniform(0.01, 0.07))
+            w_ink_hf = float(rng.uniform(3.65, 4.35))
             amp_paper_hf = np.float32(gs * w_hf1) * paper_w
-            amp_ink_hf = np.float32(gs * 3.15) * ink_w
+            amp_ink_hf = np.float32(gs * w_ink_hf) * ink_w
             # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
             # preserves macro block-level ink luminance uniformity while matching authentic quill drying grain.
             b4 = layout_quirks._bilinear_upsample(
@@ -1611,19 +1618,12 @@ def _apply_optical_scanner_mtf(
             amp_t2 = np.float32(gs * w_t2) * paper_w
             t4 = b4 - np.float32(b4.mean())
             amp_t4 = np.float32(gs * w_t4) * paper_w
-            # Unit-variance blend of 1px CCD noise + horizontally-correlated micro-fiber/scanline tooth (v0.10.13):
-            # preserves ink-to-paper variance coupling (ink_std > 2*paper_std) while lifting HF rolloff & anisotropy.
+            # Unit-variance 2-tap horizontal CCD scanline / paper-fiber correlation (zero mid-frequency bloat):
+            # lifts paper_grain_aniso (pdy > pdx) while keeping pure HF rolloff power.
             if lw > 1e-6:
-                aniso_hf = layout_quirks._bilinear_upsample(
-                    rng.standard_normal((h_b, max(4, w_b // 5))).astype(np.float32),
-                    h_b,
-                    w_b,
-                )
-                aniso_hf = aniso_hf - np.float32(aniso_hf.mean())
-                aniso_sd = float(aniso_hf.std())
-                if aniso_sd > 1e-6:
-                    aniso_hf = aniso_hf * np.float32(1.0 / aniso_sd)
-                paper_hf = np.float32(0.85) * noise + np.float32(0.52) * aniso_hf
+                a_h = float(rng.uniform(0.20, 0.38))
+                norm_h = np.float32(1.0 / math.sqrt((1.0 - a_h) ** 2 + a_h ** 2))
+                paper_hf = (np.float32(1.0 - a_h) * noise + np.float32(a_h) * np.roll(noise, 1, axis=1)) * norm_h
             else:
                 paper_hf = noise
             delta = delta + paper_hf * amp_paper_hf + noise * amp_ink_hf + ink_blotch * amp_pool + t2 * amp_t2 + t4 * amp_t4

@@ -1098,7 +1098,7 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     out["stroke_scale"] = round(float(np.clip(_lerp(0.84, 1.86), 0.84, 1.86)), 4)
     out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.88, 1.0))), 4)
     out["opacity"] = out["stroke_opacity"]
-    out["staff_line_width_ratio"] = _lerp(0.092, 0.140)
+    out["staff_line_width_ratio"] = _lerp(0.095, 0.140)
     out["staff_line_weight_profile"] = "uniform"
     out["notehead_scale"] = round(float(np.clip(_lerp(0.88, 1.32), 0.85, 1.34)), 4)
     low_name = name.lower()
@@ -1112,9 +1112,9 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         out["notehead_fill_density"] = round(float(0.50 + 0.21 * _u01("sc_nh_fill", name, era)), 4)
     else:
         out["notehead_fill_density"] = round(float(np.clip(_lerp(0.78, 0.99), 0.75, 0.99)), 4)
-    out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.38, 0.84))), 4)
+    out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.42, 0.86))), 4)
     out["ink_pooling"] = round(float(max(_g("ink_pooling", 0.42), _lerp(0.38, 0.72))), 4)
-    out["edge_crispness"] = round(float(np.clip(_g("edge_crispness", _lerp(0.18, 0.46)), 0.16, 0.50)), 4)
+    out["edge_crispness"] = round(float(np.clip(_g("edge_crispness", _lerp(0.16, 0.42)), 0.14, 0.44)), 4)
     out["ink_var"] = round(float(np.clip(_g("ink_var", 0.12), 0.04, 0.22)), 4)
     out["ink_dropout"] = round(float(np.clip(_g("ink_dropout", 0.03), 0.0, 0.15)), 4)
     out["ink_feather"] = round(float(min(_g("ink_feather", 0.16), _lerp(0.16, 0.06))), 4)
@@ -1149,12 +1149,12 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
             out["paper_rgb"] = tuple(round(float(v), 4) for v in np.clip(pap * 0.12 + cream * 0.88, 0.0, 1.0))
     # Clear modern/cool paper_type overrides (e.g. bright_white, ozalid_blue) so archival stock tint always applies
     out["paper_type"] = None
-    # Broad multi-scanner archival rag mottling, paper tooth & vignette variance (v0.10.10)
+    # Broad multi-scanner archival rag mottling, paper tooth & vignette variance (v0.10.14)
     u_pm = _u01("sc_pmot", name, era)
     u_pg2 = _u01("sc_pgrn", name, era)
     u_pv = _u01("sc_pvig", name, era)
-    out["paper_mottle"] = round(float(np.clip(0.035 + 0.135 * u_pm, 0.035, 0.170)), 4)
-    out["paper_grain"] = round(float(np.clip(0.028 + 0.094 * u_pg2, 0.025, 0.125)), 4)
+    out["paper_mottle"] = round(float(np.clip(0.035 + 0.102 * u_pm, 0.035, 0.138)), 4)
+    out["paper_grain"] = round(float(np.clip(0.020 + 0.076 * u_pg2, 0.020, 0.096)), 4)
     out["paper_vignette_scale"] = round(float(np.clip(0.15 + 1.30 * u_pv, 0.15, 1.45)), 4)
     out["paper_mottle_lum_scale"] = round(float(np.clip(_g("paper_mottle_lum_scale", 0.90), 0.65, 1.15)), 4)
     # Heavy-tailed illumination gradient: 70% near-flat (0.0-0.025) + 30% copy-stand (0.03-0.12)
