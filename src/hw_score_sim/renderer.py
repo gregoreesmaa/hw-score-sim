@@ -1578,12 +1578,12 @@ def _apply_optical_scanner_mtf(
         delta = np.zeros((h_b, w_b), dtype=np.float32)
         if gs > 1e-5:
             noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-            # Per-page multi-scanner 2D paper FFT radial-slope & HF rolloff diversity (v0.10.10):
-            # vary the balance of 1px sensor noise, 2px micro-fiber, and 4px cotton tooth per page.
-            w_hf1 = float(rng.uniform(1.45, 2.75))
-            w_t2 = float(rng.uniform(0.12, 0.85))
-            w_t4 = float(rng.uniform(0.06, 0.55))
-            amp_fine = np.float32(gs) * (np.float32(w_hf1) * paper_w + np.float32(2.65) * ink_w)
+            # Per-page multi-scanner 2D paper FFT radial-slope & HF rolloff diversity (v0.10.12):
+            # favor crisp 1px CCD/scanner micro-tooth over mid-frequency paper bulge so paper HF rolloff matches real scans.
+            w_hf1 = float(rng.uniform(2.05, 3.85))
+            w_t2 = float(rng.uniform(0.06, 0.48))
+            w_t4 = float(rng.uniform(0.03, 0.26))
+            amp_fine = np.float32(gs) * (np.float32(w_hf1) * paper_w + np.float32(3.25) * ink_w)
             # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
             # preserves macro block-level ink luminance uniformity while matching authentic quill drying grain.
             b4 = layout_quirks._bilinear_upsample(
@@ -1808,9 +1808,10 @@ def render_score_handwritten(
         manuscript_marks.apply_pre_ink_manuscript_layers(canvas, style, np_rng, manuscript_marks_log)
 
     # Hoist page-invariant ductus & beam parameters out of measure/note loops.
-    # Correlated per-page writer stem-slant bias breaks rigid 0-degree vertical stem tells.
+    # Correlated per-page writer stem-slant bias breaks rigid 0-degree vertical stem tells
+    # and balances left/right oblique ductus orientation across pages (v0.10.12).
     if "_page_stem_slant_bias" not in style:
-        style["_page_stem_slant_bias"] = round(float(np_rng.uniform(-4.5, 4.5)), 3)
+        style["_page_stem_slant_bias"] = round(float(np_rng.uniform(-6.5, 5.5)), 3)
     page_beam_grouping_mode = styles.resolve_beam_grouping_mode(style)
     page_pitch_slop = float(np.clip(styles.resolve_ductus_param(style, "pitch_y_slop_sp", 0.0), 0.0, 0.145))
     page_chord_stag = float(np.clip(styles.resolve_ductus_param(style, "chord_x_stagger_sp", 0.0), 0.0, 0.28))
@@ -2953,14 +2954,19 @@ def render_score_handwritten(
             mottle_v = float(np.clip(style.get("paper_mottle", 0.08), 0.0, 0.35))
             grain_v = float(np.clip(style.get("paper_grain", 0.02), 0.0, 0.12))
             arch_frac = float(np.clip((mottle_v - 0.035) / 0.065, 0.0, 1.0))
-            lw_page_var = float(mtf_rng.uniform(0.65, 1.40))
-            laid_wire_amp = float(np.clip(arch_frac * (0.0125 + 0.0038 * min(1.0, grain_v / 0.04)) * lw_page_var, 0.0, 0.025))
+            # Subtle horizontal scanner-carriage / machine-paper fiber anisotropy baseline on 20c/21c scans,
+            # ramping up to full laid-wire ribbing on aged archival rag paper (v0.10.12).
+            aniso_base = 0.38 + 0.62 * arch_frac
+            lw_page_var = float(mtf_rng.uniform(0.55, 1.65))
+            laid_wire_amp = float(
+                np.clip(aniso_base * (0.0115 + 0.0040 * min(1.0, grain_v / 0.04)) * lw_page_var, 0.0, 0.025)
+            )
         cb_cfg = style.get("optical_capillary_bleed")
         if cb_cfg is not None:
             cap_bleed = float(np.clip(cb_cfg, 0.0, 0.55))
         else:
             is_modern = str(style.get("era", "")) == "modern_20c_21c" or bool(style.get("modern_preset"))
-            cap_bleed = float(mtf_rng.uniform(0.18, 0.27)) if is_modern else float(mtf_rng.uniform(0.20, 0.29))
+            cap_bleed = float(mtf_rng.uniform(0.21, 0.31)) if is_modern else float(mtf_rng.uniform(0.23, 0.33))
         if psf_sigma > 1e-3 or sensor_grain > 1e-5 or laid_wire_amp > 1e-6 or cap_bleed > 1e-4:
             _apply_optical_scanner_mtf(
                 canvas.buf,

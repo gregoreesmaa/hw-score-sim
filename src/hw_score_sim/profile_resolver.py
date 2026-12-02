@@ -960,7 +960,11 @@ def apply_dense_archival_profile(
     out["ink_mass"] = max(float(out.get("ink_mass", 0.0)), _lerp_u(0.24, 0.62, "da_mass"))
     out["ink_pooling"] = max(float(out.get("ink_pooling", 0.0)), _lerp_u(0.32, 0.58, "da_pool"))
     if out.get("slant_deg") is None or abs(float(out.get("slant_deg", 0.0))) < 3.0:
-        out["slant_deg"] = _lerp_u(4.5, 11.5, "da_sl")
+        # Bidirectional archival ductus slant (~30% slight back-slant/upright, ~70% right-leaning)
+        if _u01("da_sl_dir", name, era) < 0.30:
+            out["slant_deg"] = _lerp_u(-7.5, -1.5, "da_sl")
+        else:
+            out["slant_deg"] = _lerp_u(3.0, 10.5, "da_sl")
     if out.get("notehead_angle_deg") is None:
         out["notehead_angle_deg"] = _lerp_u(-38.0, -26.0, "da_nha")
 
@@ -1090,11 +1094,11 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         blended_st = 0.15 * np.minimum(st, staff_target) + 0.85 * staff_target + 0.022 * (1.0 - b)
         out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_st, 0.04, 0.34))
 
-    # Fuller archival stroke/staff mass & gentler edge crispness (v0.10.11: lowers bin_perim_area & grad_kurtosis)
-    out["stroke_scale"] = round(float(np.clip(_lerp(0.80, 1.82), 0.80, 1.82)), 4)
+    # Fuller archival stroke/staff mass & gentler edge crispness (v0.10.12: lifts bin_v_run_med & lowers grad_kurtosis)
+    out["stroke_scale"] = round(float(np.clip(_lerp(0.84, 1.86), 0.84, 1.86)), 4)
     out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.88, 1.0))), 4)
     out["opacity"] = out["stroke_opacity"]
-    out["staff_line_width_ratio"] = _lerp(0.082, 0.130)
+    out["staff_line_width_ratio"] = _lerp(0.092, 0.140)
     out["staff_line_weight_profile"] = "uniform"
     out["notehead_scale"] = round(float(np.clip(_lerp(0.88, 1.32), 0.85, 1.34)), 4)
     low_name = name.lower()
@@ -1108,9 +1112,9 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         out["notehead_fill_density"] = round(float(0.50 + 0.21 * _u01("sc_nh_fill", name, era)), 4)
     else:
         out["notehead_fill_density"] = round(float(np.clip(_lerp(0.78, 0.99), 0.75, 0.99)), 4)
-    out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.36, 0.82))), 4)
+    out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.38, 0.84))), 4)
     out["ink_pooling"] = round(float(max(_g("ink_pooling", 0.42), _lerp(0.38, 0.72))), 4)
-    out["edge_crispness"] = round(float(np.clip(_g("edge_crispness", _lerp(0.22, 0.52)), 0.20, 0.56)), 4)
+    out["edge_crispness"] = round(float(np.clip(_g("edge_crispness", _lerp(0.18, 0.46)), 0.16, 0.50)), 4)
     out["ink_var"] = round(float(np.clip(_g("ink_var", 0.12), 0.04, 0.22)), 4)
     out["ink_dropout"] = round(float(np.clip(_g("ink_dropout", 0.03), 0.0, 0.15)), 4)
     out["ink_feather"] = round(float(min(_g("ink_feather", 0.16), _lerp(0.16, 0.06))), 4)

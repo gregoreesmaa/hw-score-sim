@@ -100,4 +100,4 @@ def test_v01011_fuller_stroke_mass_and_softer_edge_crispness() -> None:
     assert float(np.mean(strokes)) >= 1.25
 
     mod_crisps = [float(modern_presets.sample_modern_preset(seed=7000 + i, jitter=True)["edge_crispness"]) for i in range(100)]
-    assert min(mod_crisps) >= 0.22 and max(mod_crisps) <= 0.50
+    assert min(mod_crisps) >= 0.16 and max(mod_crisps) <= 0.50

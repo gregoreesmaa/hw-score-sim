@@ -70,7 +70,7 @@ def test_v0107_archival_stroke_mass_nudge() -> None:
     lo = profile_resolver.apply_scan_ink_profile({"name": "s_lo", "era": "classical"}, bold=0.0)
     hi = profile_resolver.apply_scan_ink_profile({"name": "s_hi", "era": "classical"}, bold=1.0)
 
-    assert 0.78 <= float(lo["stroke_scale"]) <= 0.82
-    assert 1.68 <= float(hi["stroke_scale"]) <= 1.84
+    assert 0.78 <= float(lo["stroke_scale"]) <= 0.86
+    assert 1.68 <= float(hi["stroke_scale"]) <= 1.88
     assert 0.879 <= float(lo["notehead_scale"]) <= 0.881
     assert 1.299 <= float(hi["notehead_scale"]) <= 1.341

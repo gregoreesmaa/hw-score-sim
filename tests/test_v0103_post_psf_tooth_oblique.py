@@ -64,11 +64,11 @@ def test_v0103_softened_archival_staff_balance() -> None:
         )
         r_sw = float(st["staff_line_width_ratio"])
         ratios.append(r_sw)
-        assert 0.072 <= r_sw <= 0.132
+        assert 0.072 <= r_sw <= 0.142
         # Staff ink stays slightly lighter than glyph ink to reduce horizontal Gabor dominance
         assert float(np.mean(st["staff_ink_rgb"])) > float(np.mean(st["ink_rgb"]))
-    assert 0.072 <= ratios[0] <= 0.085
-    assert 0.118 <= ratios[-1] <= 0.132
+    assert 0.072 <= ratios[0] <= 0.096
+    assert 0.118 <= ratios[-1] <= 0.142
 
 
 def test_v0103_modern_presets_all_centuries_recovery() -> None:

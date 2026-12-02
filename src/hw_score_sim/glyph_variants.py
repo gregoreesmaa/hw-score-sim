@@ -1579,9 +1579,9 @@ def draw_stem_and_flag(
     slant_deg = (
         float(style.get("slant_deg", 0.0))
         + float(style.get("_page_stem_slant_bias", 0.0))
-        + float(rng.normal(0.0, 1.8))
+        + float(rng.normal(0.0, 3.2))
     )
-    base_lean = -dy * math.tan(math.radians(float(np.clip(slant_deg, -10.0, 10.0)))) * 0.90
+    base_lean = -dy * math.tan(math.radians(float(np.clip(slant_deg, -13.0, 13.0)))) * 0.90
     tip_x = ax + (float(beam_tip_dx) if beamed else base_lean) + float(rng.normal(0.0, 0.04 * sp))
     tip_y = y1_eff + (0.0 if beamed else tip_dir * float(rng.uniform(-0.03, 0.09)) * sp)
 
@@ -1600,8 +1600,8 @@ def draw_stem_and_flag(
     # 18 Stem Archetypes
     # ------------------------------------------------------------------
     if stem_arch == "straight_classic":
-        local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.45)
-        mid = np.array([0.5 * (ax + tip_x) + float(rng.normal(0.0, 0.02 * sp)), 0.5 * (ay + tip_y)])
+        local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.65)
+        mid = np.array([0.5 * (ax + tip_x) + float(rng.normal(0.0, 0.035 * sp)), 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay]), mid, np.array([tip_x, tip_y]), n=12)
         draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
 

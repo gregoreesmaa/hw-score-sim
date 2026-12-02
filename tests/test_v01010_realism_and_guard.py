@@ -127,4 +127,4 @@ def test_v01010_paper_spectrum_and_sensor_grain_variance() -> None:
     assert max(crisps) <= 0.68
 
     mod_grains = [float(modern_presets.sample_modern_preset(seed=5000 + i, jitter=True)["optical_sensor_grain"]) for i in range(150)]
-    assert min(mod_grains) < 0.0085 and max(mod_grains) > 0.0215
+    assert min(mod_grains) < 0.0105 and max(mod_grains) > 0.0250

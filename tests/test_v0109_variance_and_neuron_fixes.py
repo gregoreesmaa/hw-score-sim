@@ -110,7 +110,7 @@ def test_v0109_scan_ink_profile_multimodal_paper_bleed_illum_and_clamps() -> Non
     assert 0.20 <= float((ig_arr >= 0.03).mean()) <= 0.38
 
     # Relaxed stroke_scale and revived <0.72 scribble notehead branch
-    assert float(sw_arr.min()) <= 0.82
+    assert float(sw_arr.min()) <= 0.86
     assert float(sw_arr.max()) >= 1.60
     assert float(nhf_arr.min()) <= 0.54
     assert float((nhf_arr < 0.72).mean()) >= 0.12
@@ -159,13 +159,13 @@ def test_v0109_modern_presets_decollapsed_stationery_and_morphology() -> None:
     assert min(beam_thks) < 0.75 and max(beam_thks) > 1.50
     assert min(anisos) < 0.05 and max(anisos) > 0.50
     assert min(curves) < 0.25 and max(curves) > 2.05
-    assert min(slws) < 0.052 and max(slws) > 0.105
+    assert min(slws) < 0.072 and max(slws) > 0.125
     assert len(stems) >= 6 and len(beams) >= 6 and len(nhs) >= 5
 
-    # Modern page geometry stays ~90% portrait
+    # Modern page geometry includes ~30% oblong landscape & ~70% portrait (v0.10.12)
     mod_geos = [modern_presets.sample_modern_page_geometry(4000 + i) for i in range(300)]
     port_frac = sum(1 for w, h in mod_geos if h > w) / 300.0
-    assert 0.84 <= port_frac <= 0.96
+    assert 0.62 <= port_frac <= 0.78
 
 
 def test_v0109_staff_lines_break_fft_dirac_comb() -> None:

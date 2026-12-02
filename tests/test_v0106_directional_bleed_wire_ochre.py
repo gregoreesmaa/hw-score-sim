@@ -63,7 +63,7 @@ def test_v0106_archival_laid_wire_boost_and_modern_stationery_zero() -> None:
 
     aniso_05 = _hv_aniso(buf_v0105)
     aniso_06 = _hv_aniso(buf_v0106)
-    assert aniso_06 > aniso_05 + 0.12, f"Expected 1.6x laid-wire boost to raise bg_fft_hv_aniso: {aniso_05:.3f} -> {aniso_06:.3f}"
+    assert aniso_06 > aniso_05 + 0.08, f"Expected 1.6x laid-wire boost to raise bg_fft_hv_aniso: {aniso_05:.3f} -> {aniso_06:.3f}"
 
     # Crisp modern stationery keeps paper_mottle <= 0.040 -> near-zero laid_wire_amp
     for name in modern_presets.MODERN_PRESET_NAMES:

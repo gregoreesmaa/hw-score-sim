@@ -202,7 +202,7 @@ def make_manuscript_paper(
         img[:, :, 2] -= chroma_rag * np.float32(0.88)
 
         # Independent zero-luminance warm/rose-sepia R-G rag-fiber chroma mottle (archival RGB patina)
-        rg_page_gain = float(rng.uniform(0.42, 1.85))
+        rg_page_gain = float(rng.uniform(0.32, 1.48))
         rg_mid = _bilinear_upsample(
             rng.normal(0.0, 1.0, size=(mid_h, mid_w)).astype(np.float32),
             height,

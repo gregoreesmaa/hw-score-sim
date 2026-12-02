@@ -369,16 +369,16 @@ _MODERN_NOTEHEAD_ARCHETYPES: Tuple[str, ...] = (
 def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) -> Dict[str, Any]:
     """Apply realistic, preset-bounded per-page variation (v0.10.9 de-collapsed)."""
     out = copy.deepcopy(spec)
-    # Broad handwriting & morphological jitter
-    out["slant_deg"] = round(float(np.clip(out["slant_deg"] + rng.uniform(-6.0, 4.0), -10.0, 14.0)), 2)
-    out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(0.92, 1.28), 0.78, 1.68)), 3)
-    out["wobble_px"] = round(float(np.clip(out["wobble_px"] * rng.uniform(0.80, 1.28), 0.35, 1.60)), 3)
-    out["optical_sensor_grain"] = round(float(rng.uniform(0.0060, 0.0245)), 4)
+    # Broad handwriting & morphological jitter (v0.10.12: fuller stroke/staff mass & softer edge shoulders)
+    out["slant_deg"] = round(float(np.clip(out["slant_deg"] + rng.uniform(-7.5, 4.5), -12.0, 14.0)), 2)
+    out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(1.02, 1.38), 0.85, 1.80)), 3)
+    out["wobble_px"] = round(float(np.clip(out["wobble_px"] * rng.uniform(0.85, 1.32), 0.40, 1.65)), 3)
+    out["optical_sensor_grain"] = round(float(rng.uniform(0.0085, 0.0285)), 4)
     out["paper_grain"] = round(float(np.clip(out.get("paper_grain", 0.045) * rng.uniform(0.55, 1.65), 0.018, 0.110)), 4)
     out["paper_mottle"] = round(float(np.clip(out.get("paper_mottle", 0.040) * rng.uniform(0.55, 1.65), 0.015, 0.125)), 4)
     out["inter_system_gap_jitter"] = round(float(rng.uniform(0.04, 0.12)), 4)
-    out["ink_mass"] = round(float(rng.uniform(0.14, 0.36)), 3)
-    out["edge_crispness"] = round(float(rng.uniform(0.22, 0.50)), 3)
+    out["ink_mass"] = round(float(rng.uniform(0.20, 0.44)), 3)
+    out["edge_crispness"] = round(float(rng.uniform(0.18, 0.44)), 3)
 
     # Morphological & structural archetype jitter (v0.10.9)
     out["notehead_aspect"] = round(float(rng.uniform(0.60, 1.50)), 3)
@@ -387,7 +387,7 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
     out["beam_thickness_scale"] = round(float(rng.uniform(0.70, 1.55)), 3)
     out["nib_anisotropy"] = round(float(rng.uniform(0.0, 0.55)), 3)
     out["staff_curve_px"] = round(float(rng.uniform(0.15, 2.2)), 3)
-    out["staff_line_width_ratio"] = round(float(rng.uniform(0.050, 0.125)), 4)
+    out["staff_line_width_ratio"] = round(float(rng.uniform(0.068, 0.138)), 4)
 
     out["stem_archetype"] = str(_MODERN_STEM_ARCHETYPES[int(rng.integers(0, len(_MODERN_STEM_ARCHETYPES)))])
     out["beam_archetype"] = str(_MODERN_BEAM_ARCHETYPES[int(rng.integers(0, len(_MODERN_BEAM_ARCHETYPES)))])
@@ -498,9 +498,9 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
 def sample_modern_page_geometry(
     seed: int,
     *,
-    portrait_prob: float = 0.90,
+    portrait_prob: float = 0.70,
 ) -> Tuple[int, int]:
-    """Sample deterministic modern 20c/21c page ``(page_w, page_h)`` (~90% portrait)."""
+    """Sample deterministic modern 20c/21c page ``(page_w, page_h)`` (~70% portrait / ~30% oblong landscape)."""
     rng = np.random.default_rng(int(seed))
     long_edge = int(rng.integers(1960, 2320))
     if float(rng.random()) < float(np.clip(portrait_prob, 0.0, 1.0)):

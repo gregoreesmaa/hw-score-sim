@@ -53,7 +53,7 @@ def test_large_archival_profiles_and_page_geometry_sampler(tmp_path: Path) -> No
             layout_profile=prof,
         )
         assert 30.0 <= float(st["nib_angle_deg"]) <= 50.0
-        assert float(st["slant_deg"]) >= 3.0
+        assert -8.0 <= float(st["slant_deg"]) <= 12.0
         systems = renderer.layout_score_pages(score, page_w=pw, page_h=ph, style=st, rng=random.Random(42))
         assert systems
         sp_1024 = float(systems[0].staves[0].sp) * (1024.0 / float(max(pw, ph)))

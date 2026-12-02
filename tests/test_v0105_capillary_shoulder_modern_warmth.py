@@ -117,4 +117,4 @@ def test_v0105_modern_presets_warm_aging_variance_and_scanner_grain() -> None:
     assert 0.25 <= aged_frac <= 0.82, f"Expected balanced 20c aged-paper fraction, got {aged_frac:.2f}"
     assert 0.15 <= bright_frac <= 0.65, f"Expected balanced 21c bright-white fraction, got {bright_frac:.2f}"
     assert float(np.mean(rg_vals)) > 0.012
-    assert 0.0125 <= float(np.mean(grains)) <= 0.0160
+    assert 0.0125 <= float(np.mean(grains)) <= 0.0210
