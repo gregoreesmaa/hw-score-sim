@@ -930,26 +930,27 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         ink_warmth = 1.0
 
     # Oxidized iron-gall brown-sepia ink (R > G > B) co-adapted to paper stock warmth
-    # with bold archival ink mass, warm sepia-umber R-B chroma, and tight staff-to-glyph darkness parity (v0.10.1).
+    # with softened archival luminance floor (+0.035 lift in v0.10.8) so capillary ink pooling
+    # never clips at 0.0 and ink-edge gradient kurtosis matches authentic archival scans.
     u_ir = _u01("sc_ir", name, era)
     u_ig = _u01("sc_ig", name, era)
     u_ib = _u01("sc_ib", name, era)
-    warm_r = 0.125 + 0.055 * u_ir + 0.020 * ink_warmth
+    warm_r = 0.160 + 0.055 * u_ir + 0.020 * ink_warmth
     rg_gap = (0.026 + 0.030 * ink_warmth) + 0.012 * u_ig
     gb_gap = (0.034 + 0.048 * ink_warmth) + 0.016 * u_ib
-    warm_g = max(0.028, warm_r - rg_gap)
-    warm_b = max(0.010, warm_g - gb_gap)
+    warm_g = max(0.062, warm_r - rg_gap)
+    warm_b = max(0.042, warm_g - gb_gap)
     target = np.asarray((warm_r, warm_g, warm_b), dtype=np.float64)
     if first_pass:
         # Preserve warm sepia-umber iron-gall chroma even when the base catalog style uses neutral black ink.
         blended_ink = 0.15 * np.minimum(base, target) + 0.85 * target + 0.024 * (1.0 - b)
-        out["ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_ink, 0.01, 0.24))
+        out["ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_ink, 0.04, 0.28))
     st = np.asarray(out.get("staff_ink_rgb") or (0.36, 0.29, 0.22), dtype=np.float64)[:3]
     # Keep staff-line darkness tightly matched to glyph ink while avoiding excessive horizontal Gabor dominance.
-    staff_target = np.asarray((warm_r * 1.20, warm_g * 1.18, warm_b * 1.15), dtype=np.float64)
+    staff_target = np.asarray((warm_r * 1.18, warm_g * 1.16, warm_b * 1.14), dtype=np.float64)
     if first_pass:
         blended_st = 0.15 * np.minimum(st, staff_target) + 0.85 * staff_target + 0.022 * (1.0 - b)
-        out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_st, 0.01, 0.30))
+        out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_st, 0.04, 0.34))
     out["stroke_scale"] = round(float(max(_g("stroke_scale", 1.0), _lerp(1.37, 1.72))), 4)
     out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.96, 1.0))), 4)
     out["opacity"] = out["stroke_opacity"]

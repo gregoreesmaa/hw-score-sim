@@ -1431,7 +1431,7 @@ def _apply_optical_scanner_mtf(
                 + k[4] * p_v[4:, :, :]
             )
     gs = float(np.clip(grain_sigma, 0.0, 0.05))
-    lw = float(np.clip(laid_wire_amp, 0.0, 0.02))
+    lw = float(np.clip(laid_wire_amp, 0.0, 0.025))
     if gs > 1e-5 or lw > 1e-6:
         h_b, w_b = buf.shape[0], buf.shape[1]
         lum = np.float32(0.299) * buf[:, :, 0] + np.float32(0.587) * buf[:, :, 1] + np.float32(0.114) * buf[:, :, 2]
@@ -1459,8 +1459,8 @@ def _apply_optical_scanner_mtf(
                 h_b,
                 w_b,
             )
-            ink_blotch = np.float32(0.48) * b4 + np.float32(0.36) * b8 + np.float32(0.16) * b12
-            amp_pool = np.float32(gs * 6.50) * ink_w
+            ink_blotch = np.float32(0.54) * b4 + np.float32(0.32) * b8 + np.float32(0.14) * b12
+            amp_pool = np.float32(gs * 7.40) * ink_w
             t2 = layout_quirks._bilinear_upsample(
                 rng.standard_normal((max(4, h_b // 2), max(4, w_b // 2))).astype(np.float32),
                 h_b,
@@ -2663,17 +2663,17 @@ def render_score_handwritten(
         elif is_hairline:
             psf_sigma = float(mtf_rng.uniform(0.48, 0.62))
         else:
-            psf_sigma = float(mtf_rng.uniform(0.60, 0.74))
+            psf_sigma = float(mtf_rng.uniform(0.64, 0.78))
         grain_cfg = style.get("optical_sensor_grain")
         sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0125, 0.0175))
         lw_cfg = style.get("optical_laid_wire_amp")
         if lw_cfg is not None:
-            laid_wire_amp = float(np.clip(lw_cfg, 0.0, 0.02))
+            laid_wire_amp = float(np.clip(lw_cfg, 0.0, 0.025))
         else:
             mottle_v = float(np.clip(style.get("paper_mottle", 0.08), 0.0, 0.35))
             grain_v = float(np.clip(style.get("paper_grain", 0.02), 0.0, 0.12))
             arch_frac = float(np.clip((mottle_v - 0.035) / 0.065, 0.0, 1.0))
-            laid_wire_amp = float(arch_frac * (0.0125 + 0.0034 * min(1.0, grain_v / 0.04)))
+            laid_wire_amp = float(arch_frac * (0.0142 + 0.0038 * min(1.0, grain_v / 0.04)))
         cb_cfg = style.get("optical_capillary_bleed")
         if cb_cfg is not None:
             cap_bleed = float(np.clip(cb_cfg, 0.0, 0.55))

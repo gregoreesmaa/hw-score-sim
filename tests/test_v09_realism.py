@@ -62,7 +62,8 @@ def test_sampler_scan_ink_flag_default_off_and_on():
     assert "scan_ink_profile" not in off
     assert on["scan_ink_profile"] is not None
     assert on["bleed_through"] == 0.0
-    assert max(on["ink_rgb"]) <= max(off["ink_rgb"])
+    assert max(on["ink_rgb"]) <= 0.28
+    assert on["ink_rgb"][0] > on["ink_rgb"][1] > on["ink_rgb"][2]
 
 
 def _synthetic_page(w: int = 700, h: int = 1000) -> Image.Image:
