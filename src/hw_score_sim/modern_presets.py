@@ -369,15 +369,15 @@ _MODERN_NOTEHEAD_ARCHETYPES: Tuple[str, ...] = (
 def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) -> Dict[str, Any]:
     """Apply realistic, preset-bounded per-page variation (v0.10.9 de-collapsed)."""
     out = copy.deepcopy(spec)
-    # Broad handwriting & morphological jitter (v0.10.12: fuller stroke/staff mass & softer edge shoulders)
+    # Broad handwriting & morphological jitter (v0.10.13: balanced stroke mass, crisp CCD tooth & 20c/21c scanner framing)
     out["slant_deg"] = round(float(np.clip(out["slant_deg"] + rng.uniform(-7.5, 4.5), -12.0, 14.0)), 2)
-    out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(1.02, 1.38), 0.85, 1.80)), 3)
+    out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(0.98, 1.32), 0.84, 1.72)), 3)
     out["wobble_px"] = round(float(np.clip(out["wobble_px"] * rng.uniform(0.85, 1.32), 0.40, 1.65)), 3)
-    out["optical_sensor_grain"] = round(float(rng.uniform(0.0085, 0.0285)), 4)
-    out["paper_grain"] = round(float(np.clip(out.get("paper_grain", 0.045) * rng.uniform(0.55, 1.65), 0.018, 0.110)), 4)
-    out["paper_mottle"] = round(float(np.clip(out.get("paper_mottle", 0.040) * rng.uniform(0.55, 1.65), 0.015, 0.125)), 4)
+    out["optical_sensor_grain"] = round(float(rng.uniform(0.0085, 0.0305)), 4)
+    out["paper_grain"] = round(float(np.clip(out.get("paper_grain", 0.045) * rng.uniform(0.50, 1.50), 0.016, 0.095)), 4)
+    out["paper_mottle"] = round(float(np.clip(out.get("paper_mottle", 0.040) * rng.uniform(0.45, 1.40), 0.012, 0.090)), 4)
     out["inter_system_gap_jitter"] = round(float(rng.uniform(0.04, 0.12)), 4)
-    out["ink_mass"] = round(float(rng.uniform(0.20, 0.44)), 3)
+    out["ink_mass"] = round(float(rng.uniform(0.17, 0.38)), 3)
     out["edge_crispness"] = round(float(rng.uniform(0.18, 0.44)), 3)
 
     # Morphological & structural archetype jitter (v0.10.9)
@@ -412,10 +412,16 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         b = 0.471 + t * (0.620 - 0.471)
         out["ink_rgb"] = (round(r, 4), round(g, 4), round(b, 4))
         out["ink_pooling"] = round(float(rng.uniform(0.10, 0.22)), 3)
-        out["paper_binding_mode"] = str(rng.choice(["none", "none", "three_hole_punch"]))
+        out["paper_binding_mode"] = str(rng.choice(["none", "none", "none", "none", "three_hole_punch"]))
     elif name == "modern_ballpoint_black":
         out["paper_binding_mode"] = str(
-            rng.choice(["wire_spiral_left", "wire_spiral_left", "three_hole_punch", "none"])
+            rng.choice(
+                [
+                    "none", "none", "none", "none", "none", "none",
+                    "book_gutter_shadow_left", "book_gutter_shadow_right",
+                    "three_hole_punch", "wire_spiral_left",
+                ]
+            )
         )
         v = float(rng.uniform(0.075, 0.155))
         warm_t = float(rng.uniform(-0.015, 0.042))
@@ -459,7 +465,7 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         b_p = g_p - float(rng.uniform(0.036, 0.096))
         out["paper_rgb"] = (round(r_p, 4), round(max(0.80, g_p), 4), round(max(0.68, b_p), 4))
         out["paper_type"] = "cream_manuscript"
-        out["paper_mottle"] = round(float(rng.uniform(0.020, 0.078)), 4)
+        out["paper_mottle"] = round(float(rng.uniform(0.014, 0.056)), 4)
     elif u_st < 0.72:
         # Aged 20c wood-pulp buff / manila / warm ochre sheet
         r_p = float(rng.uniform(0.805, 0.922))
@@ -467,7 +473,7 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         b_p = g_p - float(rng.uniform(0.072, 0.152))
         out["paper_rgb"] = (round(r_p, 4), round(max(0.68, g_p), 4), round(max(0.52, b_p), 4))
         out["paper_type"] = "cream_manuscript"
-        out["paper_mottle"] = round(float(rng.uniform(0.028, 0.115)), 4)
+        out["paper_mottle"] = round(float(rng.uniform(0.020, 0.082)), 4)
     elif u_st < 0.90:
         # Cool-gray photocopy / library scan
         g0 = float(rng.uniform(0.790, 0.905))
@@ -475,22 +481,35 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         b_p = g0 + float(rng.uniform(0.0, 0.008))
         out["paper_rgb"] = (round(r_p, 4), round(g0, 4), round(min(0.92, b_p), 4))
         out["paper_type"] = "bright_white"
-        out["paper_mottle"] = round(float(rng.uniform(0.015, 0.055)), 4)
+        out["paper_mottle"] = round(float(rng.uniform(0.010, 0.040)), 4)
     else:
         # Subtle off-white notebook (never stark RGB ~250)
         r_p = float(rng.uniform(0.902, 0.948))
         g_p = r_p - float(rng.uniform(0.005, 0.020))
         b_p = g_p - float(rng.uniform(0.008, 0.032))
         out["paper_rgb"] = (round(r_p, 4), round(max(0.86, g_p), 4), round(max(0.82, b_p), 4))
-        out["paper_mottle"] = round(float(rng.uniform(0.015, 0.052)), 4)
         out["paper_type"] = "bright_white"
-        out["paper_mottle"] = round(float(rng.uniform(0.015, 0.030)), 4)
+        out["paper_mottle"] = round(float(rng.uniform(0.010, 0.028)), 4)
 
-    # Realistic lighting vignette (0.0-2.0), illumination gradient (0.0-0.10), and 20% spine/gutter shadow
+    # Realistic lighting vignette (0.0-2.0), illumination gradient (0.0-0.10), 20% spine/gutter shadow,
+    # and ~72% overhead/flatbed scanner-bed framing matching digitized 20c/21c library manuscripts (v0.10.13)
     out["paper_vignette_scale"] = round(float(rng.uniform(0.0, 2.0)), 3)
     out["paper_illum_grad"] = round(float(rng.uniform(0.0, 0.10)), 4)
     if float(rng.random()) < 0.20:
         out["paper_binding_mode"] = str(rng.choice(["book_gutter_shadow_left", "book_gutter_shadow_right"]))
+    u_sb = float(rng.random())
+    if u_sb < 0.42:
+        out["scanner_border_mode"] = "asymmetric_dark"
+        out["scanner_margin_frac"] = round(float(rng.uniform(0.016, 0.048)), 4)
+    elif u_sb < 0.62:
+        out["scanner_border_mode"] = "subtle_edge"
+        out["scanner_margin_frac"] = round(float(rng.uniform(0.010, 0.028)), 4)
+    elif u_sb < 0.72:
+        out["scanner_border_mode"] = "parchment_mount"
+        out["scanner_margin_frac"] = round(float(rng.uniform(0.014, 0.038)), 4)
+    else:
+        out["scanner_border_mode"] = "none"
+        out["scanner_margin_frac"] = 0.0
 
     return out
 

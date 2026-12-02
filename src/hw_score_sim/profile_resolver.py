@@ -988,11 +988,11 @@ def apply_dense_archival_profile(
         elif "scanner_margin_frac" not in out or out["scanner_margin_frac"] is None:
             sbm_eff = str(out.get("scanner_border_mode") or "none").strip().lower()
             if sbm_eff in ("asymmetric_dark", "parchment_mount"):
-                out["scanner_margin_frac"] = _lerp_u(0.014, 0.040, "da_scan")
+                out["scanner_margin_frac"] = _lerp_u(0.016, 0.046, "da_scan")
             elif sbm_eff == "subtle_edge":
-                out["scanner_margin_frac"] = _lerp_u(0.008, 0.022, "da_scan")
+                out["scanner_margin_frac"] = _lerp_u(0.010, 0.026, "da_scan")
             else:
-                out["scanner_margin_frac"] = _lerp_u(0.004, 0.020, "da_scan")
+                out["scanner_margin_frac"] = 0.0
 
     if spec.get("hairline_ink_mode"):
         out = apply_hairline_ink_profile(
@@ -1165,7 +1165,8 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     else:
         out["paper_illum_grad"] = round(float(0.03 + 0.09 * u_ig_val), 4)
     if str(out.get("scanner_border_mode") or "none").strip().lower() == "none":
-        out["scanner_margin_frac"] = round(float(0.0015 + 0.012 * _u01("sc_sm", name, era)), 4)
+        if "scanner_margin_frac" not in out or out["scanner_margin_frac"] is None:
+            out["scanner_margin_frac"] = 0.0
     # Relaxed rastrum/staff curvature caps: staff_curve_px up to 4.5, rastrum_wobble up to 1.8
     for _k, _cap in (("rastrum_wobble", 1.8), ("staff_curve_px", 4.5), ("staff_slope_deg", 0.85),
                      ("sp_jitter_frac", 0.045), ("rastrum_curve_var", 0.22)):

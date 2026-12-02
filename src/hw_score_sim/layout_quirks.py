@@ -363,7 +363,8 @@ def make_manuscript_paper(
         else:
             eff_alpha = min(bleed_through, 0.25) * 0.28
         alpha = (np.clip(ghost, 0.0, 1.0) * eff_alpha)[:, :, None]
-        img = img * (1.0 - alpha) + verso_rgb[None, None, :] * alpha
+        # Subtractive Beer-Lambert absorption preserves recto paper mottle while adding verso bleed density
+        img = np.clip(img - alpha * np.maximum(np.float32(0.05), np.float32(0.92) - verso_rgb[None, None, :]), np.float32(0.0), np.float32(1.0))
 
     # 5. Optional faint eraser smudges
     if eraser_smudge_prob > 0.0 and float(rng.random()) < eraser_smudge_prob:
@@ -555,17 +556,20 @@ def make_manuscript_paper(
             # Pick active edges asymmetrically (1-4 sides) like real flatbed/copy-stand scans
             if border_style == "subtle_edge":
                 edge_sets = (
-                    (False, True, False, False),
-                    (True, False, False, False),
+                    (False, False, True, True),
+                    (False, False, True, False),
+                    (False, False, False, True),
+                    (True, True, True, True),
+                    (False, True, True, True),
+                    (True, False, True, True),
                     (False, True, False, True),
                     (True, False, True, False),
-                    (True, True, False, False),
                 )
                 active_l, active_r, active_t, active_b = edge_sets[int(rng.integers(0, len(edge_sets)))]
-                mx_l = max(2, int(round(width * scan_frac * float(rng.uniform(0.65, 1.15))))) if active_l else 0
-                mx_r = max(2, int(round(width * scan_frac * float(rng.uniform(0.65, 1.15))))) if active_r else 0
-                my_t = max(2, int(round(height * scan_frac * float(rng.uniform(0.55, 1.05))))) if active_t else 0
-                my_b = max(2, int(round(height * scan_frac * float(rng.uniform(0.55, 1.05))))) if active_b else 0
+                mx_l = max(2, int(round(width * scan_frac * float(rng.uniform(0.45, 0.95))))) if active_l else 0
+                mx_r = max(2, int(round(width * scan_frac * float(rng.uniform(0.45, 0.95))))) if active_r else 0
+                my_t = max(2, int(round(height * scan_frac * float(rng.uniform(0.65, 1.25))))) if active_t else 0
+                my_b = max(2, int(round(height * scan_frac * float(rng.uniform(0.65, 1.25))))) if active_b else 0
                 bed_val = float(rng.uniform(0.10, 0.22))
                 bed_rgb = np.array([bed_val, bed_val * 0.97, bed_val * 0.93], dtype=np.float32)
             elif border_style == "parchment_mount":
@@ -576,10 +580,10 @@ def make_manuscript_paper(
                 base_p = float(rng.uniform(0.56, 0.72))
                 bed_rgb = np.array([base_p, base_p * 0.94, base_p * 0.84], dtype=np.float32)
             else:
-                # asymmetric_dark: 2-4 edges with one dominant edge strip
-                dom = int(rng.integers(0, 4))
+                # asymmetric_dark: 2-4 edges with natural top/bottom archival scanner framing bias
+                dom = int(rng.choice([0, 1, 2, 2, 3, 3]))
                 scales = [float(rng.uniform(0.35, 0.95)) for _ in range(4)]
-                scales[dom] = float(rng.uniform(1.05, 1.40))
+                scales[dom] = float(rng.uniform(1.05, 1.45))
                 if float(rng.random()) < 0.45:
                     scales[(dom + 2) % 4] = 0.0
                 mx_l = max(2, int(round(width * scan_frac * scales[0]))) if scales[0] > 0.0 else 0
@@ -604,14 +608,54 @@ def make_manuscript_paper(
                     if mx_r > 0:
                         img[y_in0:y_in1, width - mx_r - 1 - k, :] *= np.float32(1.0 - fade)
             noise_sd = 0.018 if border_style == "parchment_mount" else 0.012
+            # Organic hand-cut / slightly uneven paper-edge contour (avoids razor-sharp digital 1px box tells)
             if my_t > 0:
-                img[:my_t, :, :] = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(my_t, width, 1)).astype(np.float32)
+                tx = np.linspace(0.0, 1.0, width, dtype=np.float32)
+                wob = (
+                    float(rng.uniform(0.6, 2.2)) * np.sin(2.0 * np.pi * tx * float(rng.uniform(0.7, 2.2)) + float(rng.uniform(0, 6.28)))
+                    + float(rng.uniform(0.4, 1.4)) * np.sin(2.0 * np.pi * tx * float(rng.uniform(2.5, 5.5)) + float(rng.uniform(0, 6.28)))
+                )
+                edge_y = np.clip(np.float32(my_t) + wob, np.float32(1.0), np.float32(max(2, my_t + 4)))
+                ys_e = np.arange(min(height, my_t + 6), dtype=np.float32)[:, None]
+                alpha_e = np.clip((edge_y[None, :] - ys_e) * np.float32(0.55) + np.float32(0.5), np.float32(0.0), np.float32(1.0))[..., None]
+                bed_patch = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(ys_e.shape[0], width, 1)).astype(np.float32)
+                img[: ys_e.shape[0], :, :] = img[: ys_e.shape[0], :, :] * (np.float32(1.0) - alpha_e) + bed_patch * alpha_e
             if my_b > 0:
-                img[height - my_b :, :, :] = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(my_b, width, 1)).astype(np.float32)
+                tx = np.linspace(0.0, 1.0, width, dtype=np.float32)
+                wob = (
+                    float(rng.uniform(0.6, 2.2)) * np.sin(2.0 * np.pi * tx * float(rng.uniform(0.7, 2.2)) + float(rng.uniform(0, 6.28)))
+                    + float(rng.uniform(0.4, 1.4)) * np.sin(2.0 * np.pi * tx * float(rng.uniform(2.5, 5.5)) + float(rng.uniform(0, 6.28)))
+                )
+                n_rows = min(height, my_b + 6)
+                edge_d = np.clip(np.float32(my_b) + wob, np.float32(1.0), np.float32(max(2, my_b + 4)))
+                ds_e = np.arange(n_rows - 1, -1, -1, dtype=np.float32)[:, None]
+                alpha_e = np.clip((edge_d[None, :] - ds_e) * np.float32(0.55) + np.float32(0.5), np.float32(0.0), np.float32(1.0))[..., None]
+                bed_patch = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(n_rows, width, 1)).astype(np.float32)
+                img[height - n_rows :, :, :] = img[height - n_rows :, :, :] * (np.float32(1.0) - alpha_e) + bed_patch * alpha_e
             if mx_l > 0:
-                img[:, :mx_l, :] = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(height, mx_l, 1)).astype(np.float32)
+                ty = np.linspace(0.0, 1.0, height, dtype=np.float32)
+                wob = (
+                    float(rng.uniform(0.6, 2.4)) * np.sin(2.0 * np.pi * ty * float(rng.uniform(0.7, 2.2)) + float(rng.uniform(0, 6.28)))
+                    + float(rng.uniform(0.4, 1.5)) * np.sin(2.0 * np.pi * ty * float(rng.uniform(2.5, 5.5)) + float(rng.uniform(0, 6.28)))
+                )
+                n_cols = min(width, mx_l + 6)
+                edge_x = np.clip(np.float32(mx_l) + wob, np.float32(1.0), np.float32(max(2, mx_l + 4)))
+                xs_e = np.arange(n_cols, dtype=np.float32)[None, :]
+                alpha_e = np.clip((edge_x[:, None] - xs_e) * np.float32(0.55) + np.float32(0.5), np.float32(0.0), np.float32(1.0))[..., None]
+                bed_patch = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(height, n_cols, 1)).astype(np.float32)
+                img[:, :n_cols, :] = img[:, :n_cols, :] * (np.float32(1.0) - alpha_e) + bed_patch * alpha_e
             if mx_r > 0:
-                img[:, width - mx_r :, :] = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(height, mx_r, 1)).astype(np.float32)
+                ty = np.linspace(0.0, 1.0, height, dtype=np.float32)
+                wob = (
+                    float(rng.uniform(0.6, 2.4)) * np.sin(2.0 * np.pi * ty * float(rng.uniform(0.7, 2.2)) + float(rng.uniform(0, 6.28)))
+                    + float(rng.uniform(0.4, 1.5)) * np.sin(2.0 * np.pi * ty * float(rng.uniform(2.5, 5.5)) + float(rng.uniform(0, 6.28)))
+                )
+                n_cols = min(width, mx_r + 6)
+                edge_d = np.clip(np.float32(mx_r) + wob, np.float32(1.0), np.float32(max(2, mx_r + 4)))
+                ds_e = np.arange(n_cols - 1, -1, -1, dtype=np.float32)[None, :]
+                alpha_e = np.clip((edge_d[:, None] - ds_e) * np.float32(0.55) + np.float32(0.5), np.float32(0.0), np.float32(1.0))[..., None]
+                bed_patch = bed_rgb[None, None, :] + rng.normal(0.0, noise_sd, size=(height, n_cols, 1)).astype(np.float32)
+                img[:, width - n_cols :, :] = img[:, width - n_cols :, :] * (np.float32(1.0) - alpha_e) + bed_patch * alpha_e
         else:
             mx_l = max(2, int(round(width * scan_frac * float(rng.uniform(0.70, 1.25)))))
             mx_r = max(2, int(round(width * scan_frac * float(rng.uniform(0.70, 1.25)))))

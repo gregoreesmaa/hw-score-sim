@@ -1346,7 +1346,14 @@ def _draw_single_bar_stroke(
         ym = 0.5 * (y_top + y_bot)
         yt, yb = ym - sp * 0.6, ym + sp * 0.6
     h = yb - yt
-    shear = math.tan(math.radians(float(np.clip(cfg["slant_deg"], -28.0, 28.0))))
+    # Deterministic organic barline slant correlated with page stem slant (zero extra RNG draws)
+    bar_jitter = 2.0 * math.sin(bx * 0.073 + y_top * 0.041)
+    bar_slant = (
+        float(cfg["slant_deg"])
+        + 0.45 * float(local_style.get("_page_stem_slant_bias", 0.0))
+        + bar_jitter
+    )
+    shear = math.tan(math.radians(float(np.clip(bar_slant, -28.0, 28.0))))
 
     n_pts = max(14, int(abs(h) / 6.0))
     t = np.linspace(0.0, 1.0, n_pts)

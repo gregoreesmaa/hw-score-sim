@@ -1578,12 +1578,11 @@ def _apply_optical_scanner_mtf(
         delta = np.zeros((h_b, w_b), dtype=np.float32)
         if gs > 1e-5:
             noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-            # Per-page multi-scanner 2D paper FFT radial-slope & HF rolloff diversity (v0.10.12):
-            # favor crisp 1px CCD/scanner micro-tooth over mid-frequency paper bulge so paper HF rolloff matches real scans.
-            w_hf1 = float(rng.uniform(2.05, 3.85))
-            w_t2 = float(rng.uniform(0.06, 0.48))
-            w_t4 = float(rng.uniform(0.03, 0.26))
-            amp_fine = np.float32(gs) * (np.float32(w_hf1) * paper_w + np.float32(3.25) * ink_w)
+            w_hf1 = float(rng.uniform(1.55, 2.55))
+            w_t2 = float(rng.uniform(0.08, 0.36))
+            w_t4 = float(rng.uniform(0.02, 0.14))
+            amp_paper_hf = np.float32(gs * w_hf1) * paper_w
+            amp_ink_hf = np.float32(gs * 3.15) * ink_w
             # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
             # preserves macro block-level ink luminance uniformity while matching authentic quill drying grain.
             b4 = layout_quirks._bilinear_upsample(
@@ -1612,9 +1611,24 @@ def _apply_optical_scanner_mtf(
             amp_t2 = np.float32(gs * w_t2) * paper_w
             t4 = b4 - np.float32(b4.mean())
             amp_t4 = np.float32(gs * w_t4) * paper_w
-            delta = delta + noise * amp_fine + ink_blotch * amp_pool + t2 * amp_t2 + t4 * amp_t4
+            # Unit-variance blend of 1px CCD noise + horizontally-correlated micro-fiber/scanline tooth (v0.10.13):
+            # preserves ink-to-paper variance coupling (ink_std > 2*paper_std) while lifting HF rolloff & anisotropy.
+            if lw > 1e-6:
+                aniso_hf = layout_quirks._bilinear_upsample(
+                    rng.standard_normal((h_b, max(4, w_b // 5))).astype(np.float32),
+                    h_b,
+                    w_b,
+                )
+                aniso_hf = aniso_hf - np.float32(aniso_hf.mean())
+                aniso_sd = float(aniso_hf.std())
+                if aniso_sd > 1e-6:
+                    aniso_hf = aniso_hf * np.float32(1.0 / aniso_sd)
+                paper_hf = np.float32(0.85) * noise + np.float32(0.52) * aniso_hf
+            else:
+                paper_hf = noise
+            delta = delta + paper_hf * amp_paper_hf + noise * amp_ink_hf + ink_blotch * amp_pool + t2 * amp_t2 + t4 * amp_t4
         if lw > 1e-6:
-            # Faint 1D horizontal laid-wire anisotropy on archival rag paper (near-zero on crisp modern stationery)
+            # Faint 1D horizontal laid-wire / flatbed-carriage anisotropy
             wy = rng.standard_normal((max(4, h_b // 2), max(2, w_b // 48))).astype(np.float32)
             wire = layout_quirks._bilinear_upsample(wy, h_b, w_b)
             wire = wire - np.float32(wire.mean())
@@ -2955,11 +2969,11 @@ def render_score_handwritten(
             grain_v = float(np.clip(style.get("paper_grain", 0.02), 0.0, 0.12))
             arch_frac = float(np.clip((mottle_v - 0.035) / 0.065, 0.0, 1.0))
             # Subtle horizontal scanner-carriage / machine-paper fiber anisotropy baseline on 20c/21c scans,
-            # ramping up to full laid-wire ribbing on aged archival rag paper (v0.10.12).
-            aniso_base = 0.38 + 0.62 * arch_frac
-            lw_page_var = float(mtf_rng.uniform(0.55, 1.65))
+            # ramping up to full laid-wire ribbing on aged archival rag paper (v0.10.13).
+            aniso_base = 0.58 + 0.42 * arch_frac
+            lw_page_var = float(mtf_rng.uniform(0.60, 1.65))
             laid_wire_amp = float(
-                np.clip(aniso_base * (0.0115 + 0.0040 * min(1.0, grain_v / 0.04)) * lw_page_var, 0.0, 0.025)
+                np.clip(aniso_base * (0.0125 + 0.0042 * min(1.0, grain_v / 0.04)) * lw_page_var, 0.0, 0.025)
             )
         cb_cfg = style.get("optical_capillary_bleed")
         if cb_cfg is not None:
