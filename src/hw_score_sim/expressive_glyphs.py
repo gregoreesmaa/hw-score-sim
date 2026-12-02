@@ -497,20 +497,41 @@ def _draw_ts_digit(
         draw_calligraphic_polyline(canvas, bar, color_rgb, w * 0.82, style, kind="timesig")
 
 
+def resolve_time_sig_symbol(
+    num: Union[int, str],
+    den: Union[int, str],
+    style: dict,
+    time_symbol: Optional[str] = None,
+    archetype: Optional[str] = None,
+) -> Optional[str]:
+    """Resolve effective time signature symbol ('common', 'cut', or None) consistently across render & XML."""
+    arch = archetype or resolve_expressive_archetype(style, "timesig_archetype")
+    num_s, den_s = str(num).strip().upper(), str(den).strip().upper()
+    sym = (str(time_symbol).strip().lower() if time_symbol else "")
+    if sym == "cut" or num_s in ("CUT", "C|", "ALLA_BREVE") or den_s in ("CUT", "0"):
+        return "cut"
+    if sym == "common" or num_s in ("C", "COMMON"):
+        return "common"
+    if sym == "" and arch in ("common_cut_c_symbol", "baroque_quill_florid"):
+        if num_s == "4" and den_s == "4":
+            return "common"
+        if num_s == "2" and den_s == "2":
+            return "cut"
+    return None
+
+
 def draw_time_sig_variant(
     canvas: StrokeCanvas, num: Union[int, str], den: Union[int, str],
     cx: float, cy: float, sp: float, color_rgb: RGBLike,
     style: dict, rng: np.random.Generator, archetype: Optional[str] = None,
+    time_symbol: Optional[str] = None,
 ) -> None:
     arch = archetype or resolve_expressive_archetype(style, "timesig_archetype")
     num_s, den_s = str(num).strip().upper(), str(den).strip().upper()
 
-    use_c = num_s in ("C", "COMMON") or (
-        arch in ("common_cut_c_symbol", "baroque_quill_florid") and num_s == "4" and den_s == "4"
-    )
-    use_cut = num_s in ("CUT", "C|", "ALLA_BREVE") or den_s in ("CUT", "0") or (
-        arch in ("common_cut_c_symbol", "baroque_quill_florid") and num_s == "2" and den_s == "2"
-    )
+    eff_sym = resolve_time_sig_symbol(num_s, den_s, style, time_symbol=time_symbol, archetype=arch)
+    use_c = eff_sym == "common"
+    use_cut = eff_sym == "cut"
 
     cfg = {
         "classic_engraved":          (1.00, 1.00, 1.00, 0.0,  1.00),
@@ -616,6 +637,18 @@ def draw_dynamic_variant(
             _s([(-0.34, -0.42), (0.36, -0.44), (-0.36, 0.42), (0.38, 0.40)], smooth=False)
         elif ch == "r":
             _s([(-0.26, 0.38), (-0.20, -0.38), (0.10, -0.42), (0.34, -0.18)])
+        elif ch == "n":
+            _s([(-0.34, 0.36), (-0.28, -0.34)], smooth=False, wmul=0.95)
+            _s([(-0.28, -0.14), (0.04, -0.38), (0.30, -0.18), (0.32, 0.36)], wmul=0.95)
+        else:
+            from .renderer import _STROKE_FONT
+            fallback_strokes = _STROKE_FONT.get(ch)
+            if fallback_strokes:
+                for st_pts in fallback_strokes:
+                    mapped = [((px - 0.28) * 1.45, (py + 0.18) * 1.85) for px, py in st_pts]
+                    _s(mapped, smooth=(len(mapped) >= 3), wmul=0.88)
+            else:
+                _s([(-0.24, 0.0), (0.24, 0.0)], smooth=False, wmul=0.85)
         if arch == "hurried_scribble_ligature" and i < len(chars) - 1:
             lig = np.array([[lx + step * 0.25, ly + 0.32 * sp], [lx + step * 0.78, ly + 0.18 * sp]], dtype=np.float64)
             draw_calligraphic_polyline(canvas, lig, color_rgb, w * 0.55, lst, kind="dynamic")
@@ -720,6 +753,35 @@ def draw_articulation_variant(
             np.array([[cx - hw, cy], [cx + hw, cy + float(rng.normal(0.0, 0.04 * sp))]], dtype=np.float64),
             color_rgb, w * 1.35, style, kind="articulation",
         )
+    elif art in ("detached-legato", "detached_legato"):
+        hw = sp * (0.60 if arch == "heavy_jazz_marker" else 0.50)
+        y_bar = cy + s * sp * 0.24
+        y_dot = cy - s * sp * 0.24
+        draw_calligraphic_polyline(
+            canvas,
+            np.array([[cx - hw, y_bar], [cx + hw, y_bar + float(rng.normal(0.0, 0.03 * sp))]], dtype=np.float64),
+            color_rgb, w * 1.30, style, kind="articulation",
+        )
+        r = max(1.35, sp * 0.17)
+        draw_filled_blob(canvas, cx, y_dot, r, r, 0.0, color_rgb, style)
+    elif art in ("up-bow", "up_bow"):
+        hw, hh = sp * 0.34, sp * 0.52
+        pts = np.array([[cx - hw, cy - hh], [cx, cy + hh], [cx + hw, cy - hh]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, pts, color_rgb, w * 1.15, style, kind="articulation")
+    elif art in ("down-bow", "down_bow"):
+        hw, hh = sp * 0.42, sp * 0.44
+        draw_calligraphic_polyline(
+            canvas, np.array([[cx - hw, cy + hh], [cx - hw, cy - hh]], dtype=np.float64),
+            color_rgb, w * 1.05, style, kind="articulation",
+        )
+        draw_calligraphic_polyline(
+            canvas, np.array([[cx + hw, cy + hh], [cx + hw, cy - hh]], dtype=np.float64),
+            color_rgb, w * 1.05, style, kind="articulation",
+        )
+        draw_calligraphic_polyline(
+            canvas, np.array([[cx - hw, cy - hh], [cx + hw, cy - hh]], dtype=np.float64),
+            color_rgb, w * 2.15, style, kind="articulation",
+        )
     elif art == "accent":
         hw = sp * (0.72 if arch in ("romantic_expressive_trill", "heavy_jazz_marker") else 0.56)
         hh = sp * (0.42 if arch == "heavy_jazz_marker" else 0.34)
@@ -766,7 +828,7 @@ def draw_articulation_variant(
         draw_calligraphic_polyline(canvas, arch_pts, color_rgb, w * 1.35, _st(style, taper_start=0.22, taper_end=0.22), kind="fermata")
         r = max(1.5, sp * 0.19)
         draw_filled_blob(canvas, cx, cy + s * hh * 0.26, r, r, 0.0, color_rgb, style)
-    elif art in ("trill", "baroque_plus", "mordent", "inverted_mordent", "turn"):
+    elif art in ("trill", "baroque_plus", "mordent", "inverted_mordent", "turn", "inverted_turn", "inverted-turn"):
         if art == "baroque_plus" or (art == "trill" and arch == "keil_baroque_wedge"):
             hl = sp * 0.44
             draw_calligraphic_polyline(canvas, np.array([[cx - hl, cy], [cx + hl, cy]], dtype=np.float64), color_rgb, w * 1.1, style, kind="articulation")
@@ -780,6 +842,9 @@ def draw_articulation_variant(
         elif art == "turn":
             pts = _xform(np.array([[-0.65, 0.18], [-0.30, -0.34], [0.0, 0.0], [0.30, 0.34], [0.65, -0.18]]), cx, cy, sp, rng, style)
             draw_calligraphic_polyline(canvas, _eval_catmull_rom(pts, 7), color_rgb, w * 1.05, style, kind="articulation")
+        elif art in ("inverted_turn", "inverted-turn"):
+            pts = _xform(np.array([[-0.65, -0.18], [-0.30, 0.34], [0.0, 0.0], [0.30, -0.34], [0.65, 0.18]]), cx, cy, sp, rng, style)
+            draw_calligraphic_polyline(canvas, _eval_catmull_rom(pts, 7), color_rgb, w * 1.05, style, kind="articulation")
         else:
             t_v = _xform(np.array([[-0.42, -0.58], [-0.46, 0.18], [-0.22, 0.24]]), cx, cy, sp, rng, style, extra_slant=12.0)
             t_h = _xform(np.array([[-0.64, -0.28], [-0.20, -0.32]]), cx, cy, sp, rng, style, extra_slant=12.0)
@@ -790,6 +855,18 @@ def draw_articulation_variant(
                 wx = np.linspace(cx + sp * 0.48, cx + sp * 2.15, 11)
                 wy = cy - sp * 0.05 + np.where(np.arange(11) % 2 == 0, -0.16, 0.16) * sp
                 draw_calligraphic_polyline(canvas, np.column_stack((wx, wy)), color_rgb, w * 0.90, style, kind="articulation")
+    elif art == "tremolo" or art.startswith("tremolo-") or art.startswith("tremolo_"):
+        n_slashes = 3
+        if len(art) > 8 and art[8:].isdigit():
+            n_slashes = max(1, min(4, int(art[8:])))
+        step_y = sp * 0.34
+        y_start = cy - 0.5 * (n_slashes - 1) * step_y
+        sw = max(1.2, sp * 0.22 * (1.25 if arch == "heavy_jazz_marker" else 1.0))
+        hw, hh = sp * 0.48, sp * 0.22
+        for k in range(n_slashes):
+            yk = y_start + k * step_y
+            pts = np.array([[cx - hw, yk + hh], [cx + hw, yk - hh]], dtype=np.float64)
+            draw_calligraphic_polyline(canvas, pts, color_rgb, sw, style, kind="articulation")
 
 
 # ---------------------------------------------------------------------------

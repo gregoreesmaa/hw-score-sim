@@ -100,15 +100,27 @@ BARLINE_ARCHETYPES: Tuple[str, ...] = (
 # Key-signature diatonic staff steps (0 = bottom line, 8 = top line)
 _SHARP_STEPS: Dict[str, Tuple[int, ...]] = {
     "G": (8, 5, 9, 6, 3, 7, 4),
+    "G-2": (8, 5, 9, 6, 3, 7, 4),
     "F": (6, 3, 7, 4, 1, 5, 2),
+    "F-4": (6, 3, 7, 4, 1, 5, 2),
+    "F-3": (4, 1, 5, 2, 6, 3, 7),
     "C": (7, 4, 8, 5, 2, 6, 3),
+    "C-1": (3, 7, 4, 8, 5, 2, 6),
+    "C-2": (5, 2, 6, 3, 7, 4, 1),
+    "C-3": (7, 4, 8, 5, 2, 6, 3),
     "C-4": (2, 6, 3, 7, 4, 8, 5),
 }
 
 _FLAT_STEPS: Dict[str, Tuple[int, ...]] = {
     "G": (4, 7, 3, 6, 2, 5, 1),
+    "G-2": (4, 7, 3, 6, 2, 5, 1),
     "F": (2, 5, 1, 4, 0, 3, -1),
+    "F-4": (2, 5, 1, 4, 0, 3, -1),
+    "F-3": (7, 3, 6, 2, 5, 1, 4),
     "C": (3, 6, 2, 5, 1, 4, 0),
+    "C-1": (6, 2, 5, 1, 4, 0, 3),
+    "C-2": (8, 4, 7, 3, 6, 2, 5),
+    "C-3": (3, 6, 2, 5, 1, 4, 0),
     "C-4": (5, 8, 4, 7, 3, 6, 2),
 }
 
@@ -207,21 +219,53 @@ def _stable_index(key: str, modulo: int) -> int:
     return int.from_bytes(digest[:4], "big") % modulo
 
 
-def _normalize_clef_kind(clef_kind: str) -> Tuple[str, int]:
-    """Return (base_clef, octave_shift) where base_clef in {'G', 'F', 'C', 'C-4'}."""
+def _parse_clef_spec(clef_kind: str) -> Tuple[str, int, int]:
+    """Return (sign, line, octave_shift) where sign in {'G', 'F', 'C'} and line in 1..5."""
     raw = str(clef_kind).strip().upper().replace("_", "-")
     shift = 0
     if "8VB" in raw or "-8" in raw:
         shift = -1
     elif "8VA" in raw or "+8" in raw:
         shift = 1
-    if raw.startswith("G") or "TREBLE" in raw:
-        return "G", shift
-    if raw.startswith("F") or "BASS" in raw:
-        return "F", shift
-    if "TENOR" in raw or raw.startswith("C-4") or raw == "C4":
-        return "C-4", shift
-    return "C", shift
+
+    # Named clef aliases
+    if "SOPRANO" in raw and "MEZZO" not in raw:
+        return "C", 1, shift
+    if "MEZZO" in raw:
+        return "C", 2, shift
+    if "ALTO" in raw:
+        return "C", 3, shift
+    if "TENOR" in raw:
+        return "C", 4, shift
+    if "BARITONE" in raw:
+        return "F", 3, shift
+
+    # Strip octave suffix before parsing line digit
+    cleaned = raw
+    for suf in ("-8VB", "8VB", "-8VA", "8VA", "-8", "+8"):
+        cleaned = cleaned.replace(suf, "")
+    cleaned = cleaned.strip("-")
+
+    if cleaned.startswith("G") or "TREBLE" in cleaned:
+        sign, default_line = "G", 2
+    elif cleaned.startswith("F") or "BASS" in cleaned:
+        sign, default_line = "F", 4
+    else:
+        sign, default_line = "C", 3
+
+    line = default_line
+    rest = cleaned[1:].lstrip("-") if cleaned and cleaned[0] in ("G", "F", "C") else ""
+    if rest and rest[0].isdigit():
+        parsed_line = int(rest[0])
+        if 1 <= parsed_line <= 5:
+            line = parsed_line
+    return sign, line, shift
+
+
+def _normalize_clef_kind(clef_kind: str) -> Tuple[str, int]:
+    """Return (clef_key, octave_shift) where clef_key includes line (e.g. 'G-2', 'F-3', 'C-1', 'C-4')."""
+    sign, line, shift = _parse_clef_spec(clef_kind)
+    return f"{sign}-{line}", shift
 
 
 def _normalize_acc_kind(acc_kind: str) -> str:
@@ -879,24 +923,29 @@ def draw_clef_variant(
 ) -> None:
     """Draw one of 18 visually distinct handwritten clef archetypes.
 
-    Supports clef_kind in {'G', 'F', 'C', 'G8vb', 'G8va'} (plus 'G-2', 'F-4', 'C-3', 'C-4').
+    Supports clef_kind in {'G', 'F', 'C', 'G8vb', 'G8va', 'G-2', 'F-4', 'F-3', 'C-1', 'C-2', 'C-3', 'C-4'}.
     """
     canvas = _resolve_canvas(engine)
     ink = _resolve_ink_rgb(style, color_rgb)
     arch = archetype if archetype in CLEF_ARCHETYPES else "classic_engraved"
-    base, octave_shift = _normalize_clef_kind(clef_kind)
+    sign, line, octave_shift = _parse_clef_spec(clef_kind)
     local_style, cfg = _clef_style_params(arch, style)
 
-    if base == "G":
-        # G-clef curl centers on line 2 (y_center + 1.0 * sp if y_center is staff middle line 3).
-        _draw_g_clef_arch(canvas, x, y_center, sp, arch, ink, local_style, cfg, rng)
-    elif base == "F":
-        _draw_f_clef_arch(canvas, x, y_center, sp, arch, ink, local_style, cfg, rng)
+    if sign == "G":
+        # G-2 is the default anchor; shift by (2 - line) * sp for non-standard G-clef lines.
+        y_draw = y_center + (2 - line) * sp
+        _draw_g_clef_arch(canvas, x, y_draw, sp, arch, ink, local_style, cfg, rng)
+    elif sign == "F":
+        # F-4 is the default anchor; shift by (4 - line) * sp (e.g. F-3 baritone shifts +1 sp).
+        y_draw = y_center + (4 - line) * sp
+        _draw_f_clef_arch(canvas, x, y_draw, sp, arch, ink, local_style, cfg, rng)
     else:
-        _draw_c_clef_arch(canvas, x, y_center, sp, arch, ink, local_style, cfg, rng)
+        # C-3 (alto) is the default anchor at y_center; shift by (3 - line) * sp for C-1/C-2/C-4.
+        y_draw = y_center + (3 - line) * sp
+        _draw_c_clef_arch(canvas, x, y_draw, sp, arch, ink, local_style, cfg, rng)
 
     if octave_shift != 0:
-        y8 = y_center + (sp * 3.10 * cfg["sy"] if octave_shift < 0 else -sp * 3.25 * cfg["sy"])
+        y8 = y_draw + (sp * 3.10 * cfg["sy"] if octave_shift < 0 else -sp * 3.25 * cfg["sy"])
         _draw_small_octave_8(canvas, x, y8, sp, ink, local_style, cfg, rng)
 
 

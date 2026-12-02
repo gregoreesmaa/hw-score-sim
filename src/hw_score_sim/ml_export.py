@@ -373,6 +373,7 @@ def render_sample(
                     parsed_score,
                     slice_path,
                     measure_range=(m_start, m_end),
+                    style=resolved_style,
                 )
                 musicxml_systems.append(slice_path.read_text(encoding="utf-8"))
 

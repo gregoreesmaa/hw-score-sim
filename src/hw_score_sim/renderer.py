@@ -18,6 +18,7 @@ import os
 import random
 import shutil
 import subprocess
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -962,7 +963,82 @@ _STROKE_FONT: Dict[str, List[List[Tuple[float, float]]]] = {
     "=": [[(0.06, -0.32), (0.48, -0.32)], [(0.06, -0.14), (0.48, -0.14)]],
     "'": [[(0.22, -0.72), (0.18, -0.52)]],
     "!": [[(0.24, -0.72), (0.24, -0.18)], [(0.24, -0.02), (0.25, 0.02)]],
+    "#": [[(0.16, -0.68), (0.14, 0.02)], [(0.42, -0.72), (0.40, -0.02)],
+          [(0.04, -0.46), (0.54, -0.52)], [(0.04, -0.22), (0.54, -0.28)]],
+    "/": [[(0.46, -0.74), (0.10, 0.06)]],
+    "+": [[(0.28, -0.52), (0.28, -0.10)], [(0.08, -0.31), (0.48, -0.31)]],
+    "*": [[(0.28, -0.54), (0.28, -0.08)], [(0.08, -0.44), (0.48, -0.18)],
+          [(0.48, -0.44), (0.08, -0.18)]],
+    "^": [[(0.08, -0.10), (0.28, -0.54), (0.48, -0.10)]],
+    "[": [[(0.42, -0.74), (0.16, -0.74), (0.16, 0.06), (0.42, 0.06)]],
+    "]": [[(0.14, -0.74), (0.40, -0.74), (0.40, 0.06), (0.14, 0.06)]],
+    "(": [[(0.40, -0.74), (0.16, -0.36), (0.40, 0.06)]],
+    ")": [[(0.16, -0.74), (0.40, -0.36), (0.16, 0.06)]],
+    ":": [[(0.22, -0.50), (0.28, -0.42)], [(0.22, -0.14), (0.28, -0.06)]],
+    "?": [[(0.12, -0.58), (0.28, -0.72), (0.46, -0.56), (0.28, -0.32), (0.26, -0.18)],
+          [(0.26, -0.04), (0.28, 0.00)]],
+    ";": [[(0.24, -0.46), (0.26, -0.44)], [(0.24, -0.04), (0.16, 0.14)]],
+    '"': [[(0.16, -0.72), (0.14, -0.50)], [(0.34, -0.72), (0.32, -0.50)]],
+    "&": [[(0.48, 0.00), (0.14, -0.46), (0.24, -0.70), (0.40, -0.58), (0.10, -0.18), (0.28, 0.02), (0.50, -0.26)]],
+    "%": [[(0.48, -0.70), (0.10, 0.02)],
+          [(0.16, -0.66), (0.08, -0.56), (0.16, -0.46), (0.24, -0.56), (0.16, -0.66)],
+          [(0.42, -0.20), (0.34, -0.10), (0.42, 0.00), (0.50, -0.10), (0.42, -0.20)]],
+    "Δ": [[(0.06, 0.00), (0.30, -0.64), (0.54, 0.00), (0.06, 0.00)]],
+    "ø": [[(0.28, -0.48), (0.08, -0.28), (0.28, -0.06), (0.48, -0.28), (0.28, -0.48)],
+          [(0.06, 0.02), (0.52, -0.56)]],
+    "°": [[(0.26, -0.66), (0.12, -0.52), (0.26, -0.38), (0.40, -0.52), (0.26, -0.66)]],
 }
+
+# Combining diacritic mark strokes (Unicode Mn codepoints -> normalized glyph strokes)
+_DIACRITIC_STROKES: Dict[str, List[List[Tuple[float, float]]]] = {
+    "\u0301": [[(0.22, -0.50), (0.42, -0.66)]],  # acute (é, á, ó, í, ú)
+    "\u0300": [[(0.16, -0.66), (0.36, -0.50)]],  # grave (è, à, ò, ù)
+    "\u0302": [[(0.12, -0.52), (0.28, -0.68), (0.44, -0.52)]],  # circumflex (ê, â, ô, û, î)
+    "\u0308": [[(0.14, -0.62), (0.20, -0.54)], [(0.36, -0.62), (0.42, -0.54)]],  # umlaut/diaeresis (ä, ö, ü, ë, ï)
+    "\u0303": [[(0.10, -0.56), (0.22, -0.64), (0.34, -0.54), (0.46, -0.62)]],  # tilde (ñ, ã, õ)
+    "\u0327": [[(0.28, 0.02), (0.24, 0.14), (0.36, 0.18), (0.24, 0.24)]],  # cedilla (ç)
+    "\u030a": [[(0.28, -0.66), (0.20, -0.58), (0.28, -0.50), (0.36, -0.58), (0.28, -0.66)]],  # ring (å)
+    "\u0304": [[(0.12, -0.58), (0.44, -0.58)]],  # macron
+    "\u030c": [[(0.12, -0.66), (0.28, -0.52), (0.44, -0.66)]],  # caron
+}
+
+_TEXT_CHAR_NORMALIZE: Dict[str, str] = {
+    "\u2019": "'", "\u2018": "'", "\u02bc": "'", "`": "'",
+    "\u201c": '"', "\u201d": '"', "\u201e": '"', "\u00ab": '"', "\u00bb": '"',
+    "\u2013": "-", "\u2014": "-", "\u2212": "-", "\u2010": "-", "\u2011": "-",
+    "\u2026": "...",
+    "ß": "ss", "ẞ": "SS", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE",
+}
+
+
+def _resolve_stroke_glyph(ch: str) -> Tuple[Optional[List[List[Tuple[float, float]]]], str, bool]:
+    """Resolve a character (incl. Latin accented Unicode via NFKD) to (strokes, base_key, is_upper)."""
+    if ch in _STROKE_FONT:
+        return _STROKE_FONT[ch], ch, ch.isupper()
+    low = ch.lower()
+    if low in _STROKE_FONT:
+        return _STROKE_FONT[low], low, ch.isupper()
+    decomp = unicodedata.normalize("NFKD", ch)
+    base_chars = [c for c in decomp if unicodedata.category(c) != "Mn"]
+    marks = [c for c in decomp if unicodedata.category(c) == "Mn"]
+    if not base_chars:
+        return None, low, False
+    base_ch = base_chars[0]
+    base_key = base_ch.lower()
+    base_strokes = _STROKE_FONT.get(base_ch) or _STROKE_FONT.get(base_key)
+    if base_strokes is None:
+        return None, base_key, False
+    is_upper = base_ch.isupper()
+    has_above_mark = any(m in _DIACRITIC_STROKES and m != "\u0327" for m in marks)
+    # Omit dot on lowercase 'i'/'j' when an above-letter diacritic is present
+    strokes = list(base_strokes[:1] if (base_key in ("i", "j") and not is_upper and has_above_mark) else base_strokes)
+    for m in marks:
+        m_strokes = _DIACRITIC_STROKES.get(m)
+        if m_strokes:
+            y_shift = -0.14 if (is_upper and m != "\u0327") else 0.0
+            for mst in m_strokes:
+                strokes.append([(px, py + y_shift) for px, py in mst])
+    return strokes, base_key, is_upper
 
 
 def _draw_handwritten_text(
@@ -981,6 +1057,7 @@ def _draw_handwritten_text(
     """Render handwritten text in matching ink, slant, and calligraphic stroke physics."""
     if not text:
         return x
+    norm_text = "".join(_TEXT_CHAR_NORMALIZE.get(c, c) for c in text)
     slant_deg = float(style.get("slant_deg", 6.0)) + (12.0 if italic else 0.0)
     shear = math.tan(math.radians(float(np.clip(slant_deg, -24.0, 28.0))))
     w = max(0.85, size_px * (0.145 if bold else 0.105))
@@ -990,13 +1067,11 @@ def _draw_handwritten_text(
     local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), size_px * 0.06)
     local_style["tremor_px"] = min(float(style.get("tremor_px", 0.2)), size_px * 0.03)
 
-    for ch in text:
+    for ch in norm_text:
         if ch == " ":
             cursor += size_px * 0.42
             continue
-        is_upper = ch.isupper()
-        key = ch.lower()
-        strokes = _STROKE_FONT.get(key)
+        strokes, key, is_upper = _resolve_stroke_glyph(ch)
         if strokes is None:
             cursor += size_px * 0.35
             continue
@@ -1165,6 +1240,7 @@ def _export_training_systems(
     export_dir: Path,
     stem: str,
     max_parts: Optional[int] = None,
+    style: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Export cropped per-system PNGs and per-system MusicXML targets (plus optional bekern)."""
     export_dir.mkdir(parents=True, exist_ok=True)
@@ -1195,6 +1271,7 @@ def _export_training_systems(
             export_dir / f"{sys_stem}.musicxml",
             measure_range=(sys_lay.measure_start, sys_lay.measure_end),
             max_parts=max_parts,
+            style=style,
         )
         meas_arg = f"1..{max(1, m2 - m1 + 1)}"
 
@@ -1998,6 +2075,20 @@ def render_score_handwritten(
                 # Time signature on measure 0 or on time change
                 if m_idx == 0 or meas.time_change:
                     tx = cursor_x + sp * 0.8
+                    eff_ts_sym = expressive_glyphs.resolve_time_sig_symbol(
+                        meas.time_sig[0],
+                        meas.time_sig[1],
+                        style,
+                        time_symbol=getattr(meas, "time_symbol", None),
+                    )
+                    if eff_ts_sym is not None and getattr(meas, "time_symbol", None) is None:
+                        meas.time_symbol = eff_ts_sym
+                        # Propagate effective symbol to subsequent measures until next time change
+                        for fwd_m in part.measures[m_idx + 1:]:
+                            if fwd_m.time_change:
+                                break
+                            if getattr(fwd_m, "time_symbol", None) is None:
+                                fwd_m.time_symbol = eff_ts_sym
                     glyph_variants.draw_time_sig(
                         canvas=canvas,
                         num=meas.time_sig[0],
@@ -2008,6 +2099,7 @@ def render_score_handwritten(
                         color_rgb=ink_rgb,
                         style=style,
                         rng=np_rng,
+                        time_symbol=eff_ts_sym,
                     )
                     cursor_x += sp * 2.1
 
@@ -2080,8 +2172,10 @@ def render_score_handwritten(
                                 rng=np_rng,
                             )
                         elif mc.kind == "time" and isinstance(mc.value, tuple):
+                            mc_sym = mc.value[2] if len(mc.value) >= 3 else None
                             glyph_variants.draw_time_sig(
-                                canvas, mc.value[0], mc.value[1], mx, my, sp * 0.90, ink_rgb, style, np_rng
+                                canvas, mc.value[0], mc.value[1], mx, my, sp * 0.90, ink_rgb, style, np_rng,
+                                time_symbol=mc_sym,
                             )
 
                     # Pre-group beamed notes per effective beam_group ID (respecting beam_grouping_mode & split prob)
@@ -2369,12 +2463,29 @@ def render_score_handwritten(
 
                         # Articulations & Ornaments
                         if ev.articulations:
-                            # Place on notehead side (opposite stem), except fermata/trill always above
+                            # Place on notehead side (opposite stem), except fermata/trill/bowings always above
                             art_above = (stem_dir == -1)
                             cur_y_above = min(min(ys_note), yc - 2.0 * sp, tip_y if stem_dir == 1 else min(ys_note)) - sp * 0.95
                             cur_y_below = max(max(ys_note), yc + 2.0 * sp, tip_y if stem_dir == -1 else max(ys_note)) + sp * 0.95
                             for art in ev.articulations:
-                                if art in ("fermata", "trill"):
+                                if art == "arpeggiate":
+                                    has_acc = any(a is not None for a in ev.accidentals)
+                                    arp_x = ex - sp * (1.85 if has_acc else 1.15)
+                                    y_top_arp = min(ys_note) - sp * 0.55
+                                    y_bot_arp = max(ys_note) + sp * 0.55
+                                    if y_bot_arp - y_top_arp < sp * 1.4:
+                                        ym_arp = 0.5 * (y_top_arp + y_bot_arp)
+                                        y_top_arp = ym_arp - sp * 0.75
+                                        y_bot_arp = ym_arp + sp * 0.75
+                                    expressive_glyphs.draw_arpeggio_variant(
+                                        canvas, arp_x, y_top_arp, y_bot_arp, sp, ink_rgb, style, np_rng
+                                    )
+                                elif (art == "tremolo" or art.startswith("tremolo-") or art.startswith("tremolo_")) and ev.duration_kind not in ("whole", "breve"):
+                                    trem_y = 0.45 * far_y + 0.55 * tip_y
+                                    _draw_articulation(
+                                        canvas, stroke_engine, art, stem_x, trem_y, stem_dir == 1, sp, ink_rgb, style, np_rng
+                                    )
+                                elif art in ("fermata", "trill", "up-bow", "up_bow", "down-bow", "down_bow"):
                                     ay = cur_y_above - (sp * 0.35 if art == "fermata" else sp * 0.2)
                                     _draw_articulation(
                                         canvas, stroke_engine, art, ex, ay, True, sp, ink_rgb, style, np_rng
@@ -2618,12 +2729,26 @@ def render_score_handwritten(
                         dy = y_mid(dx) + (sp * 3.25 if dyn.placement != "above" else -sp * 3.15)
                         _draw_dynamic_marking(canvas, stroke_engine, dyn.text, dx, dy, sp, ink_rgb, style, np_rng)
 
-                    # Tempo / Staff Text (above staff)
+                    # Tempo / Staff Text (above or below staff)
                     for tmp in meas.tempos:
                         tx = beat_to_x(tmp.beat_offset)
-                        ty = float(y_fn_2(tx, -2)) - sp * 2.15
+                        tmp_pl = getattr(tmp, "placement", "above")
+                        if tmp_pl == "below":
+                            ty = float(y_fn_2(tx, 2)) + sp * 3.15
+                        else:
+                            ty = float(y_fn_2(tx, -2)) - sp * 2.15
                         _draw_handwritten_text(
-                            canvas, stroke_engine, tmp.text, tx - sp * 0.3, ty, sp * 1.05, ink_rgb, style, np_rng, bold=True
+                            canvas,
+                            stroke_engine,
+                            tmp.text,
+                            tx - sp * 0.3,
+                            ty,
+                            sp * 1.05,
+                            ink_rgb,
+                            style,
+                            np_rng,
+                            italic=(tmp_pl == "below"),
+                            bold=(tmp_pl != "below"),
                         )
 
                 # Measure right barline
@@ -2703,6 +2828,66 @@ def render_score_handwritten(
                     hx1 = min(sys_lay.x_right - sp * 0.3, hx0 + sp * 3.5)
                 hy = y_mid(0.5 * (hx0 + hx1)) + (sp * 3.35 if hp.placement != "above" else -sp * 3.15)
                 _draw_hairpin(canvas, stroke_engine, hp.kind, hx0, hx1, hy, sp, ink_rgb, style, np_rng=np_rng)
+
+            # Draw Ottava brackets (8va / 8vb / 15ma / 15mb) for this staff within this system
+            for ot in getattr(part, "ottavas", []):
+                if ot.end_measure < m_lo or ot.start_measure >= m_hi:
+                    continue
+                starts_here = ot.start_measure in measure_beat_to_x
+                ends_here = ot.end_measure in measure_beat_to_x
+                if starts_here:
+                    ox0 = measure_beat_to_x[ot.start_measure](ot.start_beat)
+                else:
+                    ox0 = sys_lay.x_left + sp * 2.6
+                if ends_here:
+                    ox1 = measure_beat_to_x[ot.end_measure](ot.end_beat)
+                else:
+                    ox1 = sys_lay.x_right - sp * 0.4
+                if ox1 <= ox0 + sp * 0.5:
+                    ox1 = min(sys_lay.x_right - sp * 0.3, ox0 + sp * 3.0)
+                above = (ot.placement != "below") if getattr(ot, "placement", None) in ("above", "below") else (ot.kind == "down")
+                oy = y_mid(0.5 * (ox0 + ox1)) + (-sp * 3.85 if above else sp * 4.05)
+                if ot.size >= 15:
+                    ot_label = "15ma" if ot.kind == "down" else "15mb"
+                else:
+                    ot_label = "8va" if ot.kind == "down" else "8vb"
+                text_end_x = _draw_handwritten_text(
+                    canvas,
+                    stroke_engine,
+                    ot_label,
+                    ox0 - sp * 0.25,
+                    oy + sp * 0.28,
+                    sp * 0.88,
+                    ink_rgb,
+                    style,
+                    np_rng,
+                    italic=True,
+                )
+                dash_x = text_end_x + sp * 0.22
+                dash_len = sp * 0.55
+                gap_len = sp * 0.42
+                ot_w = max(0.85, sp * 0.11)
+                while dash_x < ox1 - sp * 0.15:
+                    seg_x1 = min(ox1, dash_x + dash_len)
+                    stroke_engine.draw_calligraphic_polyline(
+                        canvas,
+                        np.array([[dash_x, oy], [seg_x1, oy]], dtype=np.float64),
+                        ink_rgb,
+                        ot_w,
+                        style,
+                        kind="volta",
+                    )
+                    dash_x += dash_len + gap_len
+                if ends_here:
+                    hook_y = oy + (sp * 0.72 if above else -sp * 0.72)
+                    stroke_engine.draw_calligraphic_polyline(
+                        canvas,
+                        np.array([[ox1, oy], [ox1, hook_y]], dtype=np.float64),
+                        ink_rgb,
+                        ot_w,
+                        style,
+                        kind="volta",
+                    )
 
         # Cross-staff barlines (grand_staff_connected / full_system_connected / mensurstrich_between)
         bar_span_mode = str(style.get("barline_span_mode") or "per_staff").strip().lower()
@@ -2829,6 +3014,7 @@ def render_score_handwritten(
             export_dir=Path(export_train_dir),
             stem=out_path.stem,
             max_parts=max_parts,
+            style=style,
         )
         gt_payload["train_exports"] = train_exports
 

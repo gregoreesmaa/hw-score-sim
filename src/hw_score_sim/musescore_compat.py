@@ -207,10 +207,11 @@ class OttavaSpan:
 
 @dataclass
 class TempoEvent:
-    """Tempo or expression text above the staff."""
+    """Tempo or expression text above or below the staff."""
 
     beat_offset: float
     text: str
+    placement: str = "above"
 
 
 @dataclass
@@ -255,6 +256,7 @@ class MeasureData:
     clef: str = "G-2"
     key_fifths: int = 0
     time_sig: Tuple[int, int] = (4, 4)
+    time_symbol: Optional[str] = None
     clef_change: bool = False
     key_change: bool = False
     time_change: bool = False
@@ -730,6 +732,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
         }
         active_key: Dict[int, int] = {s: 0 for s in range(1, n_staves + 1)}
         active_ts: Dict[int, Tuple[int, int]] = {s: (4, 4) for s in range(1, n_staves + 1)}
+        active_ts_sym: Dict[int, Optional[str]] = {s: None for s in range(1, n_staves + 1)}
         staff_measures: Dict[int, List[MeasureData]] = {s: [] for s in range(1, n_staves + 1)}
         staff_hairpins: Dict[int, List[HairpinSpan]] = {s: [] for s in range(1, n_staves + 1)}
         staff_ottavas: Dict[int, List[OttavaSpan]] = {s: [] for s in range(1, n_staves + 1)}
@@ -812,18 +815,24 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                     if time_el is not None:
                         b_txt = time_el.findtext("beats")
                         bt_txt = time_el.findtext("beat-type")
+                        raw_ts_sym = (time_el.attrib.get("symbol") or "").strip().lower()
+                        new_ts_sym: Optional[str] = raw_ts_sym if raw_ts_sym in ("common", "cut") else None
                         if b_txt and bt_txt:
                             try:
                                 new_ts = (int(b_txt.strip()), int(bt_txt.strip()))
                                 for s in range(1, n_staves + 1):
                                     if seen_any_note_or_rest and beat_cursor > 1e-4:
-                                        if new_ts != active_ts[s]:
-                                            mid_changes[s].append(MidMeasureChange(beat_cursor, "time", new_ts))
+                                        if new_ts != active_ts[s] or new_ts_sym != active_ts_sym[s]:
+                                            mid_changes[s].append(
+                                                MidMeasureChange(beat_cursor, "time", (new_ts[0], new_ts[1], new_ts_sym))
+                                            )
                                             active_ts[s] = new_ts
+                                            active_ts_sym[s] = new_ts_sym
                                     else:
-                                        if new_ts != active_ts[s]:
+                                        if new_ts != active_ts[s] or new_ts_sym != active_ts_sym[s]:
                                             time_change[s] = m_idx > 0
                                             active_ts[s] = new_ts
+                                            active_ts_sym[s] = new_ts_sym
                             except ValueError:
                                 pass
 
@@ -871,7 +880,9 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             pass
 
                 elif tag == "direction":
-                    placement = child.attrib.get("placement", "below")
+                    raw_pl = (child.attrib.get("placement") or "").strip().lower()
+                    placement = raw_pl if raw_pl in ("above", "below") else "below"
+                    words_placement = raw_pl if raw_pl in ("above", "below") else "above"
                     d_staff_txt = child.findtext("staff")
                     d_staff = int(d_staff_txt) if (d_staff_txt and d_staff_txt.isdigit()) else 1
                     d_staff = max(1, min(n_staves, d_staff))
@@ -931,11 +942,19 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                         placement=opl,
                                     )
                                 )
-                        # Tempo / Words
-                        words_el = dt.find("words")
-                        if words_el is not None and words_el.text and words_el.text.strip():
+                        # Tempo / Words (join all non-empty <words> children to avoid truncation)
+                        words_parts = [
+                            w_el.text.strip()
+                            for w_el in dt.findall("words")
+                            if w_el.text and w_el.text.strip()
+                        ]
+                        if words_parts:
                             tempos[d_staff].append(
-                                TempoEvent(beat_offset=beat_cursor, text=words_el.text.strip())
+                                TempoEvent(
+                                    beat_offset=beat_cursor,
+                                    text=" ".join(words_parts),
+                                    placement=words_placement,
+                                )
                             )
                         met_el = dt.find("metronome")
                         if met_el is not None:
@@ -944,7 +963,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             if pm:
                                 sym = {"quarter": "q", "half": "h", "eighth": "e"}.get(bu, "q")
                                 tempos[d_staff].append(
-                                    TempoEvent(beat_offset=beat_cursor, text=f"{sym} = {pm}")
+                                    TempoEvent(beat_offset=beat_cursor, text=f"{sym} = {pm}", placement=words_placement)
                                 )
 
                 elif tag == "barline":
@@ -1289,6 +1308,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                     clef=active_clef[s],
                     key_fifths=active_key[s],
                     time_sig=active_ts[s],
+                    time_symbol=active_ts_sym[s],
                     clef_change=clef_change[s],
                     key_change=key_change[s],
                     time_change=time_change[s],
@@ -1439,6 +1459,7 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
         )
         active_key = 0
         active_ts = (4, 4)
+        active_ts_sym: Optional[str] = None
         measures_out: List[MeasureData] = []
         part_hairpins: List[HairpinSpan] = []
         part_ottavas: List[OttavaSpan] = []
@@ -1534,17 +1555,27 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                     elif tag == "TimeSig":
                         sn = child.findtext("sigN")
                         sd = child.findtext("sigD")
+                        ts_sub = (child.findtext("subtype") or "").strip().lower()
+                        new_ts_sym: Optional[str] = None
+                        if ts_sub in ("1", "common", "c"):
+                            new_ts_sym = "common"
+                        elif ts_sub in ("2", "cut", "alla-breve", "c|"):
+                            new_ts_sym = "cut"
                         if sn and sd:
                             try:
                                 new_ts = (int(sn), int(sd))
                                 if seen_in_voice and beat_cursor > 1e-4:
-                                    if new_ts != active_ts:
-                                        mid_changes.append(MidMeasureChange(beat_cursor, "time", new_ts))
+                                    if new_ts != active_ts or new_ts_sym != active_ts_sym:
+                                        mid_changes.append(
+                                            MidMeasureChange(beat_cursor, "time", (new_ts[0], new_ts[1], new_ts_sym))
+                                        )
                                         active_ts = new_ts
+                                        active_ts_sym = new_ts_sym
                                 else:
-                                    if new_ts != active_ts:
+                                    if new_ts != active_ts or new_ts_sym != active_ts_sym:
                                         time_change = m_idx > 0
                                         active_ts = new_ts
+                                        active_ts_sym = new_ts_sym
                             except ValueError:
                                 pass
 
@@ -1568,7 +1599,9 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                     elif tag in ("Tempo", "StaffText"):
                         txt = _strip_xml_tags(child.findtext("text") or "")
                         if txt:
-                            tempos.append(TempoEvent(beat_offset=beat_cursor, text=txt))
+                            pl_raw = (child.findtext("placement") or "").strip().lower()
+                            pl = pl_raw if pl_raw in ("above", "below") else "above"
+                            tempos.append(TempoEvent(beat_offset=beat_cursor, text=txt, placement=pl))
 
                     elif tag == "Fermata":
                         pending_fermata = True
@@ -1839,6 +1872,7 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                 clef=active_clef,
                 key_fifths=active_key,
                 time_sig=active_ts,
+                time_symbol=active_ts_sym,
                 clef_change=clef_change,
                 key_change=key_change,
                 time_change=time_change,
@@ -2065,6 +2099,7 @@ def export_score_to_musicxml(
     out_path: Union[str, Path],
     measure_range: Optional[Tuple[int, int]] = None,
     max_parts: Optional[int] = None,
+    style: Optional[Dict[str, Any]] = None,
 ) -> Path:
     """Export a `ParsedScore` (or 0-based `[start, end)` measure slice) to MusicXML 3.1 Partwise."""
     divisions = 480  # MuseScore native division: cleanly divides 2,3,4,5,6,8,12,16,32
@@ -2101,11 +2136,12 @@ def export_score_to_musicxml(
             last_clef = part.measures[m_start - 1].clef if (0 < m_start <= len(part.measures)) else (part.measures[0].clef if part.measures else "G-2")
             last_key = part.measures[m_start - 1].key_fifths if (0 < m_start <= len(part.measures)) else (part.measures[0].key_fifths if part.measures else 0)
             last_ts = part.measures[m_start - 1].time_sig if (0 < m_start <= len(part.measures)) else (part.measures[0].time_sig if part.measures else (4, 4))
+            last_ts_sym = part.measures[m_start - 1].time_symbol if (0 < m_start <= len(part.measures)) else (part.measures[0].time_symbol if part.measures else None)
             for rel_i in range(n_target):
                 abs_i = m_start + rel_i
                 if 0 <= abs_i < len(part.measures):
                     md = part.measures[abs_i]
-                    last_clef, last_key, last_ts = md.clef, md.key_fifths, md.time_sig
+                    last_clef, last_key, last_ts, last_ts_sym = md.clef, md.key_fifths, md.time_sig, md.time_symbol
                     meas_slice.append(md)
                 else:
                     meas_slice.append(
@@ -2114,6 +2150,7 @@ def export_score_to_musicxml(
                             clef=last_clef,
                             key_fifths=last_key,
                             time_sig=last_ts,
+                            time_symbol=last_ts_sym,
                             events=[RestEvent(duration_kind="whole", is_measure_rest=True, voice=1)],
                         )
                     )
@@ -2183,7 +2220,13 @@ def export_score_to_musicxml(
                     k_el = ET.SubElement(attr, "key")
                     ET.SubElement(k_el, "fifths").text = str(meas.key_fifths)
                 if m_idx == 0 or meas.time_change:
+                    t_sym = getattr(meas, "time_symbol", None)
+                    if t_sym is None and style is not None:
+                        from .expressive_glyphs import resolve_time_sig_symbol
+                        t_sym = resolve_time_sig_symbol(meas.time_sig[0], meas.time_sig[1], style, time_symbol=None)
                     t_el = ET.SubElement(attr, "time")
+                    if t_sym in ("common", "cut"):
+                        t_el.set("symbol", t_sym)
                     ET.SubElement(t_el, "beats").text = str(meas.time_sig[0])
                     ET.SubElement(t_el, "beat-type").text = str(meas.time_sig[1])
                 if m_idx == 0 or meas.clef_change:
@@ -2226,8 +2269,9 @@ def export_score_to_musicxml(
                     )
             for tmp in meas.tempos:
                 if tmp.text and tmp.text.strip():
+                    tmp_pl = tmp.placement if getattr(tmp, "placement", None) in ("above", "below") else "above"
                     meas_dirs.append(
-                        (int(round(tmp.beat_offset * divisions)), 3, "words", tmp.text.strip(), "above")
+                        (int(round(tmp.beat_offset * divisions)), 3, "words", tmp.text.strip(), tmp_pl)
                     )
             meas_dirs.sort(key=lambda item: (item[0], item[1]))
             dir_cursor = 0

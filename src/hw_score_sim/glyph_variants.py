@@ -2371,11 +2371,12 @@ def draw_time_sig(
     color_rgb: RGBLike,
     style: dict,
     rng: np.random.Generator,
+    time_symbol: Optional[str] = None,
 ) -> None:
     """Draw a hand-drawn time signature (10 archetypes, incl. C / cut-time)."""
     from .expressive_glyphs import draw_time_sig_variant
 
-    draw_time_sig_variant(canvas, num, den, cx, cy, sp, color_rgb, style, rng)
+    draw_time_sig_variant(canvas, num, den, cx, cy, sp, color_rgb, style, rng, time_symbol=time_symbol)
 
 
 # ---------------------------------------------------------------------------
