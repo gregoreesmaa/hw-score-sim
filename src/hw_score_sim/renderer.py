@@ -2775,7 +2775,7 @@ def render_score_handwritten(
             cap_bleed = float(np.clip(cb_cfg, 0.0, 0.55))
         else:
             is_modern = str(style.get("era", "")) == "modern_20c_21c" or bool(style.get("modern_preset"))
-            cap_bleed = float(mtf_rng.uniform(0.14, 0.21)) if is_modern else float(mtf_rng.uniform(0.16, 0.23))
+            cap_bleed = float(mtf_rng.uniform(0.18, 0.27)) if is_modern else float(mtf_rng.uniform(0.20, 0.29))
         if psf_sigma > 1e-3 or sensor_grain > 1e-5 or laid_wire_amp > 1e-6 or cap_bleed > 1e-4:
             _apply_optical_scanner_mtf(
                 canvas.buf,

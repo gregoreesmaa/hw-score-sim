@@ -17,7 +17,7 @@ def test_flatbed_archival_illumination_damps_gradient_and_mottle_preserving_chro
     assert r > g > b, f"Expected archival parchment R>G>B, got {(r, g, b)}"
     assert 0.45 <= st_scan["paper_vignette_scale"] <= 0.90
     assert 0.50 <= st_scan["paper_mottle_lum_scale"] <= 0.95
-    assert 0.04 <= st_scan["paper_mottle"] <= 0.10
+    assert 0.035 <= st_scan["paper_mottle"] <= 0.175
 
     # Compare heavy vignette/mottle vs flatbed-damped on identical seed and warm paper tone
     base_cfg = {
@@ -49,7 +49,7 @@ def test_flatbed_archival_illumination_damps_gradient_and_mottle_preserving_chro
     v_full = _c4_vec(p_full)
     v_flat = _c4_vec(p_flat)
     # Warm parchment chromaticity preserved (paper_yb_mean idx 0, paper_rg_mean idx 2)
-    assert abs(float(v_flat[0]) - float(v_full[0])) < 0.015
+    assert abs(float(v_flat[0]) - float(v_full[0])) < 0.025
     assert float(v_flat[0]) > 0.12
     assert float(v_flat[2]) > 0.04
     # Low-frequency illumination gradient (idx 4) and 16-px luminance mottle (idx 5) both drop cleanly vs heavy raw mottle

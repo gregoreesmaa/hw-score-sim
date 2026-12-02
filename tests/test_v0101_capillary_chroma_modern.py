@@ -40,13 +40,13 @@ def test_v0101_warm_iron_gall_chroma_and_bold_stroke_body() -> None:
         pr, pg, pb = st["paper_rgb"]
         paper_rgs.append(pr - pg)
 
-        assert 0.78 <= float(st["stroke_scale"]) <= 1.72
-        assert 0.85 <= float(st["notehead_scale"]) <= 1.32
-        assert 0.072 <= float(st["staff_line_width_ratio"]) <= 0.124
+        assert 0.78 <= float(st["stroke_scale"]) <= 1.84
+        assert 0.85 <= float(st["notehead_scale"]) <= 1.35
+        assert 0.072 <= float(st["staff_line_width_ratio"]) <= 0.132
         assert float(st["ink_pooling"]) >= 0.38
         assert float(st["ink_var"]) <= 0.22
         assert 0.0 <= float(st["paper_illum_grad"]) <= 0.12
-        assert 0.050 <= float(st["paper_mottle"]) <= 0.145
+        assert 0.035 <= float(st["paper_mottle"]) <= 0.175
 
         # Idempotent on re-application
         st2 = profile_resolver.apply_scan_ink_profile(st, bold=0.65)

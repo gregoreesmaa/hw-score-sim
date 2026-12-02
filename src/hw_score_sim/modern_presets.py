@@ -371,12 +371,14 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
     out = copy.deepcopy(spec)
     # Broad handwriting & morphological jitter
     out["slant_deg"] = round(float(np.clip(out["slant_deg"] + rng.uniform(-6.0, 4.0), -10.0, 14.0)), 2)
-    out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(0.84, 1.16), 0.72, 1.55)), 3)
+    out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(0.92, 1.28), 0.78, 1.68)), 3)
     out["wobble_px"] = round(float(np.clip(out["wobble_px"] * rng.uniform(0.80, 1.28), 0.35, 1.60)), 3)
     out["optical_sensor_grain"] = round(float(rng.uniform(0.0060, 0.0245)), 4)
     out["paper_grain"] = round(float(np.clip(out.get("paper_grain", 0.045) * rng.uniform(0.55, 1.65), 0.018, 0.110)), 4)
     out["paper_mottle"] = round(float(np.clip(out.get("paper_mottle", 0.040) * rng.uniform(0.55, 1.65), 0.015, 0.125)), 4)
     out["inter_system_gap_jitter"] = round(float(rng.uniform(0.04, 0.12)), 4)
+    out["ink_mass"] = round(float(rng.uniform(0.14, 0.36)), 3)
+    out["edge_crispness"] = round(float(rng.uniform(0.22, 0.50)), 3)
 
     # Morphological & structural archetype jitter (v0.10.9)
     out["notehead_aspect"] = round(float(rng.uniform(0.60, 1.50)), 3)
@@ -385,16 +387,21 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
     out["beam_thickness_scale"] = round(float(rng.uniform(0.70, 1.55)), 3)
     out["nib_anisotropy"] = round(float(rng.uniform(0.0, 0.55)), 3)
     out["staff_curve_px"] = round(float(rng.uniform(0.15, 2.2)), 3)
-    out["staff_line_width_ratio"] = round(float(rng.uniform(0.048, 0.110)), 4)
+    out["staff_line_width_ratio"] = round(float(rng.uniform(0.050, 0.125)), 4)
 
     out["stem_archetype"] = str(_MODERN_STEM_ARCHETYPES[int(rng.integers(0, len(_MODERN_STEM_ARCHETYPES)))])
     out["beam_archetype"] = str(_MODERN_BEAM_ARCHETYPES[int(rng.integers(0, len(_MODERN_BEAM_ARCHETYPES)))])
     out["notehead_archetype"] = str(_MODERN_NOTEHEAD_ARCHETYPES[int(rng.integers(0, len(_MODERN_NOTEHEAD_ARCHETYPES)))])
 
     if name == "modern_pencil_hb":
-        # Vary between harder HB (lighter) and softer 2B (darker) graphite
+        # Vary between harder HB (lighter) and softer 2B (darker) graphite with subtle warm/cool tone spread
         g = float(rng.uniform(0.28, 0.44))
-        out["ink_rgb"] = (round(g, 4), round(g, 4), round(max(0.0, g - 0.01), 4))
+        warm_t = float(rng.uniform(-0.012, 0.032))
+        out["ink_rgb"] = (
+            round(float(np.clip(g + warm_t, 0.20, 0.50)), 4),
+            round(float(np.clip(g + 0.35 * warm_t, 0.20, 0.48)), 4),
+            round(float(np.clip(g - 0.85 * warm_t - 0.008, 0.18, 0.46)), 4),
+        )
         out["grain_strength"] = round(float(rng.uniform(0.46, 0.66)), 3)
         out["stroke_opacity"] = round(float(rng.uniform(0.66, 0.82)), 3)
     elif name == "modern_ballpoint_blue":
@@ -410,54 +417,72 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         out["paper_binding_mode"] = str(
             rng.choice(["wire_spiral_left", "wire_spiral_left", "three_hole_punch", "none"])
         )
-        v = float(rng.uniform(0.075, 0.13))
-        out["ink_rgb"] = (round(v, 4), round(v + 0.003, 4), round(v + 0.014, 4))
+        v = float(rng.uniform(0.075, 0.155))
+        warm_t = float(rng.uniform(-0.015, 0.042))
+        out["ink_rgb"] = (
+            round(float(np.clip(v + warm_t, 0.05, 0.24)), 4),
+            round(float(np.clip(v + 0.25 * warm_t + 0.002, 0.05, 0.22)), 4),
+            round(float(np.clip(v - 0.65 * warm_t + 0.010, 0.04, 0.20)), 4),
+        )
     elif name == "modern_fineliner_jazz":
         out["notehead_archetype"] = str(rng.choice(["slash", "slash", "heavy_wedge", "oval", "compact"]))
         out["chord_symbols_prob"] = round(float(rng.uniform(0.25, 0.55)), 3)
+        v = float(rng.uniform(0.060, 0.135))
+        warm_t = float(rng.uniform(-0.010, 0.038))
+        out["ink_rgb"] = (
+            round(float(np.clip(v + warm_t, 0.04, 0.22)), 4),
+            round(float(np.clip(v + 0.30 * warm_t, 0.04, 0.20)), 4),
+            round(float(np.clip(v - 0.55 * warm_t + 0.006, 0.04, 0.18)), 4),
+        )
     elif name == "modern_rehearsal_annotated":
         out["annotation_persona"] = str(
             rng.choice(["orchestral_conductor", "orchestral_conductor", "choral_rehearsal", "piano_conservatory"])
         )
         out["overlay_density"] = round(float(rng.uniform(0.42, 0.72)), 3)
-        # Blend between black ink and dark rehearsal pencil for base notation
+        # Blend between black ink, warm sepia-black, and dark rehearsal pencil for base notation
         v = float(rng.uniform(0.11, 0.28))
-        out["ink_rgb"] = (round(v, 4), round(v, 4), round(v + 0.008, 4))
+        warm_t = float(rng.uniform(-0.012, 0.042))
+        out["ink_rgb"] = (
+            round(float(np.clip(v + warm_t, 0.08, 0.34)), 4),
+            round(float(np.clip(v + 0.30 * warm_t, 0.08, 0.32)), 4),
+            round(float(np.clip(v - 0.65 * warm_t + 0.006, 0.06, 0.30)), 4),
+        )
 
-    # True 20c-21c multi-modal stationery prior (v0.10.9):
-    #   ~34% warm ivory/cream, ~26% aged 20c buff, ~20% cool-gray photocopy, ~20% subtle off-white notebook
-    # Eliminates stark bleached-white (RGB ~250) and identical archival ochre overwrite.
+    # Broadened 20c-21c multi-modal stationery prior (v0.10.11):
+    #   ~34% warm ivory/cream, ~38% aged 20c wood-pulp buff/ochre, ~18% cool-gray photocopy, ~10% subtle off-white notebook
+    # Closes C4 paper_yb/paper_rg variance gap across 20c-21c manuscripts while preserving cool-gray scans.
     u_st = float(rng.random())
     if u_st < 0.34:
         # Warm ivory / cream stationery
-        r_p = float(rng.uniform(0.912, 0.952))
-        g_p = r_p - float(rng.uniform(0.014, 0.032))
-        b_p = g_p - float(rng.uniform(0.022, 0.052))
-        out["paper_rgb"] = (round(r_p, 4), round(max(0.84, g_p), 4), round(max(0.76, b_p), 4))
+        r_p = float(rng.uniform(0.895, 0.952))
+        g_p = r_p - float(rng.uniform(0.018, 0.058))
+        b_p = g_p - float(rng.uniform(0.036, 0.096))
+        out["paper_rgb"] = (round(r_p, 4), round(max(0.80, g_p), 4), round(max(0.68, b_p), 4))
         out["paper_type"] = "cream_manuscript"
-        out["paper_mottle"] = round(float(rng.uniform(0.022, 0.038)), 4)
-    elif u_st < 0.60:
-        # Aged 20c buff / manila sheet
-        r_p = float(rng.uniform(0.855, 0.922))
-        g_p = r_p - float(rng.uniform(0.030, 0.058))
-        b_p = g_p - float(rng.uniform(0.052, 0.105))
-        out["paper_rgb"] = (round(r_p, 4), round(max(0.75, g_p), 4), round(max(0.64, b_p), 4))
+        out["paper_mottle"] = round(float(rng.uniform(0.020, 0.078)), 4)
+    elif u_st < 0.72:
+        # Aged 20c wood-pulp buff / manila / warm ochre sheet
+        r_p = float(rng.uniform(0.805, 0.922))
+        g_p = r_p - float(rng.uniform(0.040, 0.104))
+        b_p = g_p - float(rng.uniform(0.072, 0.152))
+        out["paper_rgb"] = (round(r_p, 4), round(max(0.68, g_p), 4), round(max(0.52, b_p), 4))
         out["paper_type"] = "cream_manuscript"
-        out["paper_mottle"] = round(float(rng.uniform(0.032, 0.058)), 4)
-    elif u_st < 0.80:
+        out["paper_mottle"] = round(float(rng.uniform(0.028, 0.115)), 4)
+    elif u_st < 0.90:
         # Cool-gray photocopy / library scan
-        g0 = float(rng.uniform(0.815, 0.905))
+        g0 = float(rng.uniform(0.790, 0.905))
         r_p = g0 - float(rng.uniform(0.0, 0.006))
         b_p = g0 + float(rng.uniform(0.0, 0.008))
         out["paper_rgb"] = (round(r_p, 4), round(g0, 4), round(min(0.92, b_p), 4))
         out["paper_type"] = "bright_white"
-        out["paper_mottle"] = round(float(rng.uniform(0.018, 0.036)), 4)
+        out["paper_mottle"] = round(float(rng.uniform(0.015, 0.055)), 4)
     else:
         # Subtle off-white notebook (never stark RGB ~250)
-        r_p = float(rng.uniform(0.912, 0.948))
-        g_p = r_p - float(rng.uniform(0.004, 0.012))
-        b_p = g_p - float(rng.uniform(0.006, 0.018))
-        out["paper_rgb"] = (round(r_p, 4), round(max(0.88, g_p), 4), round(max(0.85, b_p), 4))
+        r_p = float(rng.uniform(0.902, 0.948))
+        g_p = r_p - float(rng.uniform(0.005, 0.020))
+        b_p = g_p - float(rng.uniform(0.008, 0.032))
+        out["paper_rgb"] = (round(r_p, 4), round(max(0.86, g_p), 4), round(max(0.82, b_p), 4))
+        out["paper_mottle"] = round(float(rng.uniform(0.015, 0.052)), 4)
         out["paper_type"] = "bright_white"
         out["paper_mottle"] = round(float(rng.uniform(0.015, 0.030)), 4)
 

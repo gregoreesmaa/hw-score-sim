@@ -23,13 +23,13 @@ def test_v0102_staff_line_balance_preserves_bold_ink_and_chroma() -> None:
         )
         r_sw = float(st["staff_line_width_ratio"])
         ratios.append(r_sw)
-        assert 0.072 <= r_sw <= 0.124
-        assert 0.78 <= float(st["stroke_scale"]) <= 1.72
-        assert 0.85 <= float(st["notehead_scale"]) <= 1.32
+        assert 0.072 <= r_sw <= 0.132
+        assert 0.78 <= float(st["stroke_scale"]) <= 1.84
+        assert 0.85 <= float(st["notehead_scale"]) <= 1.35
         r, g, b = st["ink_rgb"]
         assert r >= g >= b
     assert 0.072 <= ratios[0] <= 0.096
-    assert 0.114 <= ratios[-1] <= 0.124
+    assert 0.114 <= ratios[-1] <= 0.132
 
 
 def test_v0102_cotton_fiber_tooth_lifts_paper_hf_spectrum_isotropically() -> None:

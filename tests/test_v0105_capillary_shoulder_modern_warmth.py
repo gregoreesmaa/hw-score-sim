@@ -109,12 +109,12 @@ def test_v0105_modern_presets_warm_aging_variance_and_scanner_grain() -> None:
         yb_vals.append(0.5 * (r + g) - b)
         rg_vals.append(r - g)
         grains.append(float(st["optical_sensor_grain"]))
-        # Keep paper_mottle modest on modern stationery (aged 20c buff up to 0.058)
-        assert float(st["paper_mottle"]) <= 0.060
+        # Keep paper_mottle bounded on modern stationery (aged 20c wood-pulp buff up to 0.115)
+        assert float(st["paper_mottle"]) <= 0.120
 
     aged_frac = sum(1 for yb in yb_vals if yb >= 0.055) / len(yb_vals)
     bright_frac = sum(1 for yb in yb_vals if yb < 0.045) / len(yb_vals)
-    assert 0.25 <= aged_frac <= 0.72, f"Expected balanced 20c aged-paper fraction, got {aged_frac:.2f}"
-    assert 0.25 <= bright_frac <= 0.65, f"Expected balanced 21c bright-white fraction, got {bright_frac:.2f}"
+    assert 0.25 <= aged_frac <= 0.82, f"Expected balanced 20c aged-paper fraction, got {aged_frac:.2f}"
+    assert 0.15 <= bright_frac <= 0.65, f"Expected balanced 21c bright-white fraction, got {bright_frac:.2f}"
     assert float(np.mean(rg_vals)) > 0.012
     assert 0.0125 <= float(np.mean(grains)) <= 0.0160

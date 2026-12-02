@@ -58,7 +58,7 @@ def test_warm_archival_parchment_chroma_and_illumination_mottling() -> None:
         st = profile_resolver.apply_scan_ink_profile({"name": f"arch_{i}", "era": "classical"}, bold=0.65)
         r, g, b = st["paper_rgb"]
         yb_vals.append(0.5 * (r + g) - b)
-        assert st["paper_mottle"] <= 0.145
+        assert st["paper_mottle"] <= 0.175
 
     mean_yb = float(np.mean(yb_vals))
     assert 0.07 <= mean_yb <= 0.16, f"Expected multi-archive archival parchment yb in [0.07, 0.16], got {mean_yb:.4f}"

@@ -193,7 +193,7 @@ def make_manuscript_paper(
         img[:, :, 1] += mottle * (lum_part + np.float32(0.02147))
         img[:, :, 2] += mottle * (lum_part + np.float32(0.33147))
         # Subtle zero-luminance yellow-brown rag fiber chroma variation (authentic archival paper patina)
-        yb_page_gain = float(rng.uniform(0.75, 1.25))
+        yb_page_gain = float(rng.uniform(0.42, 1.85))
         chroma_rag = (
             np.float32(0.55) * mid_rag + np.float32(0.45) * fine_rag
         ) * np.float32(min(paper_mottle, 0.25) * 0.25 * yb_page_gain)
@@ -202,7 +202,7 @@ def make_manuscript_paper(
         img[:, :, 2] -= chroma_rag * np.float32(0.88)
 
         # Independent zero-luminance warm/rose-sepia R-G rag-fiber chroma mottle (archival RGB patina)
-        rg_page_gain = float(rng.uniform(0.68, 1.32))
+        rg_page_gain = float(rng.uniform(0.42, 1.85))
         rg_mid = _bilinear_upsample(
             rng.normal(0.0, 1.0, size=(mid_h, mid_w)).astype(np.float32),
             height,
