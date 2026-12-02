@@ -85,7 +85,7 @@ def test_preset_physical_invariants() -> None:
 
     black = mp.get_modern_preset("modern_ballpoint_black")
     assert black["paper_binding_mode"] == "wire_spiral_left"
-    assert min(black["paper_rgb"]) >= 0.97
+    assert 0.90 <= min(black["paper_rgb"]) <= 0.96
     assert black["nib_min_ratio"] >= 0.88
 
     jazz = mp.get_modern_preset("modern_fineliner_jazz")
@@ -140,12 +140,13 @@ def test_render_all_five_presets_end_to_end(tmp_path: Path) -> None:
         arr = np.asarray(Image.open(out_png).convert("RGB"), dtype=np.float32) / 255.0
         assert arr.shape == (1300, 1000, 3)
         # Paper background should remain bright modern paper
-        assert float(np.percentile(arr, 85)) > 0.88
-        # Measure blue chroma on non-paper ink pixels
-        lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
-        ink_mask = lum < 0.72
+        assert float(np.percentile(arr, 85)) > 0.80
+        # Measure blue chroma on non-paper ink pixels (interior crop excludes darkened vignette corners)
+        interior = arr[80:-80, 80:-80, :]
+        lum = 0.299 * interior[:, :, 0] + 0.587 * interior[:, :, 1] + 0.114 * interior[:, :, 2]
+        ink_mask = lum < 0.58
         assert int(ink_mask.sum()) > 500
-        blue_excess_by_preset[preset] = float(np.mean(arr[:, :, 2][ink_mask] - arr[:, :, 0][ink_mask]))
+        blue_excess_by_preset[preset] = float(np.mean(interior[:, :, 2][ink_mask] - interior[:, :, 0][ink_mask]))
 
     # Blue ballpoint must have noticeably stronger blue-over-red ink chroma than black ballpoint
     assert blue_excess_by_preset["modern_ballpoint_blue"] > blue_excess_by_preset["modern_ballpoint_black"] + 0.05

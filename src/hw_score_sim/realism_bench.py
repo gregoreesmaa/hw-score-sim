@@ -856,7 +856,7 @@ def sample_ink_patches(
 
 
 _PAGE_SUFFIX_RE = re.compile(
-    r"(?:_page\d+|_pg\d+|_p\d+|_f\d+[rv]?|_fol\d+[rv]?|_\d{1,4}|-\d{1,4})$",
+    r"(?:_page\d+|_pg\d+|_p\d+|_c\d+|_f\d+[rv]?|_fol\d+[rv]?|_\d{1,4}|-\d{1,4})$",
     flags=re.IGNORECASE,
 )
 
@@ -873,9 +873,9 @@ def infer_manuscript_group(
     - If ``use_parent_dir=True`` and ``path`` is nested inside a subdirectory of
       ``root``, uses the parent subdirectory relative to ``root`` as the manuscript
       group.
-    - Otherwise strips trailing page/folio suffixes (``_page\\d+``, ``_pg\\d+``,
-      ``_p\\d+``, ``_f\\d+[rv]?``, ``_fol\\d+[rv]?``, ``_\\d{1,4}``, ``-\\d{1,4}``)
-      from the filename stem.
+    - Otherwise strips trailing page/folio/canvas suffixes (``_page\\d+``, ``_pg\\d+``,
+      ``_p\\d+``, ``_c\\d+``, ``_f\\d+[rv]?``, ``_fol\\d+[rv]?``, ``_\\d{1,4}``,
+      ``-\\d{1,4}``) from the filename stem.
     """
     p = Path(path)
     group_key = ""
@@ -1456,6 +1456,56 @@ def _augment_batch_tensor(xb, rng: np.random.Generator, allow_hflip: bool = True
     return out
 
 
+def calibrate_kfold_oof_logits(
+    labels: Sequence[int] | np.ndarray,
+    fold_val_indices: Sequence[np.ndarray],
+    fold_val_logits: Sequence[np.ndarray],
+    *,
+    epochs: int = 8,
+) -> dict[str, Any]:
+    """Z-score normalize per-fold validation logits before OOF pooling and detect calibration drift.
+
+    Prevents cross-fold intercept/scale drift (especially under short schedules like
+    ``epochs < 4``) from collapsing raw pooled OOF ROC-AUC even when every individual
+    fold separates classes cleanly.
+    """
+    y = np.asarray(labels, dtype=np.int64).ravel()
+    oof_logits_raw = np.zeros(len(y), dtype=np.float64)
+    oof_logits_norm = np.zeros(len(y), dtype=np.float64)
+    fold_val_aucs: list[float] = []
+
+    for val_idx, val_lg in zip(fold_val_indices, fold_val_logits):
+        idx_arr = np.asarray(val_idx, dtype=np.int64).ravel()
+        lg_arr = np.asarray(val_lg, dtype=np.float64).ravel()
+        if idx_arr.shape[0] != lg_arr.shape[0]:
+            raise ValueError("fold_val_indices and fold_val_logits length mismatch.")
+        oof_logits_raw[idx_arr] = lg_arr
+        v_mean = float(np.mean(lg_arr)) if lg_arr.size > 0 else 0.0
+        v_std = float(np.std(lg_arr)) if lg_arr.size > 0 else 0.0
+        lg_norm = (lg_arr - v_mean) / max(v_std, 1e-6)
+        oof_logits_norm[idx_arr] = lg_norm
+        fold_val_aucs.append(compute_roc_auc(y[idx_arr], lg_arr))
+
+    pooled_oof_auc_raw = compute_roc_auc(y, oof_logits_raw)
+    pooled_oof_auc_norm = compute_roc_auc(y, oof_logits_norm)
+    auc_mean = float(np.mean(fold_val_aucs)) if fold_val_aucs else pooled_oof_auc_norm
+    auc_std = float(np.std(fold_val_aucs)) if fold_val_aucs else 0.0
+    calibration_gap = float(abs(auc_mean - pooled_oof_auc_raw))
+    calibration_warning = bool(calibration_gap > 0.05 or int(epochs) < 4)
+
+    return {
+        "oof_logits_raw": oof_logits_raw,
+        "oof_logits_norm": oof_logits_norm,
+        "fold_val_aucs": fold_val_aucs,
+        "auc_mean": auc_mean,
+        "auc_std": auc_std,
+        "pooled_oof_auc_raw": float(pooled_oof_auc_raw),
+        "pooled_oof_auc_norm": float(pooled_oof_auc_norm),
+        "calibration_gap": calibration_gap,
+        "calibration_warning": calibration_warning,
+    }
+
+
 def _train_and_eval_cnn_kfold(
     tensors: np.ndarray,
     labels: np.ndarray,
@@ -1486,10 +1536,12 @@ def _train_and_eval_cnn_kfold(
     try:
         dev = _resolve_device(device)
         splits = group_kfold_indices(groups=groups, labels=labels, n_splits=folds, seed=seed)
-        oof_logits = np.zeros(len(labels), dtype=np.float64)
         oof_probs = np.zeros(len(labels), dtype=np.float64)
+        fold_val_indices: list[np.ndarray] = []
+        fold_val_logits: list[np.ndarray] = []
         val_models_by_idx: dict[int, tuple[int, Any]] = {}
         fold_metrics: list[dict[str, Any]] = []
+        n_epochs = max(1, int(epochs))
 
         for fold_idx, (train_idx, val_idx) in enumerate(splits):
             fold_seed = int(seed) + fold_idx * 97
@@ -1499,7 +1551,6 @@ def _train_and_eval_cnn_kfold(
 
             model = model_factory().to(dev)
             optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
-            n_epochs = max(1, int(epochs))
             scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=n_epochs)
 
             y_train = labels[train_idx].astype(np.float32)
@@ -1560,9 +1611,10 @@ def _train_and_eval_cnn_kfold(
                     val_loss_sum += float(val_loss_t.detach().cpu().item()) * len(batch_ids)
                     lg_np = lg_t.detach().cpu().numpy()
                     val_logits_fold[start : start + len(batch_ids)] = lg_np
-                    oof_logits[batch_ids] = lg_np
                     oof_probs[batch_ids] = torch.sigmoid(lg_t).detach().cpu().numpy()
 
+            fold_val_indices.append(val_idx)
+            fold_val_logits.append(val_logits_fold)
             fold_train_auc = compute_roc_auc(labels[train_idx], train_logits_fold)
             fold_val_auc = compute_roc_auc(labels[val_idx], val_logits_fold)
             fold_val_loss = val_loss_sum / max(len(val_idx), 1)
@@ -1585,12 +1637,21 @@ def _train_and_eval_cnn_kfold(
             if dev.type == "cuda":
                 torch.cuda.empty_cache()
 
-        pooled_auc = compute_roc_auc(labels, oof_logits)
+        cal = calibrate_kfold_oof_logits(
+            labels,
+            fold_val_indices,
+            fold_val_logits,
+            epochs=n_epochs,
+        )
+        oof_logits = cal["oof_logits_norm"]
+        pooled_oof_auc_raw = cal["pooled_oof_auc_raw"]
+        pooled_oof_auc_norm = cal["pooled_oof_auc_norm"]
+        auc_mean = cal["auc_mean"]
+        auc_std = cal["auc_std"]
+        calibration_gap = cal["calibration_gap"]
+        calibration_warning = cal["calibration_warning"]
         ci_low, ci_high = bootstrap_group_auc_ci(labels, oof_logits, groups, n_boot=500, seed=seed)
-        val_aucs = [m["val_auc"] for m in fold_metrics]
         train_aucs = [m["train_auc"] for m in fold_metrics]
-        auc_mean = float(np.mean(val_aucs)) if val_aucs else pooled_auc
-        auc_std = float(np.std(val_aucs)) if val_aucs else 0.0
         mean_train_auc = float(np.mean(train_aucs)) if train_aucs else 0.5
 
         underfit_warning = bool(mean_train_auc < 0.60 and auc_mean < 0.58)
@@ -1645,12 +1706,16 @@ def _train_and_eval_cnn_kfold(
         extra_oof: dict[str, Any] = {"oof_logits": oof_logits.tolist()} if return_oof else {}
         return {
             **extra_oof,
-            "roc_auc": float(pooled_auc),
-            "pooled_oof_auc": float(pooled_auc),
+            "roc_auc": float(auc_mean),
+            "pooled_oof_auc": float(pooled_oof_auc_norm),
+            "pooled_oof_auc_raw": float(pooled_oof_auc_raw),
+            "pooled_oof_auc_norm": float(pooled_oof_auc_norm),
             "auc_mean": float(auc_mean),
             "auc_std": float(auc_std),
             "auc_ci_low": float(ci_low),
             "auc_ci_high": float(ci_high),
+            "calibration_gap": float(calibration_gap),
+            "calibration_warning": bool(calibration_warning),
             "n_samples": int(len(labels)),
             "n_folds": int(len(splits)),
             "mean_prob_real": float(oof_probs[labels == 0].mean()) if np.any(labels == 0) else 0.5,
@@ -2445,6 +2510,62 @@ def compute_knn_prdc(
     }
 
 
+def compute_within_page_std_ratio(
+    real_patch_features: Sequence[np.ndarray],
+    sim_patch_features: Sequence[np.ndarray],
+    *,
+    eps: float = 1e-8,
+    warn_threshold: float = 0.60,
+) -> dict[str, Any]:
+    """Compute median across active features of ``mean(within_page_std_sim) / mean(within_page_std_real)``.
+
+    Catches flat, overly homogeneous synthetic pages whose patch-averaged means match
+    real manuscripts while within-page spatial variance collapses across regions.
+    """
+    real_stds: list[np.ndarray] = []
+    for arr in real_patch_features:
+        a = np.asarray(arr, dtype=np.float64)
+        if a.ndim == 2 and a.shape[0] >= 2 and a.shape[1] > 0:
+            real_stds.append(np.std(a, axis=0, ddof=0))
+
+    sim_stds: list[np.ndarray] = []
+    for arr in sim_patch_features:
+        a = np.asarray(arr, dtype=np.float64)
+        if a.ndim == 2 and a.shape[0] >= 2 and a.shape[1] > 0:
+            sim_stds.append(np.std(a, axis=0, ddof=0))
+
+    if not real_stds or not sim_stds:
+        return {
+            "ratio": None,
+            "p25": None,
+            "p75": None,
+            "n_active_features": 0,
+            "warning": False,
+        }
+
+    mean_real_std = np.mean(np.stack(real_stds, axis=0), axis=0)
+    mean_sim_std = np.mean(np.stack(sim_stds, axis=0), axis=0)
+    active = np.isfinite(mean_real_std) & np.isfinite(mean_sim_std) & (mean_real_std > float(eps))
+    if not np.any(active):
+        return {
+            "ratio": None,
+            "p25": None,
+            "p75": None,
+            "n_active_features": 0,
+            "warning": False,
+        }
+
+    per_feat_ratio = mean_sim_std[active] / mean_real_std[active]
+    ratio = float(np.median(per_feat_ratio))
+    return {
+        "ratio": ratio,
+        "p25": float(np.percentile(per_feat_ratio, 25)),
+        "p75": float(np.percentile(per_feat_ratio, 75)),
+        "n_active_features": int(np.sum(active)),
+        "warning": bool(ratio < float(warn_threshold)),
+    }
+
+
 def run_embedding_probe(
     real_images: Sequence[Image.Image] | None = None,
     sim_images: Sequence[Image.Image] | None = None,
@@ -2814,6 +2935,9 @@ def diagnose_realism_gaps(
     domain_stats: dict[str, Any] | None = None,
     null_control: dict[str, Any] | None = None,
     underfit_probes: Sequence[str] | None = None,
+    calibration_warning_probes: Sequence[str] | None = None,
+    epochs: int | None = None,
+    within_page_std_ratio: float | None = None,
 ) -> list[dict[str, Any]]:
     """Translate probe metrics, controls, and domain stats into ranked actionable diagnostics."""
     findings: list[dict[str, Any]] = []
@@ -2831,6 +2955,46 @@ def diagnose_realism_gaps(
                     f"{probe_list}."
                 ),
                 "recommendation": "Increase training epochs or dataset size before concluding indistinguishability.",
+            }
+        )
+
+    if calibration_warning_probes or (epochs is not None and int(epochs) < 4):
+        reasons: list[str] = []
+        if calibration_warning_probes:
+            reasons.append("probes=" + ", ".join(str(p) for p in calibration_warning_probes))
+        if epochs is not None and int(epochs) < 4:
+            reasons.append(f"epochs={int(epochs)} < 4")
+        findings.append(
+            {
+                "code": "CALIBRATION_WARNING",
+                "severity": "medium",
+                "score": float(len(calibration_warning_probes) if calibration_warning_probes else 1.0),
+                "message": (
+                    "Cross-fold CNN logit calibration warning "
+                    f"({'; '.join(reasons)}): raw pooled OOF logits may be shifted across folds; "
+                    "primary roc_auc uses per-fold auc_mean and z-scored OOF pooling."
+                ),
+                "recommendation": (
+                    "Train CNN probes for epochs >= 4 and verify pooled_oof_auc_norm vs pooled_oof_auc_raw."
+                ),
+            }
+        )
+
+    if within_page_std_ratio is not None and float(within_page_std_ratio) < 0.60:
+        wp_val = float(within_page_std_ratio)
+        findings.append(
+            {
+                "code": "LOW_WITHIN_PAGE_VARIANCE",
+                "severity": "high" if wp_val < 0.40 else "medium",
+                "score": float(1.0 - wp_val),
+                "message": (
+                    f"Within-page patch feature variance is too uniform (within_page_std_ratio={wp_val:.3f} < 0.60): "
+                    "synthetic pages are overly homogeneous across regions."
+                ),
+                "recommendation": (
+                    "Increase spatially varying paper mottling, local ink-density/pressure drift, and "
+                    "within-page stroke/layout heterogeneity across systems."
+                ),
             }
         )
 
@@ -3272,6 +3436,7 @@ def run_realism_benchmark(
     device: str = "auto",
     photo_degrade_bin: str | Path | None = None,
     scan_only: bool = False,
+    symmetric_degrade: bool = False,
     embed_fn: Callable[[Image.Image], np.ndarray] | None = None,
     top_k_gradcam: int = 6,
     seed: int = 42,
@@ -3311,6 +3476,8 @@ def run_realism_benchmark(
         raise ValueError(f"top_k_gradcam must be >= 0, got {top_k_gradcam}")
     if int(seed) < 0:
         raise ValueError(f"seed must be >= 0, got {seed}")
+    if bool(symmetric_degrade) and not bool(scan_only) and photo_degrade_bin is None:
+        raise ValueError("symmetric_degrade=True requires photo_degrade_bin (unless scan_only=True).")
 
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
@@ -3360,12 +3527,27 @@ def run_realism_benchmark(
                     f"Supply --modern-sim-dir or include modern_* pages in --sim-dir."
                 )
             sim_paths = arch_pool[:n_archival] + mod_pool[:n_modern]
+    real_orig_paths = list(real_paths)
     sim_orig_paths = list(sim_paths)
 
     eff_photo_degrade_bin = None if bool(scan_only) else photo_degrade_bin
-    eval_mode = "scan_only" if eff_photo_degrade_bin is None else "degraded"
+    eff_symmetric_degrade = bool(symmetric_degrade) and eff_photo_degrade_bin is not None
+    if eff_photo_degrade_bin is None:
+        eval_mode = "scan_only"
+    elif eff_symmetric_degrade:
+        eval_mode = "symmetric_degraded"
+    else:
+        eval_mode = "degraded"
 
     if eff_photo_degrade_bin is not None:
+        if eff_symmetric_degrade:
+            real_paths = predegrade_sim_images(
+                sim_paths=real_paths,
+                photo_degrade_bin=eff_photo_degrade_bin,
+                cache_dir=out_path / "real_degraded_cache",
+                max_width=1536,
+                seed=seed + 17,
+            )
         sim_paths = predegrade_sim_images(
             sim_paths=sim_paths,
             photo_degrade_bin=eff_photo_degrade_bin,
@@ -3375,14 +3557,33 @@ def run_realism_benchmark(
         )
 
     # Canonicalize every page identically; skip unreadable files cleanly.
-    real_pages, real_groups, valid_real_paths, skipped_real = _load_valid_pages(
-        real_paths,
-        root=real_root,
-        domain_prefix="real",
-        max_dim=max_dim,
-        jpeg_quality=jpeg_quality,
-        pre_blur_radius=pre_blur_radius,
-    )
+    if eff_symmetric_degrade:
+        real_pages: list[Image.Image] = []
+        valid_real_paths: list[Path] = []
+        skipped_real = 0
+        for p, orig_p in zip(real_paths, real_orig_paths):
+            try:
+                im = canonicalize_for_probe(
+                    p,
+                    max_dim=max_dim,
+                    jpeg_quality=jpeg_quality,
+                    pre_blur_radius=pre_blur_radius,
+                )
+            except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError):
+                skipped_real += 1
+                continue
+            real_pages.append(im)
+            valid_real_paths.append(orig_p)
+        real_groups = infer_manuscript_groups(valid_real_paths, root=real_root, domain_prefix="real")
+    else:
+        real_pages, real_groups, valid_real_paths, skipped_real = _load_valid_pages(
+            real_paths,
+            root=real_root,
+            domain_prefix="real",
+            max_dim=max_dim,
+            jpeg_quality=jpeg_quality,
+            pre_blur_radius=pre_blur_radius,
+        )
     if real_group_overrides:
         real_groups = [
             real_group_overrides.get(p, g)
@@ -3554,8 +3755,12 @@ def run_realism_benchmark(
         fullpage_result: dict[str, Any] = {
             "roc_auc": 0.5,
             "pooled_oof_auc": 0.5,
+            "pooled_oof_auc_raw": 0.5,
+            "pooled_oof_auc_norm": 0.5,
             "auc_mean": 0.5,
             "auc_std": 0.0,
+            "calibration_gap": 0.0,
+            "calibration_warning": False,
             "skipped": True,
             "underfit_warning": False,
             "overfit_warning": False,
@@ -3590,21 +3795,19 @@ def run_realism_benchmark(
         )
 
     # --- Probe C: Patch-averaged default embeddings (or custom embed_fn) + PRDC + Attribution ---
+    real_c_patch_feats: list[np.ndarray] | None = None
+    sim_c_patch_feats: list[np.ndarray] | None = None
     if embed_fn is None:
-        real_embs = np.stack(
-            [
-                np.mean([extract_default_embedding(p) for p in page_crops], axis=0)
-                for page_crops in real_page_patches
-            ],
-            axis=0,
-        )
-        sim_embs = np.stack(
-            [
-                np.mean([extract_default_embedding(p) for p in page_crops], axis=0)
-                for page_crops in sim_page_patches
-            ],
-            axis=0,
-        )
+        real_c_patch_feats = [
+            np.stack([extract_default_embedding(p) for p in page_crops], axis=0)
+            for page_crops in real_page_patches
+        ]
+        sim_c_patch_feats = [
+            np.stack([extract_default_embedding(p) for p in page_crops], axis=0)
+            for page_crops in sim_page_patches
+        ]
+        real_embs = np.stack([arr.mean(axis=0) for arr in real_c_patch_feats], axis=0)
+        sim_embs = np.stack([arr.mean(axis=0) for arr in sim_c_patch_feats], axis=0)
         embed_result = run_embedding_probe(
             real_embeddings=real_embs,
             sim_embeddings=sim_embs,
@@ -3629,20 +3832,16 @@ def run_realism_benchmark(
         )
 
     # --- Probe C2: Interpretable Patch Micro-Physics Forensic Probe (16 dims) ---
-    real_micro_embs = np.stack(
-        [
-            np.mean([extract_patch_micro_physics(p) for p in page_crops], axis=0)
-            for page_crops in real_page_patches
-        ],
-        axis=0,
-    )
-    sim_micro_embs = np.stack(
-        [
-            np.mean([extract_patch_micro_physics(p) for p in page_crops], axis=0)
-            for page_crops in sim_page_patches
-        ],
-        axis=0,
-    )
+    real_c2_patch_feats = [
+        np.stack([extract_patch_micro_physics(p) for p in page_crops], axis=0)
+        for page_crops in real_page_patches
+    ]
+    sim_c2_patch_feats = [
+        np.stack([extract_patch_micro_physics(p) for p in page_crops], axis=0)
+        for page_crops in sim_page_patches
+    ]
+    real_micro_embs = np.stack([arr.mean(axis=0) for arr in real_c2_patch_feats], axis=0)
+    sim_micro_embs = np.stack([arr.mean(axis=0) for arr in sim_c2_patch_feats], axis=0)
     micro_physics_result = run_embedding_probe(
         real_embeddings=real_micro_embs,
         sim_embeddings=sim_micro_embs,
@@ -3655,20 +3854,16 @@ def run_realism_benchmark(
     )
 
     # --- Probe C3: Multi-Scale Ink-Pooling & Stroke-Junction Physics Probe (6 dims) ---
-    real_stroke_embs = np.stack(
-        [
-            np.mean([extract_patch_stroke_physics(p) for p in page_crops], axis=0)
-            for page_crops in real_page_patches
-        ],
-        axis=0,
-    )
-    sim_stroke_embs = np.stack(
-        [
-            np.mean([extract_patch_stroke_physics(p) for p in page_crops], axis=0)
-            for page_crops in sim_page_patches
-        ],
-        axis=0,
-    )
+    real_c3_patch_feats = [
+        np.stack([extract_patch_stroke_physics(p) for p in page_crops], axis=0)
+        for page_crops in real_page_patches
+    ]
+    sim_c3_patch_feats = [
+        np.stack([extract_patch_stroke_physics(p) for p in page_crops], axis=0)
+        for page_crops in sim_page_patches
+    ]
+    real_stroke_embs = np.stack([arr.mean(axis=0) for arr in real_c3_patch_feats], axis=0)
+    sim_stroke_embs = np.stack([arr.mean(axis=0) for arr in sim_c3_patch_feats], axis=0)
     stroke_physics_result = run_embedding_probe(
         real_embeddings=real_stroke_embs,
         sim_embeddings=sim_stroke_embs,
@@ -3681,20 +3876,16 @@ def run_realism_benchmark(
     )
 
     # --- Probe C4: Parchment Chromaticity & Low-Frequency Illumination Probe (6 dims) ---
-    real_color_illum_embs = np.stack(
-        [
-            np.mean([extract_patch_color_illumination(p) for p in page_crops], axis=0)
-            for page_crops in real_page_patches
-        ],
-        axis=0,
-    )
-    sim_color_illum_embs = np.stack(
-        [
-            np.mean([extract_patch_color_illumination(p) for p in page_crops], axis=0)
-            for page_crops in sim_page_patches
-        ],
-        axis=0,
-    )
+    real_c4_patch_feats = [
+        np.stack([extract_patch_color_illumination(p) for p in page_crops], axis=0)
+        for page_crops in real_page_patches
+    ]
+    sim_c4_patch_feats = [
+        np.stack([extract_patch_color_illumination(p) for p in page_crops], axis=0)
+        for page_crops in sim_page_patches
+    ]
+    real_color_illum_embs = np.stack([arr.mean(axis=0) for arr in real_c4_patch_feats], axis=0)
+    sim_color_illum_embs = np.stack([arr.mean(axis=0) for arr in sim_c4_patch_feats], axis=0)
     color_illum_result = run_embedding_probe(
         real_embeddings=real_color_illum_embs,
         sim_embeddings=sim_color_illum_embs,
@@ -3720,32 +3911,28 @@ def run_realism_benchmark(
 
     real_c5_meta = _page_c5_meta(real_pages)
     sim_c5_meta = _page_c5_meta(sim_pages)
-    real_layout_aniso_embs = np.stack(
-        [
-            np.mean(
-                [
-                    extract_patch_layout_anisotropy(p, page_aspect_ratio=ar_p, page_sp_1024=sp_p)
-                    for p in page_crops
-                ],
-                axis=0,
-            )
-            for page_crops, (ar_p, sp_p) in zip(real_page_patches, real_c5_meta)
-        ],
-        axis=0,
-    )
-    sim_layout_aniso_embs = np.stack(
-        [
-            np.mean(
-                [
-                    extract_patch_layout_anisotropy(p, page_aspect_ratio=ar_p, page_sp_1024=sp_p)
-                    for p in page_crops
-                ],
-                axis=0,
-            )
-            for page_crops, (ar_p, sp_p) in zip(sim_page_patches, sim_c5_meta)
-        ],
-        axis=0,
-    )
+    real_c5_patch_feats = [
+        np.stack(
+            [
+                extract_patch_layout_anisotropy(p, page_aspect_ratio=ar_p, page_sp_1024=sp_p)
+                for p in page_crops
+            ],
+            axis=0,
+        )
+        for page_crops, (ar_p, sp_p) in zip(real_page_patches, real_c5_meta)
+    ]
+    sim_c5_patch_feats = [
+        np.stack(
+            [
+                extract_patch_layout_anisotropy(p, page_aspect_ratio=ar_p, page_sp_1024=sp_p)
+                for p in page_crops
+            ],
+            axis=0,
+        )
+        for page_crops, (ar_p, sp_p) in zip(sim_page_patches, sim_c5_meta)
+    ]
+    real_layout_aniso_embs = np.stack([arr.mean(axis=0) for arr in real_c5_patch_feats], axis=0)
+    sim_layout_aniso_embs = np.stack([arr.mean(axis=0) for arr in sim_c5_patch_feats], axis=0)
     layout_aniso_result = run_embedding_probe(
         real_embeddings=real_layout_aniso_embs,
         sim_embeddings=sim_layout_aniso_embs,
@@ -3758,14 +3945,16 @@ def run_realism_benchmark(
     )
 
     # --- Probe C6: Paper-Only Spectral & Tone-Quantile Probe (6 dims) ---
-    real_bg_spec_embs = np.stack(
-        [np.mean([extract_patch_bg_paper_spectrum(p) for p in page_crops], axis=0) for page_crops in real_page_patches],
-        axis=0,
-    )
-    sim_bg_spec_embs = np.stack(
-        [np.mean([extract_patch_bg_paper_spectrum(p) for p in page_crops], axis=0) for page_crops in sim_page_patches],
-        axis=0,
-    )
+    real_c6_patch_feats = [
+        np.stack([extract_patch_bg_paper_spectrum(p) for p in page_crops], axis=0)
+        for page_crops in real_page_patches
+    ]
+    sim_c6_patch_feats = [
+        np.stack([extract_patch_bg_paper_spectrum(p) for p in page_crops], axis=0)
+        for page_crops in sim_page_patches
+    ]
+    real_bg_spec_embs = np.stack([arr.mean(axis=0) for arr in real_c6_patch_feats], axis=0)
+    sim_bg_spec_embs = np.stack([arr.mean(axis=0) for arr in sim_c6_patch_feats], axis=0)
     bg_paper_spec_result = run_embedding_probe(
         real_embeddings=real_bg_spec_embs,
         sim_embeddings=sim_bg_spec_embs,
@@ -3776,6 +3965,51 @@ def run_realism_benchmark(
         folds=folds,
         seed=seed + 9775,
     )
+
+    # --- Within-page patch-variance diagnostic across Probes C–C6 ---
+    within_page_std_by_probe: dict[str, dict[str, Any]] = {}
+    if real_c_patch_feats is not None and sim_c_patch_feats is not None:
+        within_page_std_by_probe["C"] = compute_within_page_std_ratio(real_c_patch_feats, sim_c_patch_feats)
+    within_page_std_by_probe["C2"] = compute_within_page_std_ratio(real_c2_patch_feats, sim_c2_patch_feats)
+    within_page_std_by_probe["C3"] = compute_within_page_std_ratio(real_c3_patch_feats, sim_c3_patch_feats)
+    within_page_std_by_probe["C4"] = compute_within_page_std_ratio(real_c4_patch_feats, sim_c4_patch_feats)
+    within_page_std_by_probe["C5"] = compute_within_page_std_ratio(real_c5_patch_feats, sim_c5_patch_feats)
+    within_page_std_by_probe["C6"] = compute_within_page_std_ratio(real_c6_patch_feats, sim_c6_patch_feats)
+
+    real_all_patch_feats = [
+        np.concatenate(
+            (
+                [real_c_patch_feats[i]] if real_c_patch_feats is not None else []
+            )
+            + [
+                real_c2_patch_feats[i],
+                real_c3_patch_feats[i],
+                real_c4_patch_feats[i],
+                real_c5_patch_feats[i],
+                real_c6_patch_feats[i],
+            ],
+            axis=1,
+        )
+        for i in range(len(real_pages))
+    ]
+    sim_all_patch_feats = [
+        np.concatenate(
+            (
+                [sim_c_patch_feats[i]] if sim_c_patch_feats is not None else []
+            )
+            + [
+                sim_c2_patch_feats[i],
+                sim_c3_patch_feats[i],
+                sim_c4_patch_feats[i],
+                sim_c5_patch_feats[i],
+                sim_c6_patch_feats[i],
+            ],
+            axis=1,
+        )
+        for i in range(len(sim_pages))
+    ]
+    within_page_std_overall = compute_within_page_std_ratio(real_all_patch_feats, sim_all_patch_feats)
+    within_page_std_by_probe["all"] = within_page_std_overall
 
     # --- Probe C_all: Combined Multi-Probe Ensemble (C + C2 + C3 + C4 = 83 dims) ---
     real_all_embs = np.concatenate(
@@ -3835,6 +4069,11 @@ def run_realism_benchmark(
         for name, res in {**patch_results, "fullpage": fullpage_result}.items()
         if res.get("underfit_warning", False)
     ]
+    calibration_warning_probes = [
+        name
+        for name, res in {**patch_results, "fullpage": fullpage_result}.items()
+        if res.get("calibration_warning", False)
+    ]
 
     diagnostics = diagnose_realism_gaps(
         auc_patch_rgb=auc_rgb,
@@ -3851,6 +4090,9 @@ def run_realism_benchmark(
         domain_stats=domain_stats,
         null_control=null_control,
         underfit_probes=underfit_probes,
+        calibration_warning_probes=calibration_warning_probes,
+        epochs=epochs,
+        within_page_std_ratio=within_page_std_overall["ratio"],
     )
 
     subsystem_scorecard = build_subsystem_scorecard(
@@ -3892,6 +4134,7 @@ def run_realism_benchmark(
             "device": str(device),
             "eval_mode": eval_mode,
             "scan_only": bool(scan_only),
+            "symmetric_degrade": bool(eff_symmetric_degrade),
             "photo_degrade_bin": str(eff_photo_degrade_bin) if eff_photo_degrade_bin is not None else None,
             "seed": int(seed),
             "no_cudnn": bool(no_cudnn),
@@ -3957,6 +4200,9 @@ def run_realism_benchmark(
             "sp_scale_confounded": sp_scale_confounded,
             "patch_sp_scale_ratio": patch_sp_scale_ratio,
             "patch_sp_scale_confounded": patch_sp_scale_confounded,
+            "within_page_std_ratio": within_page_std_overall["ratio"],
+            "within_page_std_warning": bool(within_page_std_overall["warning"]),
+            "within_page_std_by_probe": within_page_std_by_probe,
             "top10_cross_probe_features": combined_multi_probe_result["feature_attribution"]["top_features"][:10],
             "top10_cross_probe_features_v2": combined_multi_probe_v2_result["feature_attribution"]["top_features"][:10],
             "round_scorecard": {
@@ -4079,6 +4325,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Evaluate pure flatbed archival scans (bypasses --photo-degrade-bin even if supplied).",
     )
     parser.add_argument(
+        "--symmetric-degrade",
+        action="store_true",
+        help="Apply --photo-degrade-bin symmetrically to BOTH real and sim pages for apples-to-apples phone-photo benchmarking.",
+    )
+    parser.add_argument(
         "--interior-crop-frac",
         type=float,
         default=0.0,
@@ -4129,6 +4380,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         device=args.device,
         photo_degrade_bin=args.photo_degrade_bin,
         scan_only=args.scan_only,
+        symmetric_degrade=args.symmetric_degrade,
         seed=args.seed,
         no_cudnn=args.no_cudnn,
         patch_views=pv,

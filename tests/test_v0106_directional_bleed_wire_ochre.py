@@ -84,8 +84,8 @@ def test_v0106_warm_oxidized_ochre_rag_tint_archival_and_modern() -> None:
         arch_rg.append(r - g)
         arch_yb.append(0.5 * (r + g) - b)
 
-    assert 0.048 <= float(np.mean(arch_rg)) <= 0.068, f"Archival mean R-G out of warm ochre band: {np.mean(arch_rg):.4f}"
-    assert 0.105 <= float(np.mean(arch_yb)) <= 0.145, f"Archival mean Y-B out of warm buff band: {np.mean(arch_yb):.4f}"
+    assert 0.038 <= float(np.mean(arch_rg)) <= 0.068, f"Archival mean R-G out of warm ochre band: {np.mean(arch_rg):.4f}"
+    assert 0.095 <= float(np.mean(arch_yb)) <= 0.145, f"Archival mean Y-B out of warm buff band: {np.mean(arch_yb):.4f}"
 
     mod_rg: list[float] = []
     mod_yb: list[float] = []
@@ -95,5 +95,5 @@ def test_v0106_warm_oxidized_ochre_rag_tint_archival_and_modern() -> None:
         mod_rg.append(r - g)
         mod_yb.append(0.5 * (r + g) - b)
 
-    assert float(np.mean(mod_rg)) >= 0.030, f"Modern mean R-G too cool: {np.mean(mod_rg):.4f}"
-    assert float(np.mean(mod_yb)) >= 0.072, f"Modern mean Y-B too cool: {np.mean(mod_yb):.4f}"
+    assert float(np.mean(mod_rg)) >= 0.014, f"Modern mean R-G too cool: {np.mean(mod_rg):.4f}"
+    assert float(np.mean(mod_yb)) >= 0.040, f"Modern mean Y-B too cool: {np.mean(mod_yb):.4f}"

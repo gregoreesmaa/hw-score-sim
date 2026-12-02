@@ -735,6 +735,13 @@ class ScribeSampler:
                 resolved["verso_bleed_alpha"] = vb_amt
                 resolved["verso_bleed_invert"] = True
 
+            # Enable in-bar crossouts (0.06-0.20) on non-fair-copy draft/sketch archival regimes
+            if u_reg >= 0.30 and float(rng.random()) < 0.40:
+                resolved["in_bar_crossout_prob"] = max(
+                    float(resolved.get("in_bar_crossout_prob", 0.0)),
+                    round(float(rng.uniform(0.06, 0.20)), 4),
+                )
+
         eff_ink_mode = self.ink_contrast_mode
         if eff_ink_mode is None and self.scan_ink:
             eff_ink_mode = "mixed" if self.archival_diversity else "bold"
@@ -768,14 +775,14 @@ class ScribeSampler:
                     round(float(np.clip(m_g + 0.06, 0.10, 0.21)), 4),
                     round(float(np.clip(m_b + 0.05, 0.08, 0.18)), 4),
                 )
-                resolved["stroke_scale"] = round(float(rng.uniform(1.24, 1.48)), 4)
-                resolved["stroke_opacity"] = round(float(rng.uniform(0.95, 0.995)), 4)
+                resolved["stroke_scale"] = round(float(rng.uniform(0.84, 1.48)), 4)
+                resolved["stroke_opacity"] = round(float(rng.uniform(0.92, 0.995)), 4)
                 resolved["opacity"] = resolved["stroke_opacity"]
-                resolved["staff_line_width_ratio"] = round(float(rng.uniform(0.135, 0.168)), 4)
+                resolved["staff_line_width_ratio"] = round(float(rng.uniform(0.085, 0.155)), 4)
                 resolved["staff_line_weight_profile"] = "uniform"
                 resolved.pop("scan_ink_profile", None)
             else:
-                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.48, 0.94)))
+                resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.05, 0.95)))
 
         eff_border_p = self.scanner_border_prob if self.scanner_border_prob is not None else (0.28 if self.archival_diversity else 0.0)
         eff_blank_p = self.bottom_blank_staves_prob if self.bottom_blank_staves_prob is not None else (0.28 if self.archival_diversity else 0.0)

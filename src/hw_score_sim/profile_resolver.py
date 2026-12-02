@@ -755,33 +755,77 @@ _ARCHIVAL_LAYOUT_SPECS: Dict[str, Dict[str, Any]] = {
 def sample_archival_page_geometry(
     seed: int,
     *,
-    landscape_prob: float = 0.42,
-    large_scale_prob: float = 0.24,
+    landscape_prob: Optional[float] = None,
+    large_scale_prob: float = 0.28,
 ) -> Tuple[int, int, str]:
-    """Sample deterministic archival ``(page_w, page_h, layout_profile)`` matching real RISM aspect & sp tails.
+    """Sample deterministic archival ``(page_w, page_h, layout_profile)`` with continuous aspect ratios.
 
-    Produces ~42% oblong landscape pages (aspect ratio ~1.21-1.41) and ~24% larger-scale
-    6-8 staff profiles (``sp_1024`` ~ 9-14 px) while keeping median ``sp_1024`` near 7-8 px.
+    Default aspect-ratio prior (when ``landscape_prob is None``):
+      - ~28% tall folio (``W/H in [0.56, 0.68]``)
+      - ~30% standard portrait (``W/H in [0.68, 0.82]``)
+      - ~14% quarto (``W/H in [0.82, 1.18]``)
+      - ~28% oblong landscape (``W/H in [1.20, 1.42]``)
     """
     import random as _random
 
     r = _random.Random(int(seed))
-    is_landscape = r.random() < float(np.clip(landscape_prob, 0.0, 1.0))
+    long_edge = r.randint(1960, 2360)
     is_large = r.random() < float(np.clip(large_scale_prob, 0.0, 1.0))
+
+    if landscape_prob is not None:
+        is_landscape = r.random() < float(np.clip(landscape_prob, 0.0, 1.0))
+        if is_landscape:
+            aspect = r.uniform(1.05, 1.42)
+            page_w = long_edge
+            page_h = int(round(long_edge / aspect))
+        else:
+            u_p = r.random()
+            if u_p < 0.44:
+                aspect = r.uniform(0.56, 0.68)
+            elif u_p < 0.88:
+                aspect = r.uniform(0.68, 0.82)
+            else:
+                aspect = r.uniform(0.82, 0.98)
+            page_h = long_edge
+            page_w = int(round(long_edge * aspect))
+    else:
+        u_ar = r.random()
+        if u_ar < 0.28:
+            # Tall folio (W/H in [0.56, 0.68])
+            aspect = r.uniform(0.56, 0.68)
+            page_h = long_edge
+            page_w = int(round(long_edge * aspect))
+        elif u_ar < 0.58:
+            # Standard portrait (W/H in [0.68, 0.82])
+            aspect = r.uniform(0.68, 0.82)
+            page_h = long_edge
+            page_w = int(round(long_edge * aspect))
+        elif u_ar < 0.72:
+            # Quarto (W/H in [0.82, 1.18])
+            aspect = r.uniform(0.82, 1.18)
+            if aspect >= 1.0:
+                page_w = long_edge
+                page_h = int(round(long_edge / aspect))
+            else:
+                page_h = long_edge
+                page_w = int(round(long_edge * aspect))
+        else:
+            # Oblong landscape (W/H in [1.20, 1.42])
+            aspect = r.uniform(1.20, 1.42)
+            page_w = long_edge
+            page_h = int(round(long_edge / aspect))
+
+    is_landscape = page_w > page_h
     if is_landscape:
-        page_w = 2200
-        page_h = r.randint(1560, 1820)
         if is_large:
             layout = r.choice(("archival_oblong_6", "archival_oblong_8"))
         else:
-            layout = r.choice(("compact_oblong_12", "oblong_10", "oblong_12", "compact_12"))
+            layout = r.choice(("compact_oblong_12", "oblong_10", "oblong_12", "compact_12", "rushed_sketch_10"))
     else:
-        page_w = r.randint(1440, 1740)
-        page_h = 2200
         if is_large:
-            layout = "archival_portrait_8"
+            layout = r.choice(("archival_portrait_8", "fair_copy_8"))
         else:
-            layout = r.choice(("compact_12", "compact_14", "compact_16", "portrait_12"))
+            layout = r.choice(("compact_12", "compact_14", "compact_16", "portrait_10", "portrait_12", "rushed_sketch_10"))
     return int(page_w), int(page_h), str(layout)
 
 
@@ -820,24 +864,46 @@ def apply_dense_archival_profile(
     out["dense_archival"] = True
     out["archival_layout_profile"] = prof_name
     out["target_staves_per_page"] = staves
-    out["dense_archival_sp_divisor"] = float(spec["sp_divisor"])
+    base_div = float(spec["sp_divisor"])
+    # Widen sp_divisor slightly per scribe so sp_1024 spans [5.5, 13.5] cleanly
+    out["dense_archival_sp_divisor"] = round(
+        float(np.clip(base_div * (0.78 + 0.34 * _u01("da_spdiv", name, era)), 4.8, 11.8)), 4
+    )
     if "sp_ceil_1024" in spec:
         out["dense_archival_sp_ceil_1024"] = float(spec["sp_ceil_1024"])
-    out["dense_archival_bars_per_sys"] = int(spec["bars_per_sys"])
+    else:
+        out["dense_archival_sp_ceil_1024"] = 13.5
+    base_bps = int(spec["bars_per_sys"])
+    jittered_bps = int(np.clip(round(base_bps + (_u01("da_bps", name, era) - 0.5) * 6.0), 3, 11))
+    out["dense_archival_bars_per_sys"] = jittered_bps
     out["dense_archival_fill_page"] = bool(prof_name.startswith(("compact_", "dense_", "archival_")))
     if "inter_gap_mult" in spec:
         out["dense_archival_inter_gap_mult"] = float(spec["inter_gap_mult"])
     out["dense_fill_blank_staves"] = bool(out.get("dense_fill_blank_staves", True))
 
+    # Broaden archival margins: ml/mr in [0.015, 0.12], mt/mb in [0.02, 0.14]
     mx_lo, mx_hi = spec["margin_x"]
     my_lo, my_hi = spec["margin_y"]
-    out["margin_left_frac"] = _lerp_u(mx_lo + 0.006, mx_hi + 0.008, "da_ml")
-    out["margin_right_frac"] = _lerp_u(mx_lo, mx_hi, "da_mr")
-    out["margin_top_frac"] = _lerp_u(my_lo, my_hi, "da_mt")
-    out["margin_bottom_frac"] = _lerp_u(my_lo, my_hi, "da_mb")
+    eff_mx_lo = max(0.015, mx_lo * 0.55)
+    eff_mx_hi = min(0.120, mx_hi * 1.85)
+    eff_my_lo = max(0.020, my_lo * 0.60)
+    eff_my_hi = min(0.140, my_hi * 2.15)
+    out["margin_left_frac"] = _lerp_u(eff_mx_lo, eff_mx_hi, "da_ml")
+    out["margin_right_frac"] = _lerp_u(eff_mx_lo, eff_mx_hi, "da_mr")
+    out["margin_top_frac"] = _lerp_u(eff_my_lo, eff_my_hi, "da_mt")
+    out["margin_bottom_frac"] = _lerp_u(eff_my_lo, eff_my_hi, "da_mb")
     out["page_furniture_mode"] = "none"
     out["paper_border_mode"] = "none"
     out["dog_ear_prob"] = 0.0
+
+    # Enable in-bar crossouts (0.06-0.20) on non-fair-copy draft/sketch archival regimes
+    is_fair_copy = prof_name == "fair_copy_8" or "fair_copy" in name.lower()
+    if not is_fair_copy:
+        if prof_name == "rushed_sketch_10" or _u01("da_xout_on", name, era) < 0.45:
+            out["in_bar_crossout_prob"] = max(
+                float(out.get("in_bar_crossout_prob", 0.0)),
+                _lerp_u(0.06, 0.20, "da_xout"),
+            )
 
     bw_lo, bw_hi = spec["bar_width_var"]
     out["bar_width_var"] = _lerp_u(bw_lo, bw_hi, "da_bwv")
@@ -904,42 +970,58 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         return round(float(lo + (hi - lo) * b), 4)
 
     base = np.asarray(out.get("ink_rgb") or (0.24, 0.18, 0.12), dtype=np.float64)[:3]
-    # Broad archival paper stock distribution (~28% neutral/cool-ivory, ~47% cream rag, ~25% aged warm rag)
-    # matching multi-archive real manuscript chroma (mean yb ~ 0.10, std ~ 0.048) while keeping R > G > B.
+    # Multi-modal archival paper stock prior (v0.10.9):
+    #   ~25% dark aged rag (L* 62-78, matching SLUB Dresden)
+    #   ~55% warm ochre/cream (L* 78-90)
+    #   ~12% bright ivory (L* 90-96)
+    #   ~8% cool-gray microfilm/photocopy (C* < 3)
     u_stock = _u01("sc_stock", name, era)
     u_pr = _u01("sc_pr", name, era)
     u_pg = _u01("sc_pg", name, era)
     u_pb = _u01("sc_pb", name, era)
-    if u_stock < 0.24:
-        # Neutral / cool-ivory archival rag scan (yb ~ 0.030-0.075) with warm rose-ochre R-G tint
-        parch_r = 0.878 + 0.068 * u_pr
-        parch_g = parch_r - (0.018 + 0.021 * u_pg)
-        parch_b = parch_g - (0.018 + 0.038 * u_pb)
-        ink_warmth = 0.42
-    elif u_stock < 0.70:
-        # Classic cream archival rag (yb ~ 0.088-0.160) with oxidized warm red-ochre/buff R-G tint
-        parch_r = 0.884 + 0.058 * u_pr
-        parch_g = parch_r - (0.042 + 0.030 * u_pg)
-        parch_b = parch_g - (0.066 + 0.052 * u_pb)
-        ink_warmth = 0.88
-    else:
-        # Aged warm sepia rag (yb ~ 0.142-0.218) with warm oxidized ochre-sepia rag tone
-        parch_r = 0.870 + 0.062 * u_pr
-        parch_g = parch_r - (0.060 + 0.034 * u_pg)
-        parch_b = parch_g - (0.106 + 0.062 * u_pb)
+    is_microfilm = False
+    if u_stock < 0.25:
+        # Dark aged rag (L* ~ 62-78)
+        parch_r = 0.675 + 0.135 * u_pr
+        parch_g = parch_r - (0.048 + 0.036 * u_pg)
+        parch_b = parch_g - (0.084 + 0.062 * u_pb)
         ink_warmth = 1.0
+    elif u_stock < 0.80:
+        # Warm ochre/cream archival rag (L* ~ 78-90)
+        parch_r = 0.832 + 0.096 * u_pr
+        parch_g = parch_r - (0.034 + 0.032 * u_pg)
+        parch_b = parch_g - (0.056 + 0.058 * u_pb)
+        ink_warmth = 0.82
+    elif u_stock < 0.92:
+        # Bright ivory archival scan (L* ~ 90-96)
+        parch_r = 0.918 + 0.048 * u_pr
+        parch_g = parch_r - (0.010 + 0.014 * u_pg)
+        parch_b = parch_g - (0.015 + 0.025 * u_pb)
+        ink_warmth = 0.42
+    else:
+        # Cool-gray microfilm / photocopy archival scan (C* < 3)
+        is_microfilm = True
+        g_mic = 0.745 + 0.165 * u_pr
+        parch_r = g_mic - 0.003 * u_pg
+        parch_g = g_mic
+        parch_b = g_mic + 0.004 * u_pb
+        ink_warmth = 0.08
 
     # Oxidized iron-gall brown-sepia ink (R > G > B) co-adapted to paper stock warmth
-    # with softened archival luminance floor (+0.035 lift in v0.10.8) so capillary ink pooling
-    # never clips at 0.0 and ink-edge gradient kurtosis matches authentic archival scans.
+    # with v0.10.9 warm_r floor = 0.142 so ink cores stay rich without clipping capillary pooling.
     u_ir = _u01("sc_ir", name, era)
     u_ig = _u01("sc_ig", name, era)
     u_ib = _u01("sc_ib", name, era)
-    warm_r = 0.160 + 0.055 * u_ir + 0.020 * ink_warmth
-    rg_gap = (0.026 + 0.030 * ink_warmth) + 0.012 * u_ig
-    gb_gap = (0.034 + 0.048 * ink_warmth) + 0.016 * u_ib
-    warm_g = max(0.062, warm_r - rg_gap)
-    warm_b = max(0.042, warm_g - gb_gap)
+    if is_microfilm:
+        warm_r = 0.142 + 0.055 * u_ir
+        warm_g = max(0.055, warm_r - 0.004 * u_ig)
+        warm_b = max(0.050, warm_g - 0.004 * u_ib)
+    else:
+        warm_r = 0.142 + 0.055 * u_ir + 0.020 * ink_warmth
+        rg_gap = (0.024 + 0.028 * ink_warmth) + 0.012 * u_ig
+        gb_gap = (0.030 + 0.044 * ink_warmth) + 0.016 * u_ib
+        warm_g = max(0.056, warm_r - rg_gap)
+        warm_b = max(0.040, warm_g - gb_gap)
     target = np.asarray((warm_r, warm_g, warm_b), dtype=np.float64)
     if first_pass:
         # Preserve warm sepia-umber iron-gall chroma even when the base catalog style uses neutral black ink.
@@ -951,44 +1033,79 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     if first_pass:
         blended_st = 0.15 * np.minimum(st, staff_target) + 0.85 * staff_target + 0.022 * (1.0 - b)
         out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_st, 0.04, 0.34))
-    out["stroke_scale"] = round(float(max(_g("stroke_scale", 1.0), _lerp(1.37, 1.72))), 4)
-    out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.96, 1.0))), 4)
+
+    # Relaxed v0.10.9 clamps: stroke_scale down to 0.78, notehead_fill_density down to 0.50 on hurried/sketch subsets
+    out["stroke_scale"] = round(float(np.clip(_lerp(0.78, 1.68), 0.78, 1.72)), 4)
+    out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.88, 1.0))), 4)
     out["opacity"] = out["stroke_opacity"]
-    out["staff_line_width_ratio"] = _lerp(0.088, 0.114)
+    out["staff_line_width_ratio"] = _lerp(0.072, 0.118)
     out["staff_line_weight_profile"] = "uniform"
-    out["notehead_scale"] = round(float(max(_g("notehead_scale", 1.0), _lerp(1.09, 1.30))), 4)
-    out["notehead_fill_density"] = round(float(max(_g("notehead_fill_density", 0.8), _lerp(0.93, 0.99))), 4)
-    out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.48, 0.78))), 4)
-    out["ink_pooling"] = round(float(max(_g("ink_pooling", 0.48), _lerp(0.50, 0.72))), 4)
-    out["edge_crispness"] = round(float(max(_g("edge_crispness", 0.0), _lerp(0.52, 0.80))), 4)
-    out["ink_var"] = round(float(min(_g("ink_var", 0.09), 0.09)), 4)
-    out["ink_dropout"] = round(float(min(_g("ink_dropout", 0.0), _lerp(0.010, 0.003))), 4)
-    out["ink_feather"] = round(float(min(_g("ink_feather", 0.12), _lerp(0.09, 0.04))), 4)
-    # Suppress heavy show-through blotches while keeping authentic archival rag chromaticity & mottling.
-    out["bleed_through"] = 0.0
-    for _k, _cap in (("stain_prob", 0.04), ("eraser_smudge_prob", 0.04), ("foxing_cluster_prob", 0.14),
-                     ("ink_blot_prob", 0.05), ("palm_smear_prob", 0.03), ("fold_crease_prob", 0.10),
-                     ("margin_annotations_prob", 0.10)):
+    out["notehead_scale"] = round(float(np.clip(_lerp(0.88, 1.30), 0.85, 1.32)), 4)
+    low_name = name.lower()
+    is_hurried = (
+        any(k in low_name for k in ("sketch", "hurried", "draft", "rushed", "scribble"))
+        or "rushed" in str(out.get("archival_layout_profile") or "").lower()
+        or _g("notehead_fill_density", 0.95) < 0.75
+        or _u01("sc_nh_hurried", name, era) < 0.20
+    )
+    if is_hurried:
+        out["notehead_fill_density"] = round(float(0.50 + 0.21 * _u01("sc_nh_fill", name, era)), 4)
+    else:
+        out["notehead_fill_density"] = round(float(np.clip(_lerp(0.78, 0.99), 0.75, 0.99)), 4)
+    out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.32, 0.78))), 4)
+    out["ink_pooling"] = round(float(max(_g("ink_pooling", 0.42), _lerp(0.38, 0.72))), 4)
+    out["edge_crispness"] = round(float(max(_g("edge_crispness", 0.0), _lerp(0.42, 0.80))), 4)
+    out["ink_var"] = round(float(np.clip(_g("ink_var", 0.12), 0.04, 0.22)), 4)
+    out["ink_dropout"] = round(float(np.clip(_g("ink_dropout", 0.03), 0.0, 0.15)), 4)
+    out["ink_feather"] = round(float(min(_g("ink_feather", 0.14), _lerp(0.14, 0.04))), 4)
+
+    # Re-enable stochastic verso bleed-through: 55% clean (0.0), 30% light (0.06-0.15), 15% strong (0.16-0.28)
+    u_vb_mode = _u01("sc_verso_mode", name, era)
+    u_vb_amt = _u01("sc_verso_amt", name, era)
+    if u_vb_mode < 0.55:
+        vb_val = 0.0
+    elif u_vb_mode < 0.85:
+        vb_val = round(float(0.06 + 0.09 * u_vb_amt), 4)
+    else:
+        vb_val = round(float(0.16 + 0.12 * u_vb_amt), 4)
+    out["bleed_through"] = vb_val
+    out["verso_bleed_strength"] = 0.0
+    if vb_val > 0.0:
+        out["verso_bleed_alpha"] = vb_val
+        out["verso_bleed_invert"] = True
+    else:
+        out["verso_bleed_alpha"] = None
+
+    for _k, _cap in (("stain_prob", 0.08), ("eraser_smudge_prob", 0.08), ("foxing_cluster_prob", 0.18),
+                     ("ink_blot_prob", 0.08), ("palm_smear_prob", 0.06), ("fold_crease_prob", 0.14),
+                     ("margin_annotations_prob", 0.14)):
         out[_k] = round(float(min(_g(_k, 0.0), _cap)), 4)
     cream = np.asarray((parch_r, parch_g, parch_b), dtype=np.float64)
     if first_pass:
-        pap = np.asarray(out.get("paper_rgb") or cream, dtype=np.float64)[:3]
-        out["paper_rgb"] = tuple(round(float(v), 4) for v in np.clip(pap * 0.12 + cream * 0.88, 0.0, 1.0))
+        if is_microfilm:
+            out["paper_rgb"] = tuple(round(float(v), 4) for v in np.clip(cream, 0.0, 1.0))
+        else:
+            pap = np.asarray(out.get("paper_rgb") or cream, dtype=np.float64)[:3]
+            out["paper_rgb"] = tuple(round(float(v), 4) for v in np.clip(pap * 0.12 + cream * 0.88, 0.0, 1.0))
     # Clear modern/cool paper_type overrides (e.g. bright_white, ozalid_blue) so archival stock tint always applies
     out["paper_type"] = None
-    out["verso_bleed_strength"] = 0.0
-    out["verso_bleed_alpha"] = None
-    # Calibrated archival rag mottling, isotropic paper tooth & copy-stand illumination falloff (v0.10.1)
-    out["paper_mottle"] = round(float(np.clip(_g("paper_mottle", 0.094), 0.076, 0.112)), 4)
-    out["paper_grain"] = round(float(np.clip(_g("paper_grain", 0.070), 0.058, 0.082)), 4)
-    out["paper_vignette_scale"] = round(float(np.clip(_g("paper_vignette_scale", 0.76), 0.64, 0.88)), 4)
-    out["paper_mottle_lum_scale"] = round(float(np.clip(_g("paper_mottle_lum_scale", 0.90), 0.80, 1.00)), 4)
-    out["paper_illum_grad"] = round(float(0.055 + 0.045 * _u01("sc_igrad", name, era)), 4)
+    # Calibrated archival rag mottling, isotropic paper tooth & heavy-tailed illumination gradient (v0.10.9)
+    out["paper_mottle"] = round(float(np.clip(_g("paper_mottle", 0.094), 0.050, 0.145)), 4)
+    out["paper_grain"] = round(float(np.clip(_g("paper_grain", 0.070), 0.045, 0.095)), 4)
+    out["paper_vignette_scale"] = round(float(np.clip(_g("paper_vignette_scale", 0.76), 0.25, 1.25)), 4)
+    out["paper_mottle_lum_scale"] = round(float(np.clip(_g("paper_mottle_lum_scale", 0.90), 0.72, 1.08)), 4)
+    # Heavy-tailed illumination gradient: 70% near-flat (0.0-0.025) + 30% copy-stand (0.03-0.12)
+    u_ig_mode = _u01("sc_igrad_mode", name, era)
+    u_ig_val = _u01("sc_igrad", name, era)
+    if u_ig_mode < 0.70:
+        out["paper_illum_grad"] = round(float(0.025 * u_ig_val), 4)
+    else:
+        out["paper_illum_grad"] = round(float(0.03 + 0.09 * u_ig_val), 4)
     if str(out.get("scanner_border_mode") or "none").strip().lower() == "none":
-        out["scanner_margin_frac"] = round(float(0.0015 + 0.009 * _u01("sc_sm", name, era)), 4)
-    # Real rastrum ruling is near-parallel at page scale with gentle organic hand wobble; keep line pitch resolvable.
-    for _k, _cap in (("rastrum_wobble", 0.45), ("staff_curve_px", 0.85), ("staff_slope_deg", 0.24),
-                     ("sp_jitter_frac", 0.012), ("rastrum_curve_var", 0.08)):
+        out["scanner_margin_frac"] = round(float(0.0015 + 0.012 * _u01("sc_sm", name, era)), 4)
+    # Relaxed rastrum/staff curvature caps: staff_curve_px up to 4.5, rastrum_wobble up to 1.8
+    for _k, _cap in (("rastrum_wobble", 1.8), ("staff_curve_px", 4.5), ("staff_slope_deg", 0.85),
+                     ("sp_jitter_frac", 0.045), ("rastrum_curve_var", 0.22)):
         if _k in out and out[_k] is not None:
             out[_k] = round(float(np.clip(out[_k], -_cap if _k == "staff_slope_deg" else 0.0, _cap)), 4)
     out["scan_ink_profile"] = round(b, 4)
@@ -1649,6 +1766,11 @@ def resolve_page_and_expressive_profile(
 
     scratch_def = 0.0 if (medium == "fair_copy" and tier == 1) else float(np.clip(0.18 * chaos + 0.15 * ers + (0.12 if persona == "composer_working_draft" else 0.0), 0.0, 0.55))
     _set("scratch_out_prob", scratch_def)
+    if medium != "fair_copy" and (medium in ("autograph_sketch", "student_everyday") or persona == "composer_working_draft" or tier >= 3):
+        in_bar_def = round(float(0.06 + 0.14 * _u01("inbar_xout", name, raw_era)), 4)
+    else:
+        in_bar_def = 0.0
+    _set("in_bar_crossout_prob", in_bar_def)
     _set("cancellation_style", _pick_weighted("cancel", name, raw_era, [
         ("tight_scribble_hatch", 0.22), ("double_diagonal_slash", 0.18), ("heavy_x_cross", 0.16),
         ("wavy_loop_cancel", 0.14), ("vide_cut_bracket", 0.10), ("ink_blot_smear_out", 0.10), ("box_and_strike", 0.10),

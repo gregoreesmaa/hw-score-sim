@@ -1547,6 +1547,7 @@ def draw_stem_and_flag(
     rng: np.random.Generator,
     beamed: bool = False,
     scale_length: bool = True,
+    beam_tip_dx: float = 0.0,
 ) -> None:
     """Draw a polymorphic handwritten stem (18 archetypes) and flags (20 archetypes)."""
     stem_arch = resolve_stem_archetype(style)
@@ -1575,9 +1576,13 @@ def draw_stem_and_flag(
     # Base attachment & tip coordinates
     ax = x + float(rng.normal(0.0, 0.04 * sp))
     ay = y0 + float(rng.normal(0.0, 0.04 * sp))
-    slant_deg = float(style.get("slant_deg", 0.0)) + float(rng.normal(0.0, 1.8))
-    base_lean = -dy * math.tan(math.radians(float(np.clip(slant_deg, -10.0, 10.0)))) * 0.28
-    tip_x = ax + (0.0 if beamed else base_lean) + float(rng.normal(0.0, 0.04 * sp))
+    slant_deg = (
+        float(style.get("slant_deg", 0.0))
+        + float(style.get("_page_stem_slant_bias", 0.0))
+        + float(rng.normal(0.0, 1.8))
+    )
+    base_lean = -dy * math.tan(math.radians(float(np.clip(slant_deg, -10.0, 10.0)))) * 0.90
+    tip_x = ax + (float(beam_tip_dx) if beamed else base_lean) + float(rng.normal(0.0, 0.04 * sp))
     tip_y = y1_eff + (0.0 if beamed else tip_dir * float(rng.uniform(-0.03, 0.09)) * sp)
 
     if beamed:

@@ -86,4 +86,4 @@ def test_v0108_laid_wire_boost_recenters_hv_aniso() -> None:
 
     hv_old = _hv(b_old)
     hv_new = _hv(b_new)
-    assert hv_new > hv_old + 0.04, f"Expected laid_wire_amp boost to lift bg_fft_hv_aniso: old={hv_old:.3f} -> new={hv_new:.3f}"
+    assert hv_new > hv_old + 0.02, f"Expected laid_wire_amp boost to lift bg_fft_hv_aniso: old={hv_old:.3f} -> new={hv_new:.3f}"

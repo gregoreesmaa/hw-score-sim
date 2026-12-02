@@ -75,7 +75,7 @@ def layout_score_pages(
     page_h: int = 2200,
     style: Optional[Dict[str, Any]] = None,
     rng: Optional[random.Random] = None,
-    max_parts: int = 6,
+    max_parts: int = 12,
 ) -> List[SystemLayout]:
     """Wrap score measures into systems that fit on page 1."""
     style = style or {}
@@ -101,10 +101,10 @@ def layout_score_pages(
     sp = float(np.clip(sp * sp_scale_mult, 8.0, 26.0))
 
     default_mx_frac = float(style.get("margin_x", page_w * 0.065)) / max(1.0, float(page_w))
-    ml_frac = float(np.clip(style.get("margin_left_frac", default_mx_frac), 0.025, 0.20))
-    mr_frac = float(np.clip(style.get("margin_right_frac", default_mx_frac), 0.025, 0.22))
-    mt_frac = float(np.clip(style.get("margin_top_frac", float(style.get("margin_top", page_h * 0.075)) / max(1.0, float(page_h))), 0.03, 0.28))
-    mb_frac = float(np.clip(style.get("margin_bottom_frac", float(style.get("margin_bottom", page_h * 0.065)) / max(1.0, float(page_h))), 0.03, 0.22))
+    ml_frac = float(np.clip(style.get("margin_left_frac", default_mx_frac), 0.015, 0.20))
+    mr_frac = float(np.clip(style.get("margin_right_frac", default_mx_frac), 0.015, 0.22))
+    mt_frac = float(np.clip(style.get("margin_top_frac", float(style.get("margin_top", page_h * 0.075)) / max(1.0, float(page_h))), 0.020, 0.28))
+    mb_frac = float(np.clip(style.get("margin_bottom_frac", float(style.get("margin_bottom", page_h * 0.065)) / max(1.0, float(page_h))), 0.020, 0.22))
 
     # Reserve left clearance for binding hardware (3-hole punch / spiral / gutter)
     bind_mode = str(style.get("paper_binding_mode") or "none").strip().lower()
@@ -174,7 +174,7 @@ def layout_score_pages(
         sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 9.6), 4.8, 12.5))
         scale_1024 = float(max(page_w, page_h)) / 1024.0
         sp_floor = max(4.2, 4.3 * scale_1024) if bool(style.get("dense_archival_fill_page", False)) else max(5.0, 4.8 * scale_1024)
-        sp_ceil_1024 = float(np.clip(style.get("dense_archival_sp_ceil_1024", 7.2), 6.0, 16.0))
+        sp_ceil_1024 = float(np.clip(style.get("dense_archival_sp_ceil_1024", 13.5), 6.0, 16.0))
         sp_ceil = min(32.0, max(sp_ceil_1024, sp_ceil_1024 * scale_1024))
         sp = float(np.clip(staff_step / sp_div, sp_floor, sp_ceil))
         staff_h = 4.0 * sp
@@ -200,11 +200,11 @@ def layout_score_pages(
     if is_dense_landscape:
         bars_per_sys_default = 6 if n_staves >= 2 else 7
     elif is_dense_archival:
-        bars_per_sys_default = int(np.clip(style.get("dense_archival_bars_per_sys", 6 if n_staves >= 2 else 7), 4, 9))
+        bars_per_sys_default = int(np.clip(style.get("dense_archival_bars_per_sys", 6 if n_staves >= 2 else 7), 3, 11))
         if bool(style.get("dense_archival_fill_page", False)):
             # v0.9: short scores are spread so systems fill the sheet (real pages carry music on nearly every staff).
             cap_sys = max(1, int(np.clip(style.get("target_staves_per_page", 12), 8, 20)) // max(1, n_staves) - 1)
-            bars_per_sys_default = int(np.clip(min(bars_per_sys_default, math.ceil(max(1, total_measures) / cap_sys)), 2, 9))
+            bars_per_sys_default = int(np.clip(min(bars_per_sys_default, math.ceil(max(1, total_measures) / cap_sys)), 2, 11))
     elif is_hist_clean:
         bars_per_sys_default = 6 if n_staves >= 2 else 7
     else:
@@ -454,6 +454,56 @@ def _eval_cubic_bezier_y(ctrl_pts: Sequence[Sequence[float]], x: float) -> float
     return (1.0 - t) * float(ctrl_pts[0][1]) + t * float(ctrl_pts[-1][1])
 
 
+def _wrap_staff_line_aperiodic(
+    base_y_fn: Callable[[Any, int], Any],
+    x_left: float,
+    x_right: float,
+    sp_out: float,
+    np_rng: np.random.Generator,
+) -> Callable[[Any, int], Any]:
+    """Break hyper-periodic 5-line FFT Dirac comb via per-line spacing jitter (±4-7%) + low-freq wander."""
+    jit_amp = float(np_rng.uniform(0.04, 0.07))
+    gap_mults = 1.0 + np_rng.uniform(-jit_amp, jit_amp, size=4)
+    # Cumulative vertical positions for lines -2, -1, 0, +1, +2 centered at line 0
+    cum = np.zeros(5, dtype=np.float64)
+    for k in range(4):
+        cum[k + 1] = cum[k] + float(gap_mults[k])
+    line_y_shift = (cum - cum[2] - np.array([-2.0, -1.0, 0.0, 1.0, 2.0])) * float(sp_out)
+
+    # Independent smooth low-frequency vertical wander per staff line (2 harmonics each)
+    f1 = np_rng.uniform(0.55, 1.35, size=5)
+    f2 = np_rng.uniform(1.45, 2.75, size=5)
+    p1 = np_rng.uniform(0.0, 2.0 * math.pi, size=5)
+    p2 = np_rng.uniform(0.0, 2.0 * math.pi, size=5)
+    a1 = np_rng.uniform(0.022, 0.052, size=5) * float(sp_out)
+    a2 = np_rng.uniform(0.012, 0.032, size=5) * float(sp_out)
+    x_span = max(1.0, float(x_right - x_left))
+
+    def _line_off(u: Any, k: int) -> Any:
+        return (
+            line_y_shift[k]
+            + a1[k] * np.sin(2.0 * math.pi * f1[k] * u + p1[k])
+            + a2[k] * np.sin(2.0 * math.pi * f2[k] * u + p2[k])
+        )
+
+    def _wrapped(x: Any, li: Any = 0) -> Any:
+        base_val = base_y_fn(x, li)
+        u = (np.asarray(x, dtype=np.float64) - float(x_left)) / x_span
+        idx_f = float(np.clip(float(li) + 2.0, 0.0, 4.0))
+        k0 = int(math.floor(idx_f))
+        k1 = min(4, k0 + 1)
+        frac = idx_f - k0
+        if frac <= 1e-9 or k0 == k1:
+            off = _line_off(u, k0)
+        else:
+            off = (1.0 - frac) * _line_off(u, k0) + frac * _line_off(u, k1)
+        if np.ndim(x) == 0:
+            return float(base_val) + float(off)
+        return np.asarray(base_val, dtype=np.float64) + off
+
+    return _wrapped
+
+
 def _get_staff_curve(
     layout_mod: Any,
     x_left: float,
@@ -476,11 +526,12 @@ def _get_staff_curve(
         if isinstance(res, tuple) and len(res) >= 3:
             y_fn, ctrl, sp_out = res[0], res[1], float(res[2])
             ctrl_list = [[float(pt[0]), float(pt[1])] for pt in ctrl]
-            return y_fn, ctrl_list, sp_out
+            return _wrap_staff_line_aperiodic(y_fn, x_left, x_right, sp_out, np_rng), ctrl_list, sp_out
         if isinstance(res, tuple) and len(res) == 2:
             y_fn_1, ctrl = res[0], res[1]
             ctrl_list = [[float(pt[0]), float(pt[1])] for pt in ctrl]
-            return (lambda x, li=0, f=y_fn_1, s=sp: f(x) + li * s), ctrl_list, sp
+            base_fn = lambda x, li=0, f=y_fn_1, s=sp: f(x) + li * s
+            return _wrap_staff_line_aperiodic(base_fn, x_left, x_right, sp, np_rng), ctrl_list, sp
 
     sag = float(style.get("staff_curve_px", 4.0)) * float(np_rng.uniform(-1.0, 1.0))
     tilt = float(style.get("staff_slope_deg", 0.5)) * 4.0 * float(np_rng.uniform(-1.0, 1.0))
@@ -491,7 +542,8 @@ def _get_staff_curve(
         [x_left + 2.0 * w / 3.0, y_center + sag + tilt * 0.15],
         [x_right, y_center + tilt * 0.5],
     ]
-    return (lambda x, li=0, c=ctrl_list, s=sp: _eval_cubic_bezier_y(c, float(x)) + li * s), ctrl_list, sp
+    base_fn = lambda x, li=0, c=ctrl_list, s=sp: _eval_cubic_bezier_y(c, float(x)) + li * s
+    return _wrap_staff_line_aperiodic(base_fn, x_left, x_right, sp, np_rng), ctrl_list, sp
 
 
 def _compute_beat_x_map(
@@ -1440,8 +1492,8 @@ def _apply_optical_scanner_mtf(
         delta = np.zeros((h_b, w_b), dtype=np.float32)
         if gs > 1e-5:
             noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-            # Pure 1-2 px post-PSF paper micro-grain (+20% paper-only HF lift) + ink-coupled fine grain
-            amp_fine = np.float32(gs) * (np.float32(1.68) * paper_w + np.float32(2.73) * ink_w)
+            # Pure 1-2 px post-PSF paper micro-grain (v0.10.9 HF lift: 2.05) + ink-coupled fine grain
+            amp_fine = np.float32(gs) * (np.float32(2.05) * paper_w + np.float32(2.73) * ink_w)
             # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
             # preserves macro block-level ink luminance uniformity while matching authentic quill drying grain.
             b4 = layout_quirks._bilinear_upsample(
@@ -1460,7 +1512,7 @@ def _apply_optical_scanner_mtf(
                 w_b,
             )
             ink_blotch = np.float32(0.54) * b4 + np.float32(0.32) * b8 + np.float32(0.14) * b12
-            amp_pool = np.float32(gs * 7.40) * ink_w
+            amp_pool = np.float32(gs * 8.20) * ink_w
             t2 = layout_quirks._bilinear_upsample(
                 rng.standard_normal((max(4, h_b // 2), max(4, w_b // 2))).astype(np.float32),
                 h_b,
@@ -1488,7 +1540,7 @@ def render_score_handwritten(
     page_h: int = 2200,
     export_train_dir: Optional[Union[str, Path]] = None,
     clean_paper: bool = False,
-    max_parts: int = 6,
+    max_parts: int = 12,
     historical_clean: bool = False,
     historical_era: bool = False,
     omit_cont_header_prob: Optional[float] = None,
@@ -1664,6 +1716,9 @@ def render_score_handwritten(
         manuscript_marks.apply_pre_ink_manuscript_layers(canvas, style, np_rng, manuscript_marks_log)
 
     # Hoist page-invariant ductus & beam parameters out of measure/note loops.
+    # Correlated per-page writer stem-slant bias breaks rigid 0-degree vertical stem tells.
+    if "_page_stem_slant_bias" not in style:
+        style["_page_stem_slant_bias"] = round(float(np_rng.uniform(-4.5, 4.5)), 3)
     page_beam_grouping_mode = styles.resolve_beam_grouping_mode(style)
     page_pitch_slop = float(np.clip(styles.resolve_ductus_param(style, "pitch_y_slop_sp", 0.0), 0.0, 0.145))
     page_chord_stag = float(np.clip(styles.resolve_ductus_param(style, "chord_x_stagger_sp", 0.0), 0.0, 0.28))
@@ -2386,6 +2441,19 @@ def render_score_handwritten(
                         def _beam_y(t_norm: float) -> float:
                             return y0 + t_norm * (y1 - y0) + 4.0 * t_norm * (1.0 - t_norm) * curve_sag_px
 
+                        # Correlated writer-level slant on beamed stems + matching beam x-shift
+                        eff_beam_slant = float(
+                            np.clip(
+                                float(style.get("slant_deg", 0.0)) + float(style.get("_page_stem_slant_bias", 0.0)),
+                                -10.0,
+                                10.0,
+                            )
+                        )
+                        mean_dy = float(
+                            np.mean([_beam_y((it[0] - x0) / dx_span) - it[1] for it in grp_items])
+                        )
+                        beam_dx = -mean_dy * math.tan(math.radians(eff_beam_slant)) * 0.90
+
                         for sx, fy, _, _, _ in grp_items:
                             t = (sx - x0) / dx_span
                             by = _beam_y(t)
@@ -2402,6 +2470,7 @@ def render_score_handwritten(
                                 rng=np_rng,
                                 beamed=True,
                                 scale_length=False,
+                                beam_tip_dx=beam_dx,
                             )
 
                         beam_levels = [
@@ -2412,12 +2481,13 @@ def render_score_handwritten(
                         splay_out = (grp_ord % 2 == 0)
                         for b_i in range(n_beams):
                             b_off = b_i * beam_step * sdir
+                            sub_dx = beam_dx * max(0.5, 1.0 - (b_i * beam_step) / max(1.5 * sp, abs(mean_dy)))
                             if b_i == 0:
                                 glyph_variants.draw_beam(
                                     canvas=canvas,
-                                    x0=x0,
+                                    x0=x0 + beam_dx,
                                     y0=y0 + b_off,
-                                    x1=x1,
+                                    x1=x1 + beam_dx,
                                     y1=y1 + b_off,
                                     sp=sp,
                                     color_rgb=ink_rgb,
@@ -2454,9 +2524,9 @@ def render_score_handwritten(
                                         tilt_b = (tb - 0.5) * secondary_tilt_px * b_i
                                         glyph_variants.draw_beam(
                                             canvas=canvas,
-                                            x0=bx_a,
+                                            x0=bx_a + sub_dx,
                                             y0=_beam_y(ta) + b_off + tilt_a,
-                                            x1=bx_b,
+                                            x1=bx_b + sub_dx,
                                             y1=_beam_y(tb) + b_off + tilt_b,
                                             sp=sp,
                                             color_rgb=ink_rgb,
@@ -2497,9 +2567,9 @@ def render_score_handwritten(
                                         sub_sag = curve_sag_px * ((tb - ta) ** 2)
                                         glyph_variants.draw_beam(
                                             canvas=canvas,
-                                            x0=bx_a,
+                                            x0=bx_a + sub_dx,
                                             y0=_beam_y(ta) + off_a,
-                                            x1=bx_b,
+                                            x1=bx_b + sub_dx,
                                             y1=_beam_y(tb) + off_b,
                                             sp=sp,
                                             color_rgb=ink_rgb,
@@ -2663,7 +2733,7 @@ def render_score_handwritten(
         elif is_hairline:
             psf_sigma = float(mtf_rng.uniform(0.48, 0.62))
         else:
-            psf_sigma = float(mtf_rng.uniform(0.64, 0.78))
+            psf_sigma = float(mtf_rng.uniform(0.62, 0.74))
         grain_cfg = style.get("optical_sensor_grain")
         sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0125, 0.0175))
         lw_cfg = style.get("optical_laid_wire_amp")
@@ -2673,7 +2743,7 @@ def render_score_handwritten(
             mottle_v = float(np.clip(style.get("paper_mottle", 0.08), 0.0, 0.35))
             grain_v = float(np.clip(style.get("paper_grain", 0.02), 0.0, 0.12))
             arch_frac = float(np.clip((mottle_v - 0.035) / 0.065, 0.0, 1.0))
-            laid_wire_amp = float(arch_frac * (0.0142 + 0.0038 * min(1.0, grain_v / 0.04)))
+            laid_wire_amp = float(arch_frac * (0.0132 + 0.0035 * min(1.0, grain_v / 0.04)))
         cb_cfg = style.get("optical_capillary_bleed")
         if cb_cfg is not None:
             cap_bleed = float(np.clip(cb_cfg, 0.0, 0.55))

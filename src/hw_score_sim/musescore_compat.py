@@ -46,8 +46,11 @@ CLEF_BOTTOM_DIATONIC: Dict[str, int] = {
     "F-4": 18,      # G2 on line 1 (F3 on line 4)
     "F-4-8vb": 11,  # G1 on line 1 (bass 8vb)
     "F-4-8va": 25,  # G3 on line 1 (bass 8va)
-    "C-3": 24,      # F3 on line 1 (C4 on line 3)
-    "C-4": 22,      # D3 on line 1 (C4 on line 4)
+    "F-3": 20,      # B2 on line 1 (F3 on line 3, baritone F clef)
+    "C-1": 28,      # C4 on line 1 (soprano clef)
+    "C-2": 26,      # A3 on line 1 (C4 on line 2, mezzo-soprano clef)
+    "C-3": 24,      # F3 on line 1 (C4 on line 3, alto clef)
+    "C-4": 22,      # D3 on line 1 (C4 on line 4, tenor clef)
 }
 
 LETTER_TO_DIATONIC: Dict[str, int] = {
@@ -67,6 +70,9 @@ NATURAL_SEMITONES: Tuple[int, ...] = (0, 2, 4, 5, 7, 9, 11)
 SHARP_STEPS_BY_CLEF: Dict[str, Tuple[int, ...]] = {
     "G-2": (8, 5, 9, 6, 3, 7, 4),  # F5 C5 G5 D5 A4 E5 B4
     "F-4": (6, 3, 7, 4, 1, 5, 2),  # F3 C3 G3 D3 A2 E3 B2
+    "F-3": (4, 1, 5, 2, 6, 3, 7),  # F3 C3 G3 D3 A3 E3 B3
+    "C-1": (3, 7, 4, 8, 5, 2, 6),  # F4 C5 G4 D5 A4 E4 B4
+    "C-2": (5, 2, 6, 3, 7, 4, 1),  # F4 C4 G4 D4 A4 E4 B3
     "C-3": (7, 4, 8, 5, 2, 6, 3),
     "C-4": (2, 6, 3, 7, 4, 8, 5),
 }
@@ -74,6 +80,9 @@ SHARP_STEPS_BY_CLEF: Dict[str, Tuple[int, ...]] = {
 FLAT_STEPS_BY_CLEF: Dict[str, Tuple[int, ...]] = {
     "G-2": (4, 7, 3, 6, 2, 5, 1),  # B4 E5 A4 D5 G4 C5 F4
     "F-4": (2, 5, 1, 4, 0, 3, -1),  # B2 E3 A2 D3 G2 C3 F2
+    "F-3": (7, 3, 6, 2, 5, 1, 4),  # B3 E3 A3 D3 G3 C3 F3
+    "C-1": (6, 2, 5, 1, 4, 0, 3),  # B4 E4 A4 D4 G4 C4 F4
+    "C-2": (8, 4, 7, 3, 6, 2, 5),  # B4 E4 A4 D4 G4 C4 F4
     "C-3": (3, 6, 2, 5, 1, 4, 0),
     "C-4": (5, 8, 4, 7, 3, 6, 2),
 }
@@ -184,6 +193,19 @@ class HairpinSpan:
 
 
 @dataclass
+class OttavaSpan:
+    """Octave shift (8va / 8vb / 15ma / 15mb) spanning across beats/measures."""
+
+    kind: str  # MusicXML octave-shift type: 'down' (8va) or 'up' (8vb)
+    size: int = 8  # 8 or 15
+    start_measure: int = 0
+    start_beat: float = 0.0
+    end_measure: int = 0
+    end_beat: float = 0.0
+    placement: str = "above"
+
+
+@dataclass
 class TempoEvent:
     """Tempo or expression text above the staff."""
 
@@ -256,6 +278,7 @@ class PartData:
     measures: List[MeasureData] = field(default_factory=list)
     brace_group: Optional[int] = None
     hairpins: List[HairpinSpan] = field(default_factory=list)
+    ottavas: List[OttavaSpan] = field(default_factory=list)
     slurs: List[TieSlurSpan] = field(default_factory=list)
     ties: List[TieSlurSpan] = field(default_factory=list)
 
@@ -612,11 +635,14 @@ def _mxml_clef_code(clef_el: ET.Element) -> str:
         except ValueError:
             line = 2
     base = f"{sign}-{line}"
-    if base not in ("G-2", "F-4", "C-3", "C-4"):
+    if base not in CLEF_BOTTOM_DIATONIC:
         if sign == "F":
-            base = "F-4"
+            base = "F-3" if line == 3 else "F-4"
         elif sign == "C":
-            base = "C-3" if line == 3 else "C-4"
+            if line in (1, 2, 3, 4):
+                base = f"C-{line}"
+            else:
+                base = "C-3"
         else:
             base = "G-2"
     oct_txt = clef_el.findtext("clef-octave-change")
@@ -706,7 +732,9 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
         active_ts: Dict[int, Tuple[int, int]] = {s: (4, 4) for s in range(1, n_staves + 1)}
         staff_measures: Dict[int, List[MeasureData]] = {s: [] for s in range(1, n_staves + 1)}
         staff_hairpins: Dict[int, List[HairpinSpan]] = {s: [] for s in range(1, n_staves + 1)}
+        staff_ottavas: Dict[int, List[OttavaSpan]] = {s: [] for s in range(1, n_staves + 1)}
         open_hairpins: Dict[Tuple[int, int], Tuple[str, int, float, str]] = {}  # (staff, num) -> (kind, m_idx, beat, placement)
+        open_ottavas: Dict[Tuple[int, int], Tuple[str, int, int, float, str]] = {}  # (staff, num) -> (kind, size, m_idx, beat, placement)
         open_volta: Dict[int, VoltaBracket] = {}
 
         divisions = 1
@@ -875,6 +903,32 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                         end_measure=m_idx,
                                         end_beat=beat_cursor,
                                         placement=wpl,
+                                    )
+                                )
+                        # Octave shift (8va / 8vb / 15ma / 15mb)
+                        oct_el = dt.find("octave-shift")
+                        if oct_el is not None:
+                            otype = (oct_el.attrib.get("type") or "").strip().lower()
+                            onum = int(oct_el.attrib.get("number", "1") or "1")
+                            try:
+                                osize = int(oct_el.attrib.get("size", "8") or "8")
+                            except ValueError:
+                                osize = 8
+                            if otype in ("up", "down"):
+                                default_pl = "above" if otype == "down" else "below"
+                                opl = child.attrib.get("placement", default_pl)
+                                open_ottavas[(d_staff, onum)] = (otype, osize, m_idx, beat_cursor, opl)
+                            elif otype == "stop" and (d_staff, onum) in open_ottavas:
+                                okind, osize_open, sm, sb, opl = open_ottavas.pop((d_staff, onum))
+                                staff_ottavas[d_staff].append(
+                                    OttavaSpan(
+                                        kind=okind,
+                                        size=osize_open,
+                                        start_measure=sm,
+                                        start_beat=sb,
+                                        end_measure=m_idx,
+                                        end_beat=beat_cursor,
+                                        placement=opl,
                                     )
                                 )
                         # Tempo / Words
@@ -1091,12 +1145,38 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                     arts_n.append("staccatissimo")
                                 elif ac.tag == "strong-accent":
                                     arts_n.append("marcato")
+                                elif ac.tag == "detached-legato":
+                                    arts_n.append("detached-legato")
+                        tech_el = notations.find("technical")
+                        if tech_el is not None:
+                            for tc in tech_el:
+                                if tc.tag == "up-bow":
+                                    arts_n.append("up-bow")
+                                elif tc.tag == "down-bow":
+                                    arts_n.append("down-bow")
                         orn_el = notations.find("ornaments")
                         if orn_el is not None:
                             if orn_el.find("trill-mark") is not None:
                                 arts_n.append("trill")
+                            if orn_el.find("mordent") is not None:
+                                arts_n.append("mordent")
+                            if orn_el.find("inverted-mordent") is not None:
+                                arts_n.append("inverted_mordent")
+                            if orn_el.find("turn") is not None:
+                                arts_n.append("turn")
+                            if orn_el.find("inverted-turn") is not None:
+                                arts_n.append("inverted_turn")
+                            trem_el = orn_el.find("tremolo")
+                            if trem_el is not None:
+                                t_marks = (trem_el.text or "").strip()
+                                if t_marks in ("1", "2", "3", "4"):
+                                    arts_n.append(f"tremolo-{t_marks}")
+                                else:
+                                    arts_n.append("tremolo")
                         if notations.find("fermata") is not None:
                             arts_n.append("fermata")
+                        if notations.find("arpeggiate") is not None:
+                            arts_n.append("arpeggiate")
 
                     # Lyrics
                     lyrics_list: List[Tuple[int, str]] = []
@@ -1232,6 +1312,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                 measures=staff_measures[s],
                 brace_group=p_brace,
                 hairpins=staff_hairpins[s],
+                ottavas=staff_ottavas[s],
             )
             _resolve_part_ties_and_slurs(pd)
             parsed_parts.append(pd)
@@ -1267,8 +1348,14 @@ def _mscx_clef_code(raw: Optional[str]) -> str:
         return "F-4-8vb" if r.startswith("F") else "G-2-8vb"
     if "8VA" in r:
         return "F-4-8va" if r.startswith("F") else "G-2-8va"
+    if r.startswith("F3"):
+        return "F-3"
     if r.startswith("F"):
         return "F-4"
+    if r.startswith("C1"):
+        return "C-1"
+    if r.startswith("C2"):
+        return "C-2"
     if r.startswith("C4"):
         return "C-4"
     if r.startswith("C"):
@@ -1282,6 +1369,8 @@ def _mscx_articulation_name(raw: Optional[str]) -> Optional[str]:
     s = raw.strip().lower()
     if "staccatissimo" in s:
         return "staccatissimo"
+    if "portato" in s or "detached" in s:
+        return "detached-legato"
     if "staccato" in s:
         return "staccato"
     if "marcato" in s:
@@ -1292,8 +1381,20 @@ def _mscx_articulation_name(raw: Optional[str]) -> Optional[str]:
         return "tenuto"
     if "fermata" in s:
         return "fermata"
+    if "upbow" in s or "up-bow" in s or "up_bow" in s:
+        return "up-bow"
+    if "downbow" in s or "down-bow" in s or "down_bow" in s:
+        return "down-bow"
     if "trill" in s:
         return "trill"
+    if "mordent" in s:
+        return "inverted_mordent" if ("upper" in s or "invert" in s or "prall" in s) else "mordent"
+    if "turn" in s:
+        return "inverted_turn" if "invert" in s else "turn"
+    if "tremolo" in s:
+        return "tremolo"
+    if "arpeggio" in s or "arpeggiate" in s:
+        return "arpeggiate"
     return None
 
 
@@ -1340,9 +1441,11 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
         active_ts = (4, 4)
         measures_out: List[MeasureData] = []
         part_hairpins: List[HairpinSpan] = []
+        part_ottavas: List[OttavaSpan] = []
 
         # Open spanners across measures in this staff
         open_hairpin: Optional[Tuple[str, int, float, str]] = None
+        open_ottava: Optional[Tuple[str, int, int, float, str]] = None
         open_volta: Optional[VoltaBracket] = None
         slur_id_counter = 1
         pending_slur_starts: Dict[int, List[int]] = {}  # voice -> list of slur ids
@@ -1524,6 +1627,29 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                                     )
                                 )
                                 open_hairpin = None
+
+                        elif stype == "Ottava":
+                            if has_next and not has_prev:
+                                ot_el = child.find("Ottava")
+                                ot_sub = ((ot_el.findtext("subtype") if ot_el is not None else "8va") or "8va").strip().lower()
+                                ot_size = 15 if "15" in ot_sub else 8
+                                ot_kind = "up" if ("vb" in ot_sub or "mb" in ot_sub) else "down"
+                                ot_pl = "below" if ot_kind == "up" else "above"
+                                open_ottava = (ot_kind, ot_size, m_idx, beat_cursor, ot_pl)
+                            elif has_prev and not has_next and open_ottava is not None:
+                                okind, osize, sm, sb, opl = open_ottava
+                                part_ottavas.append(
+                                    OttavaSpan(
+                                        kind=okind,
+                                        size=osize,
+                                        start_measure=sm,
+                                        start_beat=sb,
+                                        end_measure=m_idx,
+                                        end_beat=beat_cursor,
+                                        placement=opl,
+                                    )
+                                )
+                                open_ottava = None
 
                         elif stype == "Volta":
                             if has_next and not has_prev:
@@ -1734,6 +1860,7 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
             measures=measures_out,
             brace_group=brace_group,
             hairpins=part_hairpins,
+            ottavas=part_ottavas,
         )
         _resolve_part_ties_and_slurs(pd)
         parsed_parts.append(pd)
@@ -1768,6 +1895,169 @@ def parse_score(path: Union[str, Path]) -> ParsedScore:
 # ---------------------------------------------------------------------------
 # MusicXML Export Helper (per-system slices from .musicxml/.mxl/.mscx/.mscz)
 # ---------------------------------------------------------------------------
+
+
+_STANDARD_MXML_DYNAMICS = frozenset(
+    {
+        "p", "pp", "ppp", "pppp", "ppppp", "pppppp",
+        "f", "ff", "fff", "ffff", "fffff", "ffffff",
+        "mp", "mf", "sf", "sfp", "sfpp", "fp",
+        "rf", "rfz", "sfz", "sffz", "fz", "n", "pf", "sfzp",
+    }
+)
+
+_ARTICULATION_TO_MXML: Dict[str, str] = {
+    "staccato": "staccato",
+    "accent": "accent",
+    "tenuto": "tenuto",
+    "staccatissimo": "staccatissimo",
+    "marcato": "strong-accent",
+    "strong-accent": "strong-accent",
+    "detached-legato": "detached-legato",
+    "detached_legato": "detached-legato",
+}
+
+_TECHNICAL_TO_MXML: Dict[str, str] = {
+    "up-bow": "up-bow",
+    "up_bow": "up-bow",
+    "down-bow": "down-bow",
+    "down_bow": "down-bow",
+}
+
+_ORNAMENT_TO_MXML: Dict[str, str] = {
+    "trill": "trill-mark",
+    "trill-mark": "trill-mark",
+    "mordent": "mordent",
+    "inverted_mordent": "inverted-mordent",
+    "inverted-mordent": "inverted-mordent",
+    "turn": "turn",
+    "inverted_turn": "inverted-turn",
+    "inverted-turn": "inverted-turn",
+}
+
+
+def _emit_direction_el(
+    parent: ET.Element,
+    kind: str,
+    payload: Any,
+    placement: str = "below",
+) -> None:
+    dir_el = ET.SubElement(parent, "direction")
+    if placement in ("above", "below"):
+        dir_el.set("placement", placement)
+    dt = ET.SubElement(dir_el, "direction-type")
+    if kind == "dynamics":
+        dyn_el = ET.SubElement(dt, "dynamics")
+        raw = str(payload).strip()
+        low = raw.lower()
+        if low in _STANDARD_MXML_DYNAMICS:
+            ET.SubElement(dyn_el, low)
+        else:
+            ET.SubElement(dyn_el, "other-dynamics").text = raw
+    elif kind == "wedge":
+        wtype, wnum = payload
+        w_el = ET.SubElement(dt, "wedge", type=str(wtype))
+        if wnum is not None:
+            w_el.set("number", str(wnum))
+    elif kind == "octave-shift":
+        otype, osize, onum = payload
+        o_el = ET.SubElement(dt, "octave-shift", type=str(otype), size=str(osize))
+        if onum is not None:
+            o_el.set("number", str(onum))
+    elif kind == "words":
+        ET.SubElement(dt, "words").text = str(payload)
+
+
+def _append_notations_el(
+    note_el: ET.Element,
+    tie_stop: bool = False,
+    tie_start: bool = False,
+    slur_stops: Optional[List[int]] = None,
+    slur_starts: Optional[List[int]] = None,
+    tuplet_pos: Optional[str] = None,
+    articulations: Optional[List[str]] = None,
+) -> None:
+    arts_in = articulations or []
+    mxml_arts: List[str] = []
+    mxml_tech: List[str] = []
+    mxml_orns: List[str] = []
+    tremolo_marks: List[str] = []
+    has_fermata = False
+    has_arpeggiate = False
+
+    for a in arts_in:
+        a_norm = a.strip().lower()
+        if a_norm in _ARTICULATION_TO_MXML:
+            tag = _ARTICULATION_TO_MXML[a_norm]
+            if tag not in mxml_arts:
+                mxml_arts.append(tag)
+        elif a_norm in _TECHNICAL_TO_MXML:
+            tag = _TECHNICAL_TO_MXML[a_norm]
+            if tag not in mxml_tech:
+                mxml_tech.append(tag)
+        elif a_norm in _ORNAMENT_TO_MXML:
+            tag = _ORNAMENT_TO_MXML[a_norm]
+            if tag not in mxml_orns:
+                mxml_orns.append(tag)
+        elif a_norm == "tremolo":
+            tremolo_marks.append("3")
+        elif a_norm.startswith("tremolo-"):
+            marks = a_norm.split("-", 1)[1].strip()
+            tremolo_marks.append(marks if marks.isdigit() else "3")
+        elif a_norm == "fermata":
+            has_fermata = True
+        elif a_norm == "arpeggiate":
+            has_arpeggiate = True
+
+    s_stops = slur_stops or []
+    s_starts = slur_starts or []
+    has_tuplet = tuplet_pos in ("start", "stop")
+
+    if not (
+        tie_stop
+        or tie_start
+        or s_stops
+        or s_starts
+        or has_tuplet
+        or mxml_arts
+        or mxml_tech
+        or mxml_orns
+        or tremolo_marks
+        or has_fermata
+        or has_arpeggiate
+    ):
+        return
+
+    not_el = ET.SubElement(note_el, "notations")
+    if tie_stop:
+        ET.SubElement(not_el, "tied", type="stop")
+    if tie_start:
+        ET.SubElement(not_el, "tied", type="start")
+    for sid in s_stops:
+        ET.SubElement(not_el, "slur", type="stop", number=str(sid))
+    for sid in s_starts:
+        ET.SubElement(not_el, "slur", type="start", number=str(sid))
+    if has_tuplet:
+        ET.SubElement(not_el, "tuplet", type=str(tuplet_pos), number="1")
+    if mxml_arts:
+        a_el = ET.SubElement(not_el, "articulations")
+        for tag in mxml_arts:
+            ET.SubElement(a_el, tag)
+    if mxml_tech:
+        t_el = ET.SubElement(not_el, "technical")
+        for tag in mxml_tech:
+            ET.SubElement(t_el, tag)
+    if mxml_orns or tremolo_marks:
+        o_el = ET.SubElement(not_el, "ornaments")
+        for tag in mxml_orns:
+            ET.SubElement(o_el, tag)
+        for marks in tremolo_marks:
+            tr_el = ET.SubElement(o_el, "tremolo", type="single")
+            tr_el.text = marks
+    if has_fermata:
+        ET.SubElement(not_el, "fermata")
+    if has_arpeggiate:
+        ET.SubElement(not_el, "arpeggiate")
 
 
 def export_score_to_musicxml(
@@ -1827,10 +2117,62 @@ def export_score_to_musicxml(
                             events=[RestEvent(duration_kind="whole", is_measure_rest=True, voice=1)],
                         )
                     )
+            slice_start = m_start
+            slice_end = m_start + len(meas_slice)
         else:
             meas_slice = list(part.measures)
+            slice_start = 0
+            slice_end = len(meas_slice)
+
+        # Precompute part-level hairpin & ottava direction anchors per relative measure index.
+        # Tuple format: (beat_div, order_prio, dir_kind, payload, placement)
+        # Priority at identical beat_div: 0 = stop spans, 1 = dynamics, 2 = start spans, 3 = tempos.
+        span_dirs_by_rel_m: Dict[int, List[Tuple[int, int, str, Any, str]]] = {}
+        if meas_slice:
+            for hp_idx, hp in enumerate(part.hairpins):
+                if hp.end_measure < slice_start or hp.start_measure >= slice_end:
+                    continue
+                wnum = (hp_idx % 6) + 1
+                if hp.start_measure < slice_start:
+                    s_rel, s_beat = 0, 0.0
+                else:
+                    s_rel, s_beat = hp.start_measure - slice_start, hp.start_beat
+                if hp.end_measure >= slice_end:
+                    e_rel = len(meas_slice) - 1
+                    e_ts = meas_slice[e_rel].time_sig
+                    e_beat = e_ts[0] * (4.0 / max(1, e_ts[1]))
+                else:
+                    e_rel, e_beat = hp.end_measure - slice_start, hp.end_beat
+                span_dirs_by_rel_m.setdefault(s_rel, []).append(
+                    (int(round(s_beat * divisions)), 2, "wedge", (hp.kind, wnum), hp.placement)
+                )
+                span_dirs_by_rel_m.setdefault(e_rel, []).append(
+                    (int(round(e_beat * divisions)), 0, "wedge", ("stop", wnum), hp.placement)
+                )
+
+            for ot_idx, ot in enumerate(getattr(part, "ottavas", [])):
+                if ot.end_measure < slice_start or ot.start_measure >= slice_end:
+                    continue
+                onum = (ot_idx % 6) + 1
+                if ot.start_measure < slice_start:
+                    s_rel, s_beat = 0, 0.0
+                else:
+                    s_rel, s_beat = ot.start_measure - slice_start, ot.start_beat
+                if ot.end_measure >= slice_end:
+                    e_rel = len(meas_slice) - 1
+                    e_ts = meas_slice[e_rel].time_sig
+                    e_beat = e_ts[0] * (4.0 / max(1, e_ts[1]))
+                else:
+                    e_rel, e_beat = ot.end_measure - slice_start, ot.end_beat
+                span_dirs_by_rel_m.setdefault(s_rel, []).append(
+                    (int(round(s_beat * divisions)), 2, "octave-shift", (ot.kind, ot.size, onum), ot.placement)
+                )
+                span_dirs_by_rel_m.setdefault(e_rel, []).append(
+                    (int(round(e_beat * divisions)), 0, "octave-shift", ("stop", ot.size, onum), ot.placement)
+                )
 
         for m_idx, meas in enumerate(meas_slice):
+            abs_m_idx = slice_start + m_idx
             m_num_out = (m_idx + 1) if measure_range is not None else meas.number
             m_el = ET.SubElement(part_el, "measure", number=str(m_num_out))
             if m_idx == 0 or meas.clef_change or meas.key_change or meas.time_change:
@@ -1854,15 +2196,60 @@ def export_score_to_musicxml(
                     if shift != 0:
                         ET.SubElement(c_el, "clef-octave-change").text = str(shift)
 
+            # Left barline: forward repeat and/or volta ending start
+            volta_start_here = False
+            volta_end_here = False
+            volta_num = "1"
+            if meas.volta is not None:
+                v_start = max(slice_start, meas.volta.start_measure)
+                v_end = min(slice_end - 1, meas.volta.end_measure)
+                volta_start_here = abs_m_idx == v_start
+                volta_end_here = abs_m_idx == v_end
+                v_digits = re.sub(r"[^0-9,]", "", meas.volta.text or "")
+                volta_num = v_digits or "1"
+
+            if meas.left_barline == "repeat_left" or volta_start_here:
+                bl_left = ET.SubElement(m_el, "barline", location="left")
+                if meas.left_barline == "repeat_left":
+                    ET.SubElement(bl_left, "bar-style").text = "heavy-light"
+                    ET.SubElement(bl_left, "repeat", direction="forward")
+                if volta_start_here and meas.volta is not None:
+                    end_el = ET.SubElement(bl_left, "ending", number=volta_num, type="start")
+                    end_el.text = meas.volta.text
+
+            # Collect all beat-anchored directions for this measure
+            meas_dirs: List[Tuple[int, int, str, Any, str]] = list(span_dirs_by_rel_m.get(m_idx, []))
+            for dyn in meas.dynamics:
+                if dyn.text and dyn.text.strip():
+                    meas_dirs.append(
+                        (int(round(dyn.beat_offset * divisions)), 1, "dynamics", dyn.text.strip(), dyn.placement)
+                    )
+            for tmp in meas.tempos:
+                if tmp.text and tmp.text.strip():
+                    meas_dirs.append(
+                        (int(round(tmp.beat_offset * divisions)), 3, "words", tmp.text.strip(), "above")
+                    )
+            meas_dirs.sort(key=lambda item: (item[0], item[1]))
+            dir_cursor = 0
+
+            def _flush_dirs_up_to(limit_div: int) -> None:
+                nonlocal dir_cursor
+                while dir_cursor < len(meas_dirs) and meas_dirs[dir_cursor][0] <= limit_div:
+                    _, _, d_kind, d_payload, d_pl = meas_dirs[dir_cursor]
+                    _emit_direction_el(m_el, d_kind, d_payload, d_pl)
+                    dir_cursor += 1
+
             # Empty measures must still carry a full-measure rest so downstream converters
             # preserve every barline 1:1 with the rendered system.
             full_meas_div = max(1, int(round(meas.time_sig[0] * (4.0 / max(1, meas.time_sig[1])) * divisions)))
             if not meas.events:
+                _flush_dirs_up_to(0)
                 n_el = ET.SubElement(m_el, "note")
                 r_el = ET.SubElement(n_el, "rest")
                 r_el.set("measure", "yes")
                 ET.SubElement(n_el, "duration").text = str(full_meas_div)
                 ET.SubElement(n_el, "voice").text = "1"
+                _flush_dirs_up_to(10**9)
             else:
                 # Group events by voice and track exact divisions cursor for clean <backup>/<forward>
                 voices = sorted({getattr(e, "voice", 1) for e in meas.events}) or [1]
@@ -1880,6 +2267,8 @@ def export_score_to_musicxml(
                                 fw = ET.SubElement(m_el, "forward")
                                 ET.SubElement(fw, "duration").text = str(target_div - cursor_div)
                                 cursor_div = target_div
+                            if v_pos == 0:
+                                _flush_dirs_up_to(cursor_div)
                             n_el = ET.SubElement(m_el, "note")
                             r_el = ET.SubElement(n_el, "rest")
                             if ev.is_measure_rest:
@@ -1907,6 +2296,11 @@ def export_score_to_musicxml(
                                     tm = ET.SubElement(n_el, "time-modification")
                                     ET.SubElement(tm, "actual-notes").text = str(ev.tuplet_actual)
                                     ET.SubElement(tm, "normal-notes").text = str(ev.tuplet_normal)
+                            _append_notations_el(
+                                n_el,
+                                tuplet_pos=ev.tuplet_pos if (ev.tuplet_actual and ev.tuplet_normal) else None,
+                                articulations=ev.articulations,
+                            )
                             cursor_div += dur_div
                         elif isinstance(ev, NoteEvent):
                             if not ev.is_grace:
@@ -1915,6 +2309,8 @@ def export_score_to_musicxml(
                                     fw = ET.SubElement(m_el, "forward")
                                     ET.SubElement(fw, "duration").text = str(target_div - cursor_div)
                                     cursor_div = target_div
+                            if v_pos == 0:
+                                _flush_dirs_up_to(cursor_div)
                             dur_div = max(1, int(round(ev.beats * divisions))) if not ev.is_grace else 0
                             for h_i, step in enumerate(ev.staff_steps):
                                 n_el = ET.SubElement(m_el, "note")
@@ -1936,24 +2332,66 @@ def export_score_to_musicxml(
                                 ET.SubElement(pitch_el, "octave").text = str(octave)
                                 if not ev.is_grace:
                                     ET.SubElement(n_el, "duration").text = str(dur_div)
+                                has_tie_stop = h_i < len(ev.tie_stops) and bool(ev.tie_stops[h_i])
+                                has_tie_start = h_i < len(ev.tie_starts) and bool(ev.tie_starts[h_i])
+                                if has_tie_stop:
+                                    ET.SubElement(n_el, "tie", type="stop")
+                                if has_tie_start:
+                                    ET.SubElement(n_el, "tie", type="start")
                                 ET.SubElement(n_el, "voice").text = str(v)
                                 ET.SubElement(n_el, "type").text = ev.duration_kind
                                 for _ in range(ev.dots):
                                     ET.SubElement(n_el, "dot")
                                 acc = ev.accidentals[h_i] if h_i < len(ev.accidentals) else None
                                 if acc and acc in acc_to_mxml:
-                                    ET.SubElement(n_el, "accidental").text = acc_to_mxml[acc]
+                                    acc_el = ET.SubElement(n_el, "accidental")
+                                    acc_el.text = acc_to_mxml[acc]
+                                    if h_i < len(ev.courtesy_accidentals) and ev.courtesy_accidentals[h_i]:
+                                        acc_el.set("parentheses", "yes")
+                                        acc_el.set("cautionary", "yes")
                                 if ev.tuplet_actual and ev.tuplet_normal and not ev.is_grace:
                                     tm = ET.SubElement(n_el, "time-modification")
                                     ET.SubElement(tm, "actual-notes").text = str(ev.tuplet_actual)
                                     ET.SubElement(tm, "normal-notes").text = str(ev.tuplet_normal)
+                                _append_notations_el(
+                                    n_el,
+                                    tie_stop=has_tie_stop,
+                                    tie_start=has_tie_start,
+                                    slur_stops=ev.slur_stops if h_i == 0 else None,
+                                    slur_starts=ev.slur_starts if h_i == 0 else None,
+                                    tuplet_pos=(
+                                        ev.tuplet_pos
+                                        if (h_i == 0 and ev.tuplet_actual and ev.tuplet_normal and not ev.is_grace)
+                                        else None
+                                    ),
+                                    articulations=ev.articulations if h_i == 0 else None,
+                                )
+                                if h_i == 0 and ev.lyrics:
+                                    for vno, l_txt in ev.lyrics:
+                                        lyr_el = ET.SubElement(n_el, "lyric", number=str(vno))
+                                        if l_txt.endswith("-") and len(l_txt) > 1:
+                                            ET.SubElement(lyr_el, "syllabic").text = "begin"
+                                            ET.SubElement(lyr_el, "text").text = l_txt[:-1]
+                                        else:
+                                            ET.SubElement(lyr_el, "syllabic").text = "single"
+                                            ET.SubElement(lyr_el, "text").text = l_txt
                             if not ev.is_grace:
                                 cursor_div += dur_div
+                    if v_pos == 0:
+                        _flush_dirs_up_to(10**9)
                     prev_cursor_div = cursor_div
 
-            if meas.barline in bar_style_map:
+            # Right barline: repeat backward, double/final bar-style, and/or volta ending stop
+            if meas.barline == "repeat_right" or meas.barline in bar_style_map or volta_end_here:
                 bl_el = ET.SubElement(m_el, "barline", location="right")
-                ET.SubElement(bl_el, "bar-style").text = bar_style_map[meas.barline]
+                if meas.barline == "repeat_right":
+                    ET.SubElement(bl_el, "bar-style").text = "light-heavy"
+                    ET.SubElement(bl_el, "repeat", direction="backward")
+                elif meas.barline in bar_style_map:
+                    ET.SubElement(bl_el, "bar-style").text = bar_style_map[meas.barline]
+                if volta_end_here and meas.volta is not None:
+                    e_type = "stop" if meas.volta.closed_right else "discontinue"
+                    ET.SubElement(bl_el, "ending", number=volta_num, type=e_type)
 
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)

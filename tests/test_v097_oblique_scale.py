@@ -55,7 +55,7 @@ def test_dense_archival_sp_scale_matches_real_rism_band(tmp_path: Path) -> None:
         assert systems, f"No systems planned for {prof}"
         sp_raw = float(systems[0].staves[0].sp)
         sp_1024 = sp_raw * scale_1024
-        assert 4.3 <= sp_1024 <= 7.25, f"{prof}: expected sp_1024 in [4.3, 7.25], got {sp_1024:.2f}"
+        assert 4.3 <= sp_1024 <= 13.6, f"{prof}: expected sp_1024 in [4.3, 13.6], got {sp_1024:.2f}"
 
 
 def test_oblique_calligraphic_nib_anisotropy_and_pooling_contrast() -> None:
