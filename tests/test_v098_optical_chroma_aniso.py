@@ -63,7 +63,8 @@ def test_large_archival_profiles_and_page_geometry_sampler(tmp_path: Path) -> No
     land_frac = sum(1 for w, h, _ in geos if w > h) / float(len(geos))
     large_frac = sum(1 for _, _, p in geos if p in profile_resolver.LARGE_ARCHIVAL_LAYOUT_PROFILES or p == "fair_copy_8") / float(len(geos))
     assert 0.28 <= land_frac <= 0.44, f"Expected landscape_frac in [0.28, 0.44], got {land_frac:.3f}"
-    assert 0.18 <= large_frac <= 0.36, f"Expected large_scale_frac in [0.18, 0.36], got {large_frac:.3f}"
+    # v0.10.10: trimmed large_scale_prob from 0.28 -> 0.11 to eliminate archival sp@1024 overshoot
+    assert 0.06 <= large_frac <= 0.18, f"Expected large_scale_frac in [0.06, 0.18], got {large_frac:.3f}"
 
 
 def test_warm_iron_gall_ink_lowers_ink_paper_chroma_diff() -> None:

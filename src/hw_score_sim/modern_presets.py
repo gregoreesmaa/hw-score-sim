@@ -373,7 +373,10 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
     out["slant_deg"] = round(float(np.clip(out["slant_deg"] + rng.uniform(-6.0, 4.0), -10.0, 14.0)), 2)
     out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(0.84, 1.16), 0.72, 1.55)), 3)
     out["wobble_px"] = round(float(np.clip(out["wobble_px"] * rng.uniform(0.80, 1.28), 0.35, 1.60)), 3)
-    out["optical_sensor_grain"] = round(float(rng.uniform(0.0125, 0.0165)), 4)
+    out["optical_sensor_grain"] = round(float(rng.uniform(0.0060, 0.0245)), 4)
+    out["paper_grain"] = round(float(np.clip(out.get("paper_grain", 0.045) * rng.uniform(0.55, 1.65), 0.018, 0.110)), 4)
+    out["paper_mottle"] = round(float(np.clip(out.get("paper_mottle", 0.040) * rng.uniform(0.55, 1.65), 0.015, 0.125)), 4)
+    out["inter_system_gap_jitter"] = round(float(rng.uniform(0.04, 0.12)), 4)
 
     # Morphological & structural archetype jitter (v0.10.9)
     out["notehead_aspect"] = round(float(rng.uniform(0.60, 1.50)), 3)

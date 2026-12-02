@@ -18,6 +18,7 @@ from . import _substrate_cal
 
 
 RGBLike = Union[np.ndarray, Sequence[float]]
+MAX_POLYLINE_PTS: int = 8192
 
 
 def _normalize_rgb(rgb: RGBLike) -> np.ndarray:
@@ -76,7 +77,7 @@ def _generate_paper_tooth(rng: np.random.Generator, tile_size: int = 256) -> np.
     a_full = a_horiz[ay0, :] * (1.0 - fay[:, None]) + a_horiz[ay1, :] * fay[:, None]
 
     fine = rng.random((tile_size, tile_size), dtype=np.float32)
-    tooth = 0.36 * c_full + 0.40 * a_full + 0.24 * fine
+    tooth = 0.42 * c_full + 0.46 * a_full + 0.12 * fine
     return np.clip(tooth, 0.0, 1.0).astype(np.float32)
 
 
@@ -272,16 +273,29 @@ def _polyline_grad(pts: np.ndarray) -> np.ndarray:
     return g
 
 
-def _resample_polyline(pts: np.ndarray, step_px: float) -> tuple[np.ndarray, np.ndarray, float]:
+def _resample_polyline(
+    pts: np.ndarray, step_px: float, max_pts: int = MAX_POLYLINE_PTS
+) -> tuple[np.ndarray, np.ndarray, float]:
     """Resample a polyline at approximately uniform arc-length intervals.
+
+    Filters non-finite points and caps output length at ``max_pts`` so runaway
+    coordinates can never trigger OOM allocations.
 
     Returns (resampled_pts (M, 2), t_norm (M,) in [0, 1], total_len).
     """
+    finite = np.all(np.isfinite(pts), axis=1)
+    if not np.all(finite):
+        pts = pts[finite]
+    if len(pts) == 0:
+        return np.zeros((0, 2), dtype=np.float64), np.zeros(0, dtype=np.float64), 0.0
+    if len(pts) == 1:
+        return pts[:1].copy(), np.zeros(1, dtype=np.float64), 0.0
+
     diffs = np.diff(pts, axis=0)
     seg_lens = np.hypot(diffs[:, 0], diffs[:, 1])
     cum = np.concatenate(([0.0], np.cumsum(seg_lens)))
     total_len = float(cum[-1])
-    if total_len < 1e-6:
+    if not math.isfinite(total_len) or total_len < 1e-6:
         return pts[:1].copy(), np.zeros(1, dtype=np.float64), 0.0
 
     # Remove zero-length consecutive duplicates for clean interpolation.
@@ -291,7 +305,9 @@ def _resample_polyline(pts: np.ndarray, step_px: float) -> tuple[np.ndarray, np.
     if len(pts_clean) < 2:
         return pts[:1].copy(), np.zeros(1, dtype=np.float64), 0.0
 
-    n_steps = max(2, int(math.ceil(total_len / max(0.35, step_px))) + 1)
+    cap = max(2, int(max_pts))
+    raw_steps = int(math.ceil(total_len / max(0.35, step_px))) + 1
+    n_steps = min(cap, max(2, raw_steps))
     s_eval = np.linspace(0.0, total_len, n_steps)
     rx = np.interp(s_eval, cum_clean, pts_clean[:, 0])
     ry = np.interp(s_eval, cum_clean, pts_clean[:, 1])
@@ -442,13 +458,20 @@ def _stamp_discs_to_canvas(
     nib_angle_rad: float = 0.0,
     ink_mass: float = 0.0,
     ink_granulation: float = 0.24,
-    ink_shoulder: float = 2.75,
+    ink_shoulder: float = 3.00,
     ink_pooling: Optional[float] = None,
 ) -> None:
     """Rasterize variable-radius anti-aliased discs (or chisel-nib footprints) into a local bbox and blend."""
     if len(xs) == 0:
         return
-    valid = (alphas > 1e-4) & (radii > 1e-3)
+    valid = (
+        np.isfinite(xs)
+        & np.isfinite(ys)
+        & np.isfinite(radii)
+        & np.isfinite(alphas)
+        & (alphas > 1e-4)
+        & (radii > 1e-3)
+    )
     if not np.any(valid):
         return
     if not np.all(valid):
@@ -458,6 +481,34 @@ def _stamp_discs_to_canvas(
         alphas = alphas[valid]
         if pool_strengths is not None:
             pool_strengths = pool_strengths[valid]
+
+    # Drop discs completely outside the canvas (+ generous margin) and cap runaway disc counts.
+    max_r_est = float(np.clip(np.max(radii), 0.0, 256.0))
+    margin_c = max_r_est + 12.0
+    in_bounds = (
+        (xs >= -margin_c)
+        & (xs <= float(canvas.width) + margin_c)
+        & (ys >= -margin_c)
+        & (ys <= float(canvas.height) + margin_c)
+    )
+    if not np.any(in_bounds):
+        return
+    if not np.all(in_bounds):
+        xs = xs[in_bounds]
+        ys = ys[in_bounds]
+        radii = radii[in_bounds]
+        alphas = alphas[in_bounds]
+        if pool_strengths is not None:
+            pool_strengths = pool_strengths[in_bounds]
+
+    if len(xs) > MAX_POLYLINE_PTS:
+        idx_sub = np.linspace(0, len(xs) - 1, MAX_POLYLINE_PTS, dtype=np.intp)
+        xs = xs[idx_sub]
+        ys = ys[idx_sub]
+        radii = radii[idx_sub]
+        alphas = alphas[idx_sub]
+        if pool_strengths is not None:
+            pool_strengths = pool_strengths[idx_sub]
 
     n_discs = len(xs)
     max_r = float(np.max(radii))
@@ -663,11 +714,13 @@ def _stamp_discs_to_canvas(
         )
         local_ink = ink_rgb[None, None, :] * darken[..., None]
         if gran_f > 1e-4 and tooth is not None:
-            # Zero-mean porous pigment granulation + fiber-coupled edge micro-roughness:
-            # wet ink settles darker in fiber valleys and slightly lighter on fiber ridges.
+            # Zero-mean porous pigment granulation weighted toward the stroke core so ink
+            # texture stays rich inside strokes without serrating binary outer perimeters.
             tooth_c = tooth - np.float32(0.5)
+            core_g = np.clip((patch - np.float32(0.18)) * np.float32(1.45), np.float32(0.0), np.float32(1.0))
+            edge_safe_w = np.float32(0.32) + np.float32(0.68) * core_g
             local_ink = local_ink + tooth_c[..., None] * np.float32(0.28 * gran_f)
-            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.32 * gran_f) * tooth_c)
+            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.20 * gran_f) * edge_safe_w * tooth_c)
         if pool_f > 1e-4 and cap_pool is not None:
             # Smooth pre-PSF 8-14 px quill-ink concentration variation inside dark strokes
             # (survives 7-tap optical PSF and 2x downscale without injecting HF pixel noise),
@@ -749,8 +802,9 @@ def draw_calligraphic_polyline(
     wobble_px = float(style.get("wobble_px", 0.7))
     tremor_px = float(style.get("tremor_px", 0.25))
     if kind == "beam":
-        wobble_px *= 0.65
-        tremor_px *= 0.6
+        wobble_px *= 0.60
+        tremor_px *= 0.45
+        grain_strength *= 0.65
     elif kind == "stem":
         wobble_px *= 0.85
 
@@ -862,7 +916,7 @@ def draw_calligraphic_polyline(
 
     ink_feather = float(np.clip(style.get("ink_feather", 0.0), 0.0, 1.0))
     ink_granulation = float(np.clip(style.get("ink_granulation", 0.24), 0.0, 1.0))
-    ink_shoulder = float(np.clip(style.get("ink_shoulder", 2.75), 0.0, 3.6))
+    ink_shoulder = float(np.clip(style.get("ink_shoulder", 3.00), 0.0, 3.6))
     if "ink_pooling" in style:
         ink_pooling = float(np.clip(style["ink_pooling"], 0.0, 1.0))
     else:
@@ -1026,7 +1080,7 @@ def draw_staff_line(
         d_noise = _smooth_1d_noise(rng, n, max(5, int(n / 12.0) + 2))
         u_noise = 1.0 / (1.0 + np.exp(-1.5 * d_noise))
         drop_scale = np.clip((u_noise - ink_dropout * 0.65) / max(0.15, ink_dropout * 0.55 + 0.15), 0.0, 1.0)
-        col_alpha = ((1.0 - ink_dropout * 0.75) + (ink_dropout * 0.75) * drop_scale).astype(np.float32)
+        col_alpha = ((1.0 - ink_dropout * 0.62) + (ink_dropout * 0.62) * drop_scale).astype(np.float32)
 
     lr_fade = float(np.clip(style.get("staff_lr_fade", 0.0), -0.35, 0.55))
     if abs(lr_fade) > 1e-4:

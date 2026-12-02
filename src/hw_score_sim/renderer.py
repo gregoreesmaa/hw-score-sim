@@ -357,7 +357,9 @@ def layout_score_pages(
             )
             sys_idx += 1
             active_sys_count += 1
-            y_cursor += system_h + inter_system_gap
+            gap_jit = float(np.clip(style.get("inter_system_gap_jitter", 0.0), 0.0, 0.25))
+            step_gap = inter_system_gap * (rng.uniform(1.0 - gap_jit, 1.0 + gap_jit) if gap_jit > 1e-4 else 1.0)
+            y_cursor += system_h + step_gap
 
             # Optional inter-system unused pre-ruled staff in historical_clean mode
             if (
@@ -1103,31 +1105,38 @@ def _draw_page_furniture(
         )
         _draw_handwritten_text(canvas, stroke_engine, "MEDIUM SWING", page_w * 0.74, top_y + sp0 * 1.4, sp0 * 0.95, ink_rgb, style, np_rng, bold=True)
     elif mode == "baroque_archival_folio":
-        sz = sp0 * 1.65
+        sz = sp0 * float(np_rng.uniform(1.45, 1.85))
         est_w = len(title) * sz * 0.52
-        tx = max(page_w * 0.12, 0.5 * (page_w - est_w))
-        _draw_handwritten_text(canvas, stroke_engine, title, tx, top_y, sz, ink_rgb, style, np_rng, italic=True)
-        _draw_handwritten_text(canvas, stroke_engine, "fol. 4r", page_w * 0.86, top_y - sp0 * 0.2, sp0 * 0.95, ink_rgb, style, np_rng, italic=True)
+        tx = max(page_w * 0.10, 0.5 * (page_w - est_w) + float(np_rng.uniform(-0.04, 0.04)) * page_w)
+        ty = top_y + float(np_rng.uniform(-0.35, 0.35)) * sp0
+        _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True)
+        fol_num = int(np_rng.integers(1, 36))
+        fol_side = "r" if float(np_rng.random()) < 0.5 else "v"
+        _draw_handwritten_text(canvas, stroke_engine, f"fol. {fol_num}{fol_side}", page_w * float(np_rng.uniform(0.83, 0.89)), ty - sp0 * 0.2, sp0 * 0.95, ink_rgb, style, np_rng, italic=True)
     elif mode == "orchestral_conductor_part":
         _draw_handwritten_text(canvas, stroke_engine, "FULL SCORE", page_w * 0.08, top_y, sp0 * 1.4, ink_rgb, style, np_rng, bold=True)
         _draw_handwritten_text(canvas, stroke_engine, title, page_w * 0.36, top_y, sp0 * 1.5, ink_rgb, style, np_rng, bold=True)
-        _draw_handwritten_text(canvas, stroke_engine, "1", page_w * 0.90, top_y, sp0 * 1.2, ink_rgb, style, np_rng, bold=True)
+        _draw_handwritten_text(canvas, stroke_engine, str(int(np_rng.integers(1, 24))), page_w * 0.90, top_y, sp0 * 1.2, ink_rgb, style, np_rng, bold=True)
     elif mode == "student_homework_sheet":
         _draw_handwritten_text(canvas, stroke_engine, "Ex. 4", page_w * 0.11, top_y, sp0 * 1.35, ink_rgb, style, np_rng)
         _draw_handwritten_text(canvas, stroke_engine, "10/14", page_w * 0.84, top_y, sp0 * 1.15, ink_rgb, style, np_rng)
     elif mode == "classical_fair_copy_header":
-        sz = sp0 * 1.75
+        sz = sp0 * float(np_rng.uniform(1.55, 1.95))
         est_w = len(title) * sz * 0.52
-        tx = max(page_w * 0.10, 0.5 * (page_w - est_w))
-        end_x = _draw_handwritten_text(canvas, stroke_engine, title, tx, top_y, sz, ink_rgb, style, np_rng, italic=True)
+        tx = max(page_w * 0.09, 0.5 * (page_w - est_w) + float(np_rng.uniform(-0.04, 0.04)) * page_w)
+        ty = top_y + float(np_rng.uniform(-0.35, 0.35)) * sp0
+        end_x = _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True)
         for dy in (0.35 * sp0, 0.58 * sp0):
             stroke_engine.draw_calligraphic_polyline(
-                canvas, np.array([[tx, top_y + dy], [end_x, top_y + dy]], dtype=np.float64),
+                canvas, np.array([[tx, ty + dy], [end_x, ty + dy]], dtype=np.float64),
                 ink_rgb, max(0.85, sp0 * 0.09), style, kind="annotation",
             )
-        _draw_handwritten_text(canvas, stroke_engine, "Op. 27", page_w * 0.84, top_y + sp0 * 1.2, sp0 * 1.0, ink_rgb, style, np_rng, italic=True)
+        op_lbl = f"Op. {int(np_rng.integers(1, 88))}" if float(np_rng.random()) < 0.6 else f"No. {int(np_rng.integers(1, 24))}"
+        _draw_handwritten_text(canvas, stroke_engine, op_lbl, page_w * float(np_rng.uniform(0.81, 0.87)), ty + sp0 * 1.1, sp0 * 1.0, ink_rgb, style, np_rng, italic=True)
     elif mode == "minimal_running_folio":
-        _draw_handwritten_text(canvas, stroke_engine, "- 3 -", page_w * 0.47, top_y, sp0 * 1.1, ink_rgb, style, np_rng)
+        pg_num = int(np_rng.integers(1, 64))
+        fx = float(np_rng.uniform(0.44, 0.52)) if float(np_rng.random()) < 0.65 else float(np_rng.uniform(0.84, 0.90))
+        _draw_handwritten_text(canvas, stroke_engine, f"- {pg_num} -", page_w * fx, top_y + float(np_rng.uniform(-0.3, 0.3)) * sp0, sp0 * 1.05, ink_rgb, style, np_rng)
 
 
 # ---------------------------------------------------------------------------
@@ -1492,8 +1501,12 @@ def _apply_optical_scanner_mtf(
         delta = np.zeros((h_b, w_b), dtype=np.float32)
         if gs > 1e-5:
             noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-            # Pure 1-2 px post-PSF paper micro-grain (v0.10.9 HF lift: 2.05) + ink-coupled fine grain
-            amp_fine = np.float32(gs) * (np.float32(2.05) * paper_w + np.float32(2.73) * ink_w)
+            # Per-page multi-scanner 2D paper FFT radial-slope & HF rolloff diversity (v0.10.10):
+            # vary the balance of 1px sensor noise, 2px micro-fiber, and 4px cotton tooth per page.
+            w_hf1 = float(rng.uniform(1.45, 2.75))
+            w_t2 = float(rng.uniform(0.12, 0.85))
+            w_t4 = float(rng.uniform(0.06, 0.55))
+            amp_fine = np.float32(gs) * (np.float32(w_hf1) * paper_w + np.float32(2.65) * ink_w)
             # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
             # preserves macro block-level ink luminance uniformity while matching authentic quill drying grain.
             b4 = layout_quirks._bilinear_upsample(
@@ -1519,8 +1532,10 @@ def _apply_optical_scanner_mtf(
                 w_b,
             )
             t2 = t2 - np.float32(t2.mean())
-            amp_t2 = np.float32(gs * 0.18) * paper_w
-            delta = delta + noise * amp_fine + ink_blotch * amp_pool + t2 * amp_t2
+            amp_t2 = np.float32(gs * w_t2) * paper_w
+            t4 = b4 - np.float32(b4.mean())
+            amp_t4 = np.float32(gs * w_t4) * paper_w
+            delta = delta + noise * amp_fine + ink_blotch * amp_pool + t2 * amp_t2 + t4 * amp_t4
         if lw > 1e-6:
             # Faint 1D horizontal laid-wire anisotropy on archival rag paper (near-zero on crisp modern stationery)
             wy = rng.standard_normal((max(4, h_b // 2), max(2, w_b // 48))).astype(np.float32)
@@ -2731,11 +2746,21 @@ def render_score_handwritten(
         if psf_cfg is not None:
             psf_sigma = float(psf_cfg)
         elif is_hairline:
-            psf_sigma = float(mtf_rng.uniform(0.48, 0.62))
+            psf_sigma = float(mtf_rng.uniform(0.42, 0.70))
         else:
-            psf_sigma = float(mtf_rng.uniform(0.62, 0.74))
+            psf_sigma = float(mtf_rng.uniform(0.46, 0.90))
         grain_cfg = style.get("optical_sensor_grain")
-        sensor_grain = float(grain_cfg) if grain_cfg is not None else float(mtf_rng.uniform(0.0125, 0.0175))
+        if grain_cfg is not None:
+            sensor_grain = float(grain_cfg)
+        else:
+            # Multi-scanner sensor grain distribution (clean flatbed / mid library / grainy archival)
+            u_gmix = float(mtf_rng.random())
+            if u_gmix < 0.30:
+                sensor_grain = float(mtf_rng.uniform(0.0055, 0.0115))
+            elif u_gmix < 0.75:
+                sensor_grain = float(mtf_rng.uniform(0.0115, 0.0195))
+            else:
+                sensor_grain = float(mtf_rng.uniform(0.0195, 0.0275))
         lw_cfg = style.get("optical_laid_wire_amp")
         if lw_cfg is not None:
             laid_wire_amp = float(np.clip(lw_cfg, 0.0, 0.025))
@@ -2743,13 +2768,14 @@ def render_score_handwritten(
             mottle_v = float(np.clip(style.get("paper_mottle", 0.08), 0.0, 0.35))
             grain_v = float(np.clip(style.get("paper_grain", 0.02), 0.0, 0.12))
             arch_frac = float(np.clip((mottle_v - 0.035) / 0.065, 0.0, 1.0))
-            laid_wire_amp = float(arch_frac * (0.0132 + 0.0035 * min(1.0, grain_v / 0.04)))
+            lw_page_var = float(mtf_rng.uniform(0.65, 1.40))
+            laid_wire_amp = float(np.clip(arch_frac * (0.0125 + 0.0038 * min(1.0, grain_v / 0.04)) * lw_page_var, 0.0, 0.025))
         cb_cfg = style.get("optical_capillary_bleed")
         if cb_cfg is not None:
             cap_bleed = float(np.clip(cb_cfg, 0.0, 0.55))
         else:
             is_modern = str(style.get("era", "")) == "modern_20c_21c" or bool(style.get("modern_preset"))
-            cap_bleed = 0.14 if is_modern else 0.15
+            cap_bleed = float(mtf_rng.uniform(0.14, 0.21)) if is_modern else float(mtf_rng.uniform(0.16, 0.23))
         if psf_sigma > 1e-3 or sensor_grain > 1e-5 or laid_wire_amp > 1e-6 or cap_bleed > 1e-4:
             _apply_optical_scanner_mtf(
                 canvas.buf,
