@@ -212,6 +212,7 @@ def layout_score_pages(
         bars_per_sys_default = 4 if n_staves >= 2 else 5
     bar_width_var = float(style.get("bar_width_var", 0.12))
     prerule_prob = float(style.get("blank_prerule_prob", 0.0))
+    prerule_fill_page = bool(prerule_prob > 0.0 and rng.random() < prerule_prob)
     est_systems = max(2, int(math.ceil(max(1, total_measures) / float(bars_per_sys_default))))
 
     systems: List[SystemLayout] = []
@@ -386,32 +387,9 @@ def layout_score_pages(
                         break
                 else:
                     break
-            elif prerule_prob > 0.0 and rng.random() < prerule_prob:
-                staves = [
-                    StaffLayout(
-                        part_index=0,
-                        part_name="blank",
-                        brace_group=None,
-                        x_left=x_left,
-                        x_right=x_right,
-                        y_center=y_cursor,
-                        sp=sp,
-                    )
-                ]
-                systems.append(
-                    SystemLayout(
-                        system_index=sys_idx,
-                        measure_start=0,
-                        measure_end=0,
-                        x_left=x_left,
-                        x_right=x_right,
-                        bar_x_bounds=[],
-                        staves=staves,
-                        is_blank_prerule=True,
-                    )
-                )
-                sys_idx += 1
-                y_cursor += staff_h + inter_system_gap
+            elif prerule_fill_page:
+                if not _append_blank_staff():
+                    break
             else:
                 break
 
@@ -1582,12 +1560,12 @@ def _apply_optical_scanner_mtf(
         delta = np.zeros((h_b, w_b), dtype=np.float32)
         if gs > 1e-5:
             noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
-            # Crisp post-PSF CCD/paper HF micro-tooth with trimmed mid-frequency paper bulge (v0.10.14):
-            # lifts bg_fft_hf_rolloff & paper_grain_aniso while raising ink-to-paper micro-variance coupling.
-            w_hf1 = float(rng.uniform(1.80, 2.75))
-            w_t2 = float(rng.uniform(0.03, 0.18))
-            w_t4 = float(rng.uniform(0.01, 0.07))
-            w_ink_hf = float(rng.uniform(3.65, 4.35))
+            # Crisp post-PSF CCD/paper HF micro-tooth with trimmed mid-frequency paper bulge (v0.10.15):
+            # lifts bg_fft_hf_rolloff & paper_grain_aniso while preserving ink-to-paper micro-variance coupling.
+            w_hf1 = float(rng.uniform(1.80, 2.70))
+            w_t2 = float(rng.uniform(0.02, 0.14))
+            w_t4 = float(rng.uniform(0.005, 0.05))
+            w_ink_hf = float(rng.uniform(3.75, 4.45))
             amp_paper_hf = np.float32(gs * w_hf1) * paper_w
             amp_ink_hf = np.float32(gs * w_ink_hf) * ink_w
             # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
@@ -1618,12 +1596,26 @@ def _apply_optical_scanner_mtf(
             amp_t2 = np.float32(gs * w_t2) * paper_w
             t4 = b4 - np.float32(b4.mean())
             amp_t4 = np.float32(gs * w_t4) * paper_w
-            # Unit-variance 2-tap horizontal CCD scanline / paper-fiber correlation (zero mid-frequency bloat):
-            # lifts paper_grain_aniso (pdy > pdx) while keeping pure HF rolloff power.
+            # Unit-variance vertically-high-passed horizontal CCD scanline / paper-fiber tooth (v0.10.15):
+            # zero mid-frequency vertical bulge, pure Nyquist vertical HF + 3-4px horizontal scanline correlation
+            # at 1024px -> simultaneously lifts bg_fft_hf_rolloff, paper_grain_aniso, and bg_fft_hv_aniso.
             if lw > 1e-6:
-                a_h = float(rng.uniform(0.20, 0.38))
-                norm_h = np.float32(1.0 / math.sqrt((1.0 - a_h) ** 2 + a_h ** 2))
-                paper_hf = (np.float32(1.0 - a_h) * noise + np.float32(a_h) * np.roll(noise, 1, axis=1)) * norm_h
+                raw_sc = rng.standard_normal((max(4, h_b // 2), max(4, w_b // 8))).astype(np.float32)
+                raw_sc_hp = raw_sc - np.float32(0.5) * (
+                    np.roll(raw_sc, 1, axis=0) + np.roll(raw_sc, -1, axis=0)
+                )
+                n_sc = layout_quirks._bilinear_upsample(raw_sc_hp, h_b, w_b)
+                n_sc = n_sc - np.float32(n_sc.mean())
+                n_sc_sd = float(n_sc.std())
+                if n_sc_sd > 1e-6:
+                    n_sc = n_sc * np.float32(1.0 / n_sc_sd)
+                lw_scale = float(np.clip(lw / 0.011, 0.55, 1.15))
+                w_sc = float(np.clip(rng.uniform(0.14, 0.28) * lw_scale, 0.10, 0.34))
+                w_iso = float(math.sqrt(max(0.05, 1.0 - w_sc * w_sc)))
+                noise_h = (np.float32(0.76) * noise + np.float32(0.24) * np.roll(noise, 1, axis=1)) * np.float32(
+                    1.0 / math.sqrt(0.76 ** 2 + 0.24 ** 2)
+                )
+                paper_hf = np.float32(w_iso) * noise_h + np.float32(w_sc) * n_sc
             else:
                 paper_hf = noise
             delta = delta + paper_hf * amp_paper_hf + noise * amp_ink_hf + ink_blotch * amp_pool + t2 * amp_t2 + t4 * amp_t4
@@ -2969,8 +2961,8 @@ def render_score_handwritten(
             grain_v = float(np.clip(style.get("paper_grain", 0.02), 0.0, 0.12))
             arch_frac = float(np.clip((mottle_v - 0.035) / 0.065, 0.0, 1.0))
             # Subtle horizontal scanner-carriage / machine-paper fiber anisotropy baseline on 20c/21c scans,
-            # ramping up to full laid-wire ribbing on aged archival rag paper (v0.10.13).
-            aniso_base = 0.58 + 0.42 * arch_frac
+            # ramping up to full laid-wire ribbing on aged archival rag paper (v0.10.15).
+            aniso_base = 0.68 + 0.32 * arch_frac
             lw_page_var = float(mtf_rng.uniform(0.60, 1.65))
             laid_wire_amp = float(
                 np.clip(aniso_base * (0.0125 + 0.0042 * min(1.0, grain_v / 0.04)) * lw_page_var, 0.0, 0.025)

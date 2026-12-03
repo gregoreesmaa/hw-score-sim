@@ -498,7 +498,11 @@ def apply_dense_landscape_profile(
     out["page_skew_drift_px"] = 0.0
     out["final_system_short_frac"] = 1.0
     out["paper_border_mode"] = "none"
+    # Never draw modern 3-hole punch / wire-spiral rings on 18c-19c archival leaves (v0.10.15)
+    out["paper_binding_mode"] = "none"
     out["dog_ear_prob"] = 0.0  # avoid painting corner fold over dark scanner-bed border
+    if "omit_cont_header_prob" not in style or style.get("omit_cont_header_prob") is None:
+        out["omit_cont_header_prob"] = 0.50
 
     if clean_paper:
         out["scanner_margin_frac"] = 0.0
@@ -929,7 +933,13 @@ def apply_dense_archival_profile(
         else:
             out["page_furniture_mode"] = "none"
     out["paper_border_mode"] = "none"
+    # Never draw modern 3-hole punch / wire-spiral rings on 18c-19c archival leaves (v0.10.15)
+    out["paper_binding_mode"] = "none"
     out["dog_ear_prob"] = 0.0
+    # Plan-09 T4 omitted-clef realism: dense multi-staff archival layouts omit redundant
+    # opening clefs/keys on System 2+ at realistic historical rates unless explicitly overridden.
+    if "omit_cont_header_prob" not in style or style.get("omit_cont_header_prob") is None:
+        out["omit_cont_header_prob"] = 0.65 if prof_name.startswith("dense_") else 0.35
 
     # Enable in-bar crossouts (0.06-0.20) on non-fair-copy draft/sketch archival regimes
     is_fair_copy = prof_name == "fair_copy_8" or "fair_copy" in name.lower()
@@ -1076,22 +1086,22 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         warm_g = max(0.055, warm_r - 0.004 * u_ig)
         warm_b = max(0.050, warm_g - 0.004 * u_ib)
     else:
-        eff_ink_warmth = float(np.clip(0.32 * ink_warmth + 1.18 * u_ichroma, 0.05, 1.45))
-        warm_r = 0.142 + 0.062 * u_ir + 0.024 * eff_ink_warmth
-        rg_gap = (0.014 + 0.036 * eff_ink_warmth) + 0.016 * u_ig
-        gb_gap = (0.018 + 0.054 * eff_ink_warmth) + 0.022 * u_ib
+        eff_ink_warmth = float(np.clip(0.50 * ink_warmth + 1.00 * u_ichroma, 0.12, 1.45))
+        warm_r = 0.152 + 0.056 * u_ir + 0.028 * eff_ink_warmth
+        rg_gap = (0.018 + 0.040 * eff_ink_warmth) + 0.016 * u_ig
+        gb_gap = (0.026 + 0.058 * eff_ink_warmth) + 0.020 * u_ib
         warm_g = max(0.054, warm_r - rg_gap)
-        warm_b = max(0.038, warm_g - gb_gap)
+        warm_b = max(0.040, warm_g - gb_gap)
     target = np.asarray((warm_r, warm_g, warm_b), dtype=np.float64)
     if first_pass:
         # Preserve warm sepia-umber iron-gall chroma even when the base catalog style uses neutral black ink.
-        blended_ink = 0.15 * np.minimum(base, target) + 0.85 * target + 0.024 * (1.0 - b)
-        out["ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_ink, 0.04, 0.28))
+        blended_ink = 0.12 * np.minimum(base, target) + 0.88 * target + 0.020 * (1.0 - b)
+        out["ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_ink, 0.04, 0.26))
     st = np.asarray(out.get("staff_ink_rgb") or (0.36, 0.29, 0.22), dtype=np.float64)[:3]
     # Keep staff-line darkness tightly matched to glyph ink while avoiding excessive horizontal Gabor dominance.
     staff_target = np.asarray((warm_r * 1.18, warm_g * 1.16, warm_b * 1.14), dtype=np.float64)
     if first_pass:
-        blended_st = 0.15 * np.minimum(st, staff_target) + 0.85 * staff_target + 0.022 * (1.0 - b)
+        blended_st = 0.12 * np.minimum(st, staff_target) + 0.88 * staff_target + 0.020 * (1.0 - b)
         out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_st, 0.04, 0.34))
 
     # Fuller archival stroke/staff mass & gentler edge crispness (v0.10.12: lifts bin_v_run_med & lowers grad_kurtosis)
@@ -1147,8 +1157,10 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         else:
             pap = np.asarray(out.get("paper_rgb") or cream, dtype=np.float64)[:3]
             out["paper_rgb"] = tuple(round(float(v), 4) for v in np.clip(pap * 0.12 + cream * 0.88, 0.0, 1.0))
-    # Clear modern/cool paper_type overrides (e.g. bright_white, ozalid_blue) so archival stock tint always applies
+    # Clear modern/cool paper_type overrides (e.g. bright_white, ozalid_blue) and modern ring bindings
+    # so archival stock tint and clean 18c-19c leaves always apply (v0.10.15).
     out["paper_type"] = None
+    out["paper_binding_mode"] = "none"
     # Broad multi-scanner archival rag mottling, paper tooth & vignette variance (v0.10.14)
     u_pm = _u01("sc_pmot", name, era)
     u_pg2 = _u01("sc_pgrn", name, era)
