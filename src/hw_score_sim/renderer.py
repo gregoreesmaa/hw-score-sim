@@ -1906,6 +1906,7 @@ def render_score_handwritten(
     scanner_border_mode: Optional[str] = None,
     bottom_blank_staves: Optional[int] = None,
     omit_continuation_clefs_keys: bool = False,
+    allow_decorative_overlays: bool = False,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -1947,9 +1948,12 @@ def render_score_handwritten(
             archival_layout=str(eff_arch_layout) if eff_arch_layout is not None else None,
             verso_bleed=eff_verso_bleed,
             scanner_margin_frac=eff_scan_margin,
+            allow_decorative_overlays=allow_decorative_overlays,
         )
     )
     style.update(raw_style)
+    if not allow_decorative_overlays or export_train_dir is not None:
+        style["margin_annotations_prob"] = 0.0
     if eff_hist_clean:
         style = profile_resolver.sanitize_historical_clean_style(style, clean_paper=clean_paper)
     if eff_hist_era:
@@ -3278,7 +3282,12 @@ def render_score_handwritten(
     )
 
     # Optional legacy margin annotations (boxed rehearsal marks & conductor cues)
-    margin_prob = float(np.clip(style.get("margin_annotations_prob", 0.0), 0.0, 1.0))
+    # Disabled by default and on training-export paths unless explicitly opted in.
+    margin_prob = (
+        float(np.clip(style.get("margin_annotations_prob", 0.0), 0.0, 1.0))
+        if (allow_decorative_overlays and export_train_dir is None)
+        else 0.0
+    )
     if margin_prob > 0.0 and not manuscript_marks_log and float(np_rng.random()) < margin_prob:
         staff_ys = [st.y_center for s in systems if not s.is_blank_prerule for st in s.staves]
         sps = [st.sp for s in systems if not s.is_blank_prerule for st in s.staves]
@@ -3361,6 +3370,7 @@ def render_score_handwritten(
         "clean_paper": bool(clean_paper),
         "historical_clean": bool(eff_hist_clean),
         "historical_era": bool(eff_hist_era),
+        "era": str(style.get("era") or ""),
         "sepia_mode": eff_sepia_mode or "none",
         "dense_landscape": bool(eff_dense_landscape),
         "dense_archival": bool(eff_dense_archival),

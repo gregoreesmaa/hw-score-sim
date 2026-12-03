@@ -227,6 +227,7 @@ class HarmonyEvent:
     bass_step: str = ""
     bass_alter: int = 0
     placement: str = "above"
+    degrees: List[Tuple[str, int, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -1079,6 +1080,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         "power": "5",
                         "none": "N.C.",
                     }
+                    parsed_degrees: List[Tuple[str, int, str]] = []
                     if k_name == "none" and not r_step:
                         chord_str = k_text_attr or "N.C."
                         b_step, b_alt = "", 0
@@ -1095,6 +1097,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             except ValueError:
                                 d_alt = 0
                             if d_val:
+                                parsed_degrees.append((d_val, d_alt, d_type))
                                 da = "#" * d_alt if d_alt > 0 else ("b" * abs(d_alt) if d_alt < 0 else "")
                                 if d_type == "subtract":
                                     deg_parts.append(f"(no{d_val})")
@@ -1126,6 +1129,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                 bass_step=b_step,
                                 bass_alter=b_alt,
                                 placement=h_pl,
+                                degrees=parsed_degrees,
                             )
                         )
 
@@ -2527,27 +2531,52 @@ def export_score_to_musicxml(
                             ET.SubElement(b_sub, "bass-step").text = d_payload.bass_step
                             if d_payload.bass_alter:
                                 ET.SubElement(b_sub, "bass-alter").text = str(d_payload.bass_alter)
+                        for d_val, d_alt, d_type in getattr(d_payload, "degrees", ()):
+                            d_val_s = str(d_val).strip()
+                            if not d_val_s:
+                                continue
+                            deg_sub = ET.SubElement(h_el, "degree")
+                            ET.SubElement(deg_sub, "degree-value").text = d_val_s
+                            ET.SubElement(deg_sub, "degree-alter").text = str(int(d_alt))
+                            ET.SubElement(deg_sub, "degree-type").text = str(d_type or "add").strip().lower()
                     elif d_kind == "figured-bass":
                         fb_el = ET.SubElement(m_el, "figured-bass", placement=d_pl)
+                        if not d_payload.figures and d_payload.extend:
+                            fig_sub = ET.SubElement(fb_el, "figure")
+                            ET.SubElement(fig_sub, "extend")
                         for row_s in d_payload.figures:
                             fig_sub = ET.SubElement(fb_el, "figure")
                             s_rem = row_s
-                            if s_rem.startswith("#"):
-                                ET.SubElement(fig_sub, "prefix").text = "sharp"
-                                s_rem = s_rem[1:]
-                            elif s_rem.startswith("b"):
-                                ET.SubElement(fig_sub, "prefix").text = "flat"
-                                s_rem = s_rem[1:]
-                            elif s_rem.startswith("n"):
-                                ET.SubElement(fig_sub, "prefix").text = "natural"
-                                s_rem = s_rem[1:]
-                            has_slash = s_rem.endswith("/")
-                            if has_slash:
-                                s_rem = s_rem[:-1]
+                            for tok, xml_acc in (
+                                ("bb", "flat-flat"),
+                                ("x", "double-sharp"),
+                                ("#", "sharp"),
+                                ("b", "flat"),
+                                ("n", "natural"),
+                                ("+", "vertical"),
+                            ):
+                                if s_rem.startswith(tok):
+                                    ET.SubElement(fig_sub, "prefix").text = xml_acc
+                                    s_rem = s_rem[len(tok):]
+                                    break
+                            suffix_xml: Optional[str] = None
+                            for tok, xml_acc in (
+                                ("bb", "flat-flat"),
+                                ("x", "double-sharp"),
+                                ("/", "slash"),
+                                ("+", "vertical"),
+                                ("#", "sharp"),
+                                ("b", "flat"),
+                                ("n", "natural"),
+                            ):
+                                if s_rem.endswith(tok):
+                                    suffix_xml = xml_acc
+                                    s_rem = s_rem[:-len(tok)]
+                                    break
                             if s_rem:
                                 ET.SubElement(fig_sub, "figure-number").text = s_rem
-                            if has_slash:
-                                ET.SubElement(fig_sub, "suffix").text = "slash"
+                            if suffix_xml:
+                                ET.SubElement(fig_sub, "suffix").text = suffix_xml
                             if d_payload.extend:
                                 ET.SubElement(fig_sub, "extend")
                     else:

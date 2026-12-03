@@ -860,6 +860,7 @@ class ScribeSampler:
                 resolved["verso_bleed_invert"] = True
         if self.scanner_margin_frac is not None:
             resolved["scanner_margin_frac"] = round(self.scanner_margin_frac, 4)
+        resolved["margin_annotations_prob"] = 0.0
         return resolved, render_seed
 
 

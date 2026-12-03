@@ -115,10 +115,10 @@ def to_canonical_row(
     *,
     image_path: Optional[str] = None,
     bekerns: Optional[Sequence[str]] = None,
-    layer_mask: int = 15,
-    domain: str = "hw_sim",
-    license_id: str = "CC0-1.0",
-    capture: str = "clean",
+    layer_mask: Optional[int] = None,
+    domain: Optional[str] = None,
+    license_id: Optional[str] = None,
+    capture: Optional[str] = None,
     style_label: Optional[str] = None,
     purpose: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -138,7 +138,7 @@ def to_canonical_row(
     ]
 
     repro = meta.get("reproducibility") or {}
-    pkg_ver = str(repro.get("hw_score_sim_version") or "0.10.16")
+    pkg_ver = str(repro.get("hw_score_sim_version") or "0.10.17")
     style_meta = meta.get("style_metadata") or {}
     era_val = normalize_canonical_era(meta.get("era") or style_meta.get("era"), style_meta)
 
@@ -156,16 +156,21 @@ def to_canonical_row(
         else None
     )
 
+    eff_layer_mask = int(layer_mask) if layer_mask is not None else int(existing.get("layer_mask", 15))
+    eff_domain = str(domain) if domain is not None else str(existing.get("domain") or "hw_sim")
+    eff_license = str(license_id) if license_id is not None else str(existing.get("license") or "CC0-1.0")
+    eff_capture = str(capture) if capture is not None else str(existing.get("capture") or "clean")
+
     return {
         "image": str(image_path if image_path is not None else existing.get("image") or meta.get("file_name") or ""),
         "bekerns": list(bekerns) if bekerns is not None else list(existing.get("bekerns", [])),
-        "layer_mask": int(layer_mask),
-        "domain": str(domain),
-        "license": str(license_id),
+        "layer_mask": eff_layer_mask,
+        "domain": eff_domain,
+        "license": eff_license,
         "source_id": str(source_id),
         "xml_ref": xml_ref,
         "generator": f"hw-score-sim@{pkg_ver}",
-        "capture": str(capture),
+        "capture": eff_capture,
         "era": era_val,
         "style": str(style_label if style_label is not None else existing.get("style") or meta.get("style") or "unknown"),
         "purpose": str(purpose if purpose is not None else existing.get("purpose") or "solo_piano"),
@@ -505,6 +510,7 @@ def render_sample(
             dense_landscape=bool(dense_landscape),
             scanner_margin_frac=scanner_margin_frac,
             omit_continuation_clefs_keys=bool(omit_continuation_clefs_keys),
+            allow_decorative_overlays=bool(allow_decorative_overlays),
         )
 
         # Load PIL image cleanly into memory before temp directory cleanup
@@ -567,7 +573,7 @@ def render_sample(
     try:
         from . import __version__ as pkg_version
     except Exception:
-        pkg_version = "0.10.16"
+        pkg_version = "0.10.17"
 
     meta: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,

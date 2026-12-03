@@ -1639,6 +1639,7 @@ def resolve_page_and_expressive_profile(
     archival_layout: Optional[str] = None,
     verso_bleed: Optional[float] = None,
     scanner_margin_frac: Optional[float] = None,
+    allow_decorative_overlays: bool = False,
 ) -> Dict[str, Any]:
     """Derive a complete, deterministic Layers 1–4 profile for any style dict.
 
@@ -1853,8 +1854,12 @@ def resolve_page_and_expressive_profile(
             ("none", 0.45), ("piano_conservatory", 0.20), ("composer_working_draft", 0.20), ("archival_librarian", 0.15),
         ])
     persona = _set("annotation_persona", pers_def)
-    # §5.2 Zero decorative non-GT text overlays by default (explicit caller values in `st` still win)
+    # §5.2 Zero decorative non-GT text overlays & legacy margin annotations by default
     _set("overlay_density", 0.0)
+    if allow_decorative_overlays:
+        _set("margin_annotations_prob", 0.0)
+    else:
+        resolved["margin_annotations_prob"] = 0.0
 
     scratch_def = 0.0 if (medium == "fair_copy" and tier == 1) else float(np.clip(0.18 * chaos + 0.15 * ers + (0.12 if persona == "composer_working_draft" else 0.0), 0.0, 0.55))
     _set("scratch_out_prob", scratch_def)

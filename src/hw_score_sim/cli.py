@@ -15,7 +15,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from . import catalog, renderer, stroke_engine, structural_glyphs as sg, styles
+from . import catalog, modern_presets, renderer, sampler, stroke_engine, structural_glyphs as sg, styles
 
 
 SHOWCASE_MUSICXML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -113,8 +113,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--modern-era-ratio",
         type=float,
-        default=0.55,
-        help="Target 20c-21c modern preset ratio in [0.0, 1.0] for mixed sampling (default: 0.55 per VARIANCE.md §3.1)",
+        default=None,
+        help="Target 20c-21c modern preset ratio in [0.0, 1.0] for ScribeSampler mixed sampling (default: 0.55 when --era=all)",
     )
     parser.add_argument(
         "--sepia-mode",
@@ -180,29 +180,26 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.modern_era_ratio is not None and not (0.0 <= float(args.modern_era_ratio) <= 1.0):
+        parser.error("--modern-era-ratio must be in [0.0, 1.0]")
+
     historical_era = args.era == "historical"
+    modern_era = args.era in ("modern", "20c_21c")
+    default_styles_arg = "beethoven_hurried_autograph,debussy_pencil_sketch,student_ballpoint_blue"
 
     if args.list_styles:
-        names = catalog.list_historical_styles() if historical_era else styles.list_styles()
+        if historical_era:
+            names = catalog.list_historical_styles()
+        elif modern_era:
+            names = list(modern_presets.MODERN_PRESET_NAMES)
+        else:
+            names = styles.list_styles()
         for name in names:
             print(name)
         return 0
 
     if not args.input:
         parser.error("--input is required unless --list-styles is specified")
-
-    if args.styles.strip().lower() == "all":
-        style_names = catalog.list_historical_styles() if historical_era else styles.list_styles()
-    else:
-        raw_styles = [s.strip() for s in args.styles.split(",") if s.strip()]
-        if historical_era and args.styles == "beethoven_hurried_autograph,debussy_pencil_sketch,student_ballpoint_blue":
-            style_names = ["beethoven_hurried_autograph", "baroque_quill_neat", "romantic_copyist_oblong"]
-        elif historical_era:
-            allowed_hist = set(catalog.list_historical_styles())
-            filtered = [s for s in raw_styles if s in allowed_hist]
-            style_names = filtered if filtered else raw_styles
-        else:
-            style_names = raw_styles
 
     in_path = pathlib.Path(args.input)
     out_dir = pathlib.Path(args.out_dir)
@@ -215,14 +212,81 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ink_contrast_arg = None if args.ink_contrast_mode == "default" else args.ink_contrast_mode
     border_mode_arg = None if args.scanner_border_mode == "none" else args.scanner_border_mode
 
-    for idx, sname in enumerate(style_names):
+    render_specs: List[Tuple[str, object, int]] = []
+    if args.modern_era_ratio is not None:
+        raw_styles = (
+            list(modern_presets.MODERN_PRESET_NAMES)
+            if args.styles.strip().lower() == "all"
+            else [s.strip() for s in args.styles.split(",") if s.strip()]
+        )
+        n_samples = max(1, len(raw_styles))
+        scr_sampler = sampler.ScribeSampler(
+            master_seed=args.seed,
+            era=args.era,
+            modern_era_ratio=float(args.modern_era_ratio),
+            historical_clean=args.historical_clean,
+            historical_era=historical_era,
+            sepia_mode=sepia_arg,
+            verso_bleed=args.verso_bleed,
+            dense_landscape=args.dense_landscape,
+            dense_archival=args.dense_archival,
+            archival_layout=args.archival_layout,
+            scanner_margin_frac=args.scanner_margin,
+            ink_contrast_mode=ink_contrast_arg,
+        )
+        for idx in range(n_samples):
+            sampled_style, sampled_seed = scr_sampler.sample(in_path.stem, variant_idx=idx)
+            label = str(sampled_style.get("name") or f"sample_{idx}")
+            render_specs.append((label, sampled_style, int(sampled_seed & 0x7FFFFFFF)))
+    elif modern_era:
+        if args.styles.strip().lower() == "all":
+            chosen_modern = list(modern_presets.MODERN_PRESET_NAMES)
+        elif args.styles == default_styles_arg:
+            chosen_modern = list(modern_presets.MODERN_PRESET_NAMES[:3])
+        else:
+            chosen_modern = [s.strip() for s in args.styles.split(",") if s.strip()]
+        mod_sampler = sampler.ScribeSampler(
+            master_seed=args.seed,
+            era=args.era,
+            modern_era_ratio=1.0,
+            scanner_margin_frac=args.scanner_margin,
+        )
+        for idx, sname in enumerate(chosen_modern):
+            if sname in modern_presets.MODERN_PRESET_NAMES:
+                st_dict = modern_presets.get_modern_preset(sname, seed=args.seed + idx, jitter=True)
+                render_specs.append((sname, st_dict, args.seed + idx))
+            else:
+                st_dict, sampled_seed = mod_sampler.sample(f"{in_path.stem}_{sname}", variant_idx=idx)
+                label = str(st_dict.get("modern_preset") or st_dict.get("name") or sname)
+                render_specs.append((label, st_dict, int(sampled_seed & 0x7FFFFFFF)))
+    else:
+        if args.styles.strip().lower() == "all":
+            style_names = catalog.list_historical_styles() if historical_era else styles.list_styles()
+        else:
+            raw_styles = [s.strip() for s in args.styles.split(",") if s.strip()]
+            if historical_era and args.styles == default_styles_arg:
+                style_names = ["beethoven_hurried_autograph", "baroque_quill_neat", "romantic_copyist_oblong"]
+            elif historical_era:
+                allowed_hist = set(catalog.list_historical_styles())
+                filtered = [s for s in raw_styles if s in allowed_hist]
+                style_names = filtered if filtered else raw_styles
+            else:
+                style_names = raw_styles
+        for idx, sname in enumerate(style_names):
+            if not historical_era and sname in modern_presets.MODERN_PRESET_NAMES:
+                st_dict = modern_presets.get_modern_preset(sname, seed=args.seed + idx, jitter=True)
+                render_specs.append((sname, st_dict, args.seed + idx))
+            else:
+                render_specs.append((sname, sname, args.seed + idx))
+
+    for sname, style_arg, item_seed in render_specs:
         out_png = out_dir / f"{in_path.stem}__{sname}.png"
         try:
             gt = renderer.render_score_handwritten(
                 score_path=in_path,
-                style_name=sname,
+                style_name=style_arg,
                 out_png=out_png,
-                seed=args.seed + idx,
+                seed=item_seed,
                 page_w=page_w,
                 page_h=page_h,
                 export_train_dir=args.export_train_dir,
