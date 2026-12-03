@@ -1054,11 +1054,10 @@ def _draw_handwritten_text(
     """Render handwritten text in matching ink, slant, and calligraphic stroke physics."""
     if not text:
         return x
-    script_mode = _resolve_l3_script_style(style)
-    norm_text = "".join(_TEXT_CHAR_NORMALIZE.get(c, c) for c in text)
-    if script_mode == "all_caps_copyist" and not preserve_case:
-        norm_text = norm_text.upper()
+    from . import unicode_text
 
+    nfc_text = unicode_text.normalize_nfc(text)
+    script_mode = _resolve_l3_script_style(style)
     base_slant = float(style.get("slant_deg", 6.0))
     if script_mode == "cursive_kurrent":
         slant_deg = base_slant + 10.0 + (6.0 if italic else 0.0)
@@ -1081,45 +1080,71 @@ def _draw_handwritten_text(
     local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), size_px * 0.06)
     local_style["tremor_px"] = min(float(style.get("tremor_px", 0.2)), size_px * 0.03)
 
-    prev_end: Optional[Tuple[float, float]] = None
-    for ch in norm_text:
-        if ch == " ":
-            cursor += size_px * 0.42 * adv_mult
-            prev_end = None
+    for run_script, run_text in unicode_text.segment_text_runs(nfc_text):
+        if run_script != "latin":
+            run_draw = run_text.upper() if (script_mode == "all_caps_copyist" and not preserve_case) else run_text
+            cursor = unicode_text.draw_non_latin_run(
+                canvas,
+                stroke_mod,
+                run_draw,
+                run_script,
+                cursor,
+                y_baseline,
+                size_px,
+                ink_rgb,
+                style,
+                np_rng,
+                slant_deg=slant_deg,
+                italic=italic,
+                bold=bold,
+                adv_mult=adv_mult,
+                stroke_w=w,
+            )
             continue
-        strokes, key, is_upper = _resolve_stroke_glyph(ch)
-        if strokes is None:
-            cursor += size_px * 0.35 * adv_mult
-            prev_end = None
-            continue
-        scale_y = 1.32 if (is_upper and key.isalpha()) else 1.0
-        scale_x = 1.15 if (is_upper and key.isalpha()) else 1.0
-        if script_mode == "cursive_kurrent" and key.isalpha():
-            scale_y *= 1.08
-            scale_x *= 0.92
-        adv = size_px * (0.72 if key in ("m", "w") else 0.58) * scale_x * adv_mult
-        first_pt: Optional[Tuple[float, float]] = None
-        last_pt: Optional[Tuple[float, float]] = None
-        for st in strokes:
-            pts_list: List[List[float]] = []
-            for px, py in st:
-                ly = py * size_px * scale_y
-                lx = px * size_px * scale_x - ly * shear
-                pts_list.append([cursor + lx, y_baseline + ly])
-            if pts_list:
-                if first_pt is None:
-                    first_pt = (pts_list[0][0], pts_list[0][1])
-                last_pt = (pts_list[-1][0], pts_list[-1][1])
-            pts = np.asarray(pts_list, dtype=np.float64)
-            stroke_mod.draw_calligraphic_polyline(canvas, pts, ink_rgb, w, local_style, kind="text")
-        # Subtle hairline ligature join in 18c-19c cursive/Kurrent mode
-        if script_mode == "cursive_kurrent" and prev_end is not None and first_pt is not None and key.isalpha():
-            dist = math.hypot(first_pt[0] - prev_end[0], first_pt[1] - prev_end[1])
-            if dist <= size_px * 1.15:
-                join_pts = np.array([prev_end, first_pt], dtype=np.float64)
-                stroke_mod.draw_calligraphic_polyline(canvas, join_pts, ink_rgb, max(0.65, w * 0.55), local_style, kind="text")
-        prev_end = last_pt if key.isalpha() else None
-        cursor += adv + float(np_rng.normal(0.0, size_px * 0.02))
+
+        norm_text = "".join(_TEXT_CHAR_NORMALIZE.get(c, c) for c in run_text)
+        if script_mode == "all_caps_copyist" and not preserve_case:
+            norm_text = norm_text.upper()
+
+        prev_end: Optional[Tuple[float, float]] = None
+        for ch in norm_text:
+            if ch == " ":
+                cursor += size_px * 0.42 * adv_mult
+                prev_end = None
+                continue
+            strokes, key, is_upper = _resolve_stroke_glyph(ch)
+            if strokes is None:
+                cursor += size_px * 0.35 * adv_mult
+                prev_end = None
+                continue
+            scale_y = 1.32 if (is_upper and key.isalpha()) else 1.0
+            scale_x = 1.15 if (is_upper and key.isalpha()) else 1.0
+            if script_mode == "cursive_kurrent" and key.isalpha():
+                scale_y *= 1.08
+                scale_x *= 0.92
+            adv = size_px * (0.72 if key in ("m", "w") else 0.58) * scale_x * adv_mult
+            first_pt: Optional[Tuple[float, float]] = None
+            last_pt: Optional[Tuple[float, float]] = None
+            for st in strokes:
+                pts_list: List[List[float]] = []
+                for px, py in st:
+                    ly = py * size_px * scale_y
+                    lx = px * size_px * scale_x - ly * shear
+                    pts_list.append([cursor + lx, y_baseline + ly])
+                if pts_list:
+                    if first_pt is None:
+                        first_pt = (pts_list[0][0], pts_list[0][1])
+                    last_pt = (pts_list[-1][0], pts_list[-1][1])
+                pts = np.asarray(pts_list, dtype=np.float64)
+                stroke_mod.draw_calligraphic_polyline(canvas, pts, ink_rgb, w, local_style, kind="text")
+            # Subtle hairline ligature join in 18c-19c cursive/Kurrent mode
+            if script_mode == "cursive_kurrent" and prev_end is not None and first_pt is not None and key.isalpha():
+                dist = math.hypot(first_pt[0] - prev_end[0], first_pt[1] - prev_end[1])
+                if dist <= size_px * 1.15:
+                    join_pts = np.array([prev_end, first_pt], dtype=np.float64)
+                    stroke_mod.draw_calligraphic_polyline(canvas, join_pts, ink_rgb, max(0.65, w * 0.55), local_style, kind="text")
+            prev_end = last_pt if key.isalpha() else None
+            cursor += adv + float(np_rng.normal(0.0, size_px * 0.02))
     return cursor
 
 
