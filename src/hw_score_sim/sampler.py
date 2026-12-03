@@ -36,6 +36,7 @@ from .styles import (
 # ---------------------------------------------------------------------------
 
 _BLAKE2B_PERSON = b"hw_score_sim_v1"  # <= 16 bytes
+DEFAULT_MODERN_ERA_RATIO: float = 0.55  # VARIANCE.md §3.1 target [0.50, 0.65]
 
 
 def derive_seed(
@@ -389,7 +390,7 @@ DIFFICULTY_PRESETS: dict[str, dict[str, Any]] = {
             "paper_mottle": (0.08, 0.38),
             "bleed_through": (0.04, 0.25),
             "eraser_smudge_prob": (0.10, 1.00),
-            "margin_annotations_prob": (0.20, 1.00),
+            "margin_annotations_prob": (0.0, 1.00),
             "ink_feather": (0.10, 1.00),
             "split_nib_prob": (0.05, 1.00),
             "rastrum_wobble": (0.8, 6.0),
@@ -473,6 +474,7 @@ class ScribeSampler:
         scanner_border_prob: Optional[float] = None,
         bottom_blank_staves_prob: Optional[float] = None,
         archival_preset: Optional[str] = None,
+        modern_era_ratio: Optional[float] = None,
     ) -> None:
         if preset not in DIFFICULTY_PRESETS:
             valid = ", ".join(DIFFICULTY_ORDER)
@@ -485,8 +487,10 @@ class ScribeSampler:
         if paper is not None and paper not in PAPER_PRESETS:
             valid = ", ".join(PAPER_PRESETS.keys())
             raise KeyError(f"Unknown paper preset {paper!r}. Valid presets: {valid}")
-        if era is not None and era.strip().lower() not in ("all", "historical"):
-            raise ValueError(f"era must be 'all' or 'historical', got {era!r}")
+        if era is not None and era.strip().lower() not in ("all", "historical", "modern", "20c_21c"):
+            raise ValueError(f"era must be 'all', 'historical', 'modern', or '20c_21c', got {era!r}")
+        if modern_era_ratio is not None and not (0.0 <= float(modern_era_ratio) <= 1.0):
+            raise ValueError(f"modern_era_ratio must be in [0.0, 1.0], got {modern_era_ratio}")
         if sepia_mode is not None and sepia_mode.strip().lower() not in ("none", "aged", "faint_thin"):
             raise ValueError(f"sepia_mode must be 'none', 'aged', or 'faint_thin', got {sepia_mode!r}")
         if ink_contrast_mode is not None and ink_contrast_mode.strip().lower() not in (
@@ -563,6 +567,27 @@ class ScribeSampler:
                 elif self.archival_preset == "dense_archival":
                     self.dense_archival = True
 
+        # Resolve 20c-21c modern preset sampling ratio (§3.1 default 0.55 when era='all' & no archival lock)
+        is_archival_locked = bool(
+            self.historical_era
+            or self.historical_clean
+            or self.archival_preset is not None
+            or self.archival_diversity
+            or self.dense_archival
+            or self.dense_landscape
+            or self.archival_layout is not None
+            or self.sepia_mode is not None
+            or self._explicit_pool is not None
+        )
+        if modern_era_ratio is not None:
+            self.modern_era_ratio: float = float(modern_era_ratio)
+        elif self.era in ("modern", "20c_21c"):
+            self.modern_era_ratio = 1.0
+        elif is_archival_locked:
+            self.modern_era_ratio = 0.0
+        else:
+            self.modern_era_ratio = DEFAULT_MODERN_ERA_RATIO
+
     def set_preset(self, preset: str) -> ScribeSampler:
         """Switch to a named difficulty preset and clear any continuous difficulty override."""
         if preset not in DIFFICULTY_PRESETS:
@@ -611,7 +636,32 @@ class ScribeSampler:
         rng = np.random.default_rng(scribe_seed)
 
         jitter, interp_prob, bounds, tiers = self._active_envelope()
-        pool = self._resolve_pool(tiers)
+
+        # §3.1 20c-21c modern preset sampling branch (default 55% for unpinned era='all')
+        if self.modern_era_ratio > 0.0:
+            era_seed = derive_seed(self.master_seed, score_id, variant_idx, stage="era_mix")
+            era_rng = np.random.default_rng(era_seed)
+            if self.modern_era_ratio >= 1.0 or float(era_rng.random()) < self.modern_era_ratio:
+                from .modern_presets import sample_modern_preset
+
+                mod_scribe = sample_modern_preset(seed=int(scribe_seed & 0x7FFFFFFF), jitter=True)
+                if self.ink is not None or self.paper is not None:
+                    mod_scribe = apply_ink_and_paper(mod_scribe, ink=self.ink, paper=self.paper)
+                resolved = _clamp_style_to_bounds(mod_scribe, bounds)
+                resolved["name"] = f"scribe_{scribe_seed & 0xFFFFFFFF:08x}"
+                resolved["era"] = "20c_21c"
+                if self.scanner_margin_frac is not None:
+                    resolved["scanner_margin_frac"] = round(self.scanner_margin_frac, 4)
+                return resolved, render_seed
+
+        if self.modern_era_ratio > 0.0 and self._explicit_pool is None:
+            # Non-modern branch of mixed era sampling draws from 18c-19c historical pool
+            # so overall 20c-21c ratio matches `self.modern_era_ratio` exactly (§3.1).
+            pool = list_historical_styles(legibility=tiers)
+            if not pool:
+                pool = list_historical_styles()
+        else:
+            pool = self._resolve_pool(tiers)
 
         if len(pool) >= 2 and float(rng.random()) < interp_prob:
             # Sample two styles from the curriculum pool and interpolate + jitter.
@@ -814,6 +864,7 @@ class ScribeSampler:
 
 
 __all__ = [
+    "DEFAULT_MODERN_ERA_RATIO",
     "derive_seed",
     "DIFFICULTY_ORDER",
     "DIFFICULTY_PRESETS",

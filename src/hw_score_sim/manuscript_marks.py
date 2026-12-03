@@ -1005,6 +1005,75 @@ def _draw_persona_overlays(
                           bbox_xyxy=b2, tool="graphite_2b", color_rgb=t_rgb, text=cue, system_index=sys_lay.system_index)
 
 
+def apply_whiteout_or_erased_ghost(
+    canvas: StrokeCanvas,
+    active_systems: Sequence[Any],
+    guard: SafeZoneGuard,
+    avg_sp: float,
+    style: Dict[str, Any],
+    rng: np.random.Generator,
+    marks_out: List[Dict[str, Any]],
+) -> None:
+    """Draw a non-GT white-out patch, paste-over strip, or faint erased-ghost smudge in safe zones (§3.2)."""
+    img = canvas.buf
+    h, w = int(img.shape[0]), int(img.shape[1])
+    if not active_systems or h < 64 or w < 64:
+        return
+    sys_lay = active_systems[int(rng.integers(0, len(active_systems)))]
+    top_st = sys_lay.staves[0]
+    sp = float(top_st.sp)
+    kind = str(rng.choice(["whiteout_patch", "paste_over_strip", "erased_ghost"]))
+
+    pw = float(rng.uniform(2.2, 4.8)) * sp
+    ph = float(rng.uniform(1.1, 2.2)) * sp
+    cx = float(sys_lay.x_left) + float(rng.uniform(0.12, 0.78)) * max(1.0, float(sys_lay.x_right - sys_lay.x_left) - pw)
+    cy = float(top_st.y_center) - float(rng.uniform(3.8, 5.2)) * sp
+    bbox = (cx, cy, cx + pw, cy + ph)
+    if not guard.is_safe(*bbox):
+        return
+
+    x0, y0 = max(0, int(round(cx))), max(0, int(round(cy)))
+    x1, y1 = min(w, int(round(cx + pw))), min(h, int(round(cy + ph)))
+    if x1 <= x0 + 2 or y1 <= y0 + 2:
+        return
+
+    paper_rgb = np.asarray(style.get("paper_rgb", (0.94, 0.93, 0.90)), dtype=np.float32)
+    if kind == "whiteout_patch":
+        # Opaque bright correction-fluid dab with soft feathered border
+        wo_rgb = np.clip(paper_rgb + np.array([0.04, 0.04, 0.045], dtype=np.float32), 0.88, 0.995)
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        nx = (xx - 0.5 * (x0 + x1)) / max(1.0, 0.5 * (x1 - x0))
+        ny = (yy - 0.5 * (y0 + y1)) / max(1.0, 0.5 * (y1 - y0))
+        mask = np.clip(1.0 - (nx**4 + ny**4), 0.0, 1.0)[..., None] * np.float32(0.88)
+        img[y0:y1, x0:x1, :] = img[y0:y1, x0:x1, :] * (1.0 - mask) + wo_rgb[None, None, :] * mask
+    elif kind == "paste_over_strip":
+        # Slightly mismatched paper strip with subtle edge shadow
+        strip_rgb = np.clip(paper_rgb + rng.uniform(-0.035, 0.035, size=(3,)).astype(np.float32), 0.72, 0.98)
+        img[y0:y1, x0:x1, :] = img[y0:y1, x0:x1, :] * 0.15 + strip_rgb[None, None, :] * 0.85
+        img[y1 - 1 : y1, x0:x1, :] *= np.float32(0.86)
+        img[y0:y1, x1 - 1 : x1, :] *= np.float32(0.88)
+    else:
+        # Faint graphite erased-ghost smudge + residual faint stroke
+        ghost_rgb = np.clip(paper_rgb - np.array([0.09, 0.09, 0.085], dtype=np.float32), 0.45, 0.90)
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        nx = (xx - 0.5 * (x0 + x1)) / max(1.0, 0.5 * (x1 - x0))
+        ny = (yy - 0.5 * (y0 + y1)) / max(1.0, 0.5 * (y1 - y0))
+        smudge = np.exp(-1.8 * (nx**2 + ny**2))[..., None] * np.float32(0.26)
+        img[y0:y1, x0:x1, :] = img[y0:y1, x0:x1, :] * (1.0 - smudge) + ghost_rgb[None, None, :] * smudge
+
+    guard.reserve(*bbox)
+    _log_mark(
+        marks_out,
+        layer="physical_edit_non_gt",
+        persona="none",
+        kind=kind,
+        bbox_xyxy=bbox,
+        tool="correction_edit",
+        color_rgb=tuple(float(c) for c in paper_rgb),
+        system_index=sys_lay.system_index,
+    )
+
+
 def apply_post_notation_manuscript_marks(
     canvas: StrokeCanvas,
     systems: Sequence[Any],
@@ -1156,6 +1225,11 @@ def apply_post_notation_manuscript_marks(
         dog_ear_prob = float(np.clip(style.get("dog_ear_prob", 0.0), 0.0, 1.0))
         if dog_ear_prob > 0.0 and float(rng.random()) < dog_ear_prob:
             apply_dog_ear_and_thumb_wear(canvas, rng, marks_out)
+
+        # Layer 7c: Non-GT White-out / Paste-over / Erased Ghosts (hard <=5% cap, §3.2)
+        wo_prob = float(np.clip(style.get("whiteout_pasteover_prob", 0.0), 0.0, 0.05))
+        if wo_prob > 0.0 and float(rng.random()) < wo_prob and active_systems:
+            apply_whiteout_or_erased_ghost(canvas, active_systems, guard, avg_sp, style, rng, marks_out)
 
     counts_by_layer: Dict[str, int] = {}
     for m in marks_out:

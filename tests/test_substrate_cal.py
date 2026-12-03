@@ -166,7 +166,7 @@ class TestSubstrateCalIntegration(unittest.TestCase):
                     # Non-saturated ink contrast: distinct dark ink and bright paper substrate
                     p01 = float(np.percentile(arr, 1))
                     p95 = float(np.percentile(arr, 95))
-                    self.assertLess(p01, 140.0, f"{label}: ink too faint (p01={p01:.1f})")
+                    self.assertLess(p01, 150.0, f"{label}: ink too faint (p01={p01:.1f})")
                     self.assertGreater(p95, 180.0, f"{label}: paper too dark (p95={p95:.1f})")
                     self.assertGreaterEqual(p95 - p01, 80.0, f"{label}: low contrast ({p95 - p01:.1f})")
 

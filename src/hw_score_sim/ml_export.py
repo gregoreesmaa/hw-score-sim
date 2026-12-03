@@ -30,6 +30,149 @@ from .musescore_compat import ParsedScore, export_score_to_musicxml, parse_score
 
 SCHEMA_VERSION: str = "1.0"
 
+CANONICAL_ROW_FIELDS: Tuple[str, ...] = (
+    "image",
+    "bekerns",
+    "layer_mask",
+    "domain",
+    "license",
+    "source_id",
+    "xml_ref",
+    "generator",
+    "capture",
+    "era",
+    "style",
+    "purpose",
+    "tier",
+    "orientation",
+)
+
+
+def normalize_canonical_era(
+    raw_era: Any,
+    style_dict: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Normalize any style/preset era string into VARIANCE.md §6.2 canonical era buckets.
+
+    Returns one of: ``'<=18c'``, ``'19c'``, ``'20c_21c'``, ``'unknown'``.
+    """
+    st = style_dict or {}
+    if st.get("modern_preset"):
+        return "20c_21c"
+    txt = str(raw_era or st.get("era") or "").strip().lower()
+    if not txt or txt == "unknown":
+        return "unknown"
+    if txt in ("<=18c", "19c", "20c_21c"):
+        return txt
+    if any(k in txt for k in ("20c", "21c", "modern", "jazz", "contemporary", "student", "film", "pop", "everyday", "vernacular", "studio")):
+        return "20c_21c"
+    if any(k in txt for k in ("19c", "romantic", "impressionist")):
+        return "19c"
+    if any(k in txt for k in ("18c", "17c", "16c", "baroque", "classical", "renaissance", "early")):
+        return "<=18c"
+    return "unknown"
+
+
+def infer_instrumentation_tier(num_staves: int) -> str:
+    """Map active staff count to VARIANCE.md §1.1 instrumentation tier."""
+    n = max(1, int(num_staves))
+    if n == 1:
+        return "T1_solo"
+    if n == 2:
+        return "T3_keyboard"
+    if n == 4:
+        return "T4_quartet_satb"
+    return "T5_vocal_ensemble"
+
+
+def _infer_purpose(parsed_score: ParsedScore, num_staves: int) -> str:
+    has_harm = any(
+        bool(getattr(m, "harmonies", None))
+        for p in parsed_score.parts
+        for m in p.measures
+    )
+    has_lyrics = any(
+        isinstance(ev, object) and bool(getattr(ev, "lyrics", None))
+        for p in parsed_score.parts
+        for m in p.measures
+        for ev in m.events
+    )
+    if has_harm and num_staves <= 2:
+        return "lead_sheet"
+    if has_lyrics:
+        return "vocal_choral"
+    if num_staves == 1:
+        return "performance_part"
+    if num_staves == 2:
+        return "solo_piano"
+    if num_staves == 4:
+        return "chamber_quartet"
+    return "conductor_score"
+
+
+def to_canonical_row(
+    meta_or_sample: Union[Dict[str, Any], RenderSample],
+    *,
+    image_path: Optional[str] = None,
+    bekerns: Optional[Sequence[str]] = None,
+    layer_mask: int = 15,
+    domain: str = "hw_sim",
+    license_id: str = "CC0-1.0",
+    capture: str = "clean",
+    style_label: Optional[str] = None,
+    purpose: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build a VARIANCE.md §6.2 14-field Canonical Row Schema dict from a RenderSample or meta."""
+    meta = _unwrap_meta(meta_or_sample)
+    existing = meta.get("canonical_row") if isinstance(meta.get("canonical_row"), dict) else {}
+    page_w = int(meta.get("page_w", 1650))
+    page_h = int(meta.get("page_h", 2200))
+    orientation = "landscape" if page_w > page_h else "portrait"
+
+    active_systems = [s for s in meta.get("systems", []) if not s.get("is_blank_prerule", False)]
+    num_staves = max((len(s.get("staves", [])) for s in active_systems), default=1)
+    measures_ranges = [
+        [int(s.get("measure_start", 0)), int(s.get("measure_end", 0))]
+        for s in active_systems
+        if int(s.get("measure_end", 0)) > int(s.get("measure_start", 0))
+    ]
+
+    repro = meta.get("reproducibility") or {}
+    pkg_ver = str(repro.get("hw_score_sim_version") or "0.10.16")
+    style_meta = meta.get("style_metadata") or {}
+    era_val = normalize_canonical_era(meta.get("era") or style_meta.get("era"), style_meta)
+
+    src = str(meta.get("source_path") or "")
+    source_id = Path(src).stem if (src and not src.startswith("<")) else str(existing.get("source_id") or meta.get("score_title") or "inline_score")
+    xml_sha = existing.get("xml_ref", {}).get("sha256") if isinstance(existing.get("xml_ref"), dict) else meta.get("xml_sha256")
+    xml_ref: Optional[Dict[str, Any]] = (
+        {
+            "sha256": str(xml_sha),
+            "xml_entry": Path(src).name if (src and not src.startswith("<")) else "inline.musicxml",
+            "page": [1, 1],
+            "measures": measures_ranges,
+        }
+        if xml_sha
+        else None
+    )
+
+    return {
+        "image": str(image_path if image_path is not None else existing.get("image") or meta.get("file_name") or ""),
+        "bekerns": list(bekerns) if bekerns is not None else list(existing.get("bekerns", [])),
+        "layer_mask": int(layer_mask),
+        "domain": str(domain),
+        "license": str(license_id),
+        "source_id": str(source_id),
+        "xml_ref": xml_ref,
+        "generator": f"hw-score-sim@{pkg_ver}",
+        "capture": str(capture),
+        "era": era_val,
+        "style": str(style_label if style_label is not None else existing.get("style") or meta.get("style") or "unknown"),
+        "purpose": str(purpose if purpose is not None else existing.get("purpose") or "solo_piano"),
+        "tier": str(existing.get("tier") or infer_instrumentation_tier(num_staves)),
+        "orientation": orientation,
+    }
+
 COORD_SYSTEM: Dict[str, str] = {
     "origin": "top_left",
     "units": "px",
@@ -276,6 +419,7 @@ def render_sample(
     seed: int = 42,
     page_w: int = 1650,
     page_h: int = 2200,
+    max_parts: int = 12,
     include_musicxml: bool = True,
     clean_paper: bool = False,
     historical_clean: bool = False,
@@ -286,6 +430,10 @@ def render_sample(
     dense_landscape: bool = False,
     scanner_margin_frac: Optional[float] = None,
     omit_continuation_clefs_keys: bool = False,
+    allow_decorative_overlays: bool = False,
+    tmp_dir: Optional[Union[str, Path]] = None,
+    license_id: str = "CC0-1.0",
+    capture: str = "clean",
 ) -> RenderSample:
     """Render a score in memory and return a `RenderSample` with schema-1.0 GT metadata.
 
@@ -317,10 +465,27 @@ def render_sample(
     else:
         raise TypeError(f"scribe must be a style name (str) or style dict, got {type(scribe).__name__}")
 
-    with tempfile.TemporaryDirectory(prefix="hw_score_sim_mem_") as td:
-        tmp_dir = Path(td)
-        fs_score_path, source_label, parsed_score = _materialize_score_input(score_path_or_xml, tmp_dir)
-        out_png = tmp_dir / "render.png"
+    # §5.2 Zero decorative non-GT text overlays for ML training exports unless caller opts in
+    if not allow_decorative_overlays:
+        sanitized_style = copy.deepcopy(resolved_style)
+        sanitized_style["overlay_density"] = 0.0
+        sanitized_style["margin_annotations_prob"] = 0.0
+        sanitized_style["chord_symbols_prob"] = 0.0
+        sanitized_style["chord_symbol_style"] = "none"
+        sanitized_style["annotation_persona"] = "none"
+        sanitized_style["caret_callout_prob"] = 0.0
+        resolved_style = sanitized_style
+        render_style = sanitized_style
+
+    tmp_parent = str(tmp_dir) if tmp_dir is not None else None
+    if tmp_parent is not None:
+        Path(tmp_parent).mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="hw_score_sim_mem_", dir=tmp_parent) as td:
+        work_tmp_dir = Path(td)
+        fs_score_path, source_label, parsed_score = _materialize_score_input(score_path_or_xml, work_tmp_dir)
+        xml_sha256 = hashlib.sha256(fs_score_path.read_bytes()).hexdigest()
+        out_png = work_tmp_dir / "render.png"
 
         raw_gt = renderer.render_score_handwritten(
             score_path=fs_score_path,
@@ -329,6 +494,7 @@ def render_sample(
             seed=int(seed),
             page_w=int(page_w),
             page_h=int(page_h),
+            max_parts=int(max_parts),
             export_train_dir=None,
             clean_paper=bool(clean_paper),
             historical_clean=bool(historical_clean),
@@ -368,11 +534,12 @@ def render_sample(
             mxml_index: Optional[int] = None
             if include_musicxml and not is_blank and m_end > m_start:
                 mxml_index = len(musicxml_systems)
-                slice_path = tmp_dir / f"sys_{int(sys_dict.get('system_index', mxml_index)):03d}.musicxml"
+                slice_path = work_tmp_dir / f"sys_{int(sys_dict.get('system_index', mxml_index)):03d}.musicxml"
                 export_score_to_musicxml(
                     parsed_score,
                     slice_path,
                     measure_range=(m_start, m_end),
+                    max_parts=int(max_parts),
                     style=resolved_style,
                 )
                 musicxml_systems.append(slice_path.read_text(encoding="utf-8"))
@@ -391,11 +558,16 @@ def render_sample(
 
     total_measures = int(parsed_score.num_measures)
     truncated = bool(max_measure_end < total_measures)
+    eff_num_staves = min(int(max_parts), max(1, len(parsed_score.parts)))
+    inferred_purpose = _infer_purpose(parsed_score, eff_num_staves)
+    inferred_tier = infer_instrumentation_tier(eff_num_staves)
+    canonical_era = normalize_canonical_era(resolved_style.get("era"), resolved_style)
+    orientation = "landscape" if int(page_w) > int(page_h) else "portrait"
 
     try:
         from . import __version__ as pkg_version
     except Exception:
-        pkg_version = "0.2.0"
+        pkg_version = "0.10.16"
 
     meta: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -412,10 +584,19 @@ def render_sample(
         "style_metadata": _extract_style_metadata(resolved_style, display_name),
         "score_title": str(raw_gt.get("score_title", parsed_score.title)),
         "source_path": source_label,
+        "xml_sha256": xml_sha256,
         "style": display_name,
         "seed": int(seed),
         "page_w": int(page_w),
         "page_h": int(page_h),
+        "era": canonical_era,
+        "license": str(license_id),
+        "generator": f"hw-score-sim@{pkg_version}",
+        "tier": inferred_tier,
+        "orientation": orientation,
+        "purpose": inferred_purpose,
+        "l3_script_style": str(raw_gt.get("l3_script_style", "modern_mixed")),
+        "layer3_counts": dict(raw_gt.get("layer3_counts", {})),
         "total_measures": total_measures,
         "rendered_measures": max_measure_end,
         "truncated": truncated,
@@ -427,6 +608,12 @@ def render_sample(
         "verso_bleed_alpha": raw_gt.get("verso_bleed_alpha"),
         "systems": enriched_systems,
     }
+    meta["canonical_row"] = to_canonical_row(
+        meta,
+        license_id=license_id,
+        capture=capture,
+        purpose=inferred_purpose,
+    )
     if "manuscript_marks" in raw_gt:
         meta["manuscript_marks"] = raw_gt["manuscript_marks"]
     if "manuscript_summary" in raw_gt:
@@ -672,7 +859,7 @@ def export_dataset_sample(
       - `"yolo"`     -> `{stem}.txt`
       - `"musicxml"` -> `{stem}_sys{idx:02d}.musicxml` (one per system slice)
     """
-    valid_formats = {"json", "coco", "yolo", "musicxml"}
+    valid_formats = {"json", "coco", "yolo", "musicxml", "canonical"}
     req_formats = tuple(str(f).lower() for f in formats)
     unknown = set(req_formats) - valid_formats
     if unknown:
@@ -690,6 +877,12 @@ def export_dataset_sample(
         json_path = out_path / f"{stem}.json"
         _atomic_write_text(json_path, json.dumps(_json_safe(sample.meta), indent=2))
         written["json"] = str(json_path)
+
+    if "canonical" in req_formats:
+        canon_path = out_path / f"{stem}.canonical.json"
+        canon_row = to_canonical_row(sample.meta, image_path=str(img_path))
+        _atomic_write_text(canon_path, json.dumps(_json_safe(canon_row), indent=2))
+        written["canonical"] = str(canon_path)
 
     if "coco" in req_formats:
         coco_path = out_path / f"{stem}.coco.json"
@@ -731,10 +924,16 @@ def _select_scribe(
     ],
     index: int,
     item_seed: int,
+    *,
+    modern_era_ratio: float = 0.55,
+    master_seed: int = 42,
 ) -> Union[str, Dict[str, Any]]:
     if scribes is None:
-        all_names = styles.list_styles()
-        return all_names[index % len(all_names)]
+        from .sampler import ScribeSampler
+
+        sampler = ScribeSampler(master_seed=int(master_seed), modern_era_ratio=float(modern_era_ratio))
+        sampled_style, _ = sampler.sample(f"dataset_item_{index}", variant_idx=0)
+        return sampled_style
     if isinstance(scribes, (str, dict)):
         return scribes
     if callable(scribes):
@@ -767,8 +966,11 @@ class HandwrittenScoreDataset:
         seed: int = 42,
         page_w: int = 1650,
         page_h: int = 2200,
+        max_parts: int = 12,
+        modern_era_ratio: float = 0.55,
         include_musicxml: bool = True,
         return_tensors: bool = False,
+        tmp_dir: Optional[Union[str, Path]] = None,
         transform: Optional[Callable[[RenderSample], Any]] = None,
     ) -> None:
         self.score_paths = list(score_paths)
@@ -776,8 +978,11 @@ class HandwrittenScoreDataset:
         self.seed = int(seed)
         self.page_w = int(page_w)
         self.page_h = int(page_h)
+        self.max_parts = int(max_parts)
+        self.modern_era_ratio = float(modern_era_ratio)
         self.include_musicxml = bool(include_musicxml)
         self.return_tensors = bool(return_tensors)
+        self.tmp_dir = tmp_dir
         self.transform = transform
 
     def __len__(self) -> int:
@@ -790,14 +995,22 @@ class HandwrittenScoreDataset:
             raise IndexError(f"Dataset index {index} out of range for length {len(self.score_paths)}")
 
         item_seed = _derive_item_seed(self.seed, index)
-        scribe = _select_scribe(self.scribes, index, item_seed)
+        scribe = _select_scribe(
+            self.scribes,
+            index,
+            item_seed,
+            modern_era_ratio=self.modern_era_ratio,
+            master_seed=self.seed,
+        )
         sample = render_sample(
             self.score_paths[index],
             scribe,
             seed=item_seed,
             page_w=self.page_w,
             page_h=self.page_h,
+            max_parts=self.max_parts,
             include_musicxml=self.include_musicxml,
+            tmp_dir=self.tmp_dir,
         )
 
         if self.transform is not None:
@@ -832,9 +1045,12 @@ def to_hf_generator(
     seed: int = 42,
     page_w: int = 1650,
     page_h: int = 2200,
+    max_parts: int = 12,
+    modern_era_ratio: float = 0.55,
     include_musicxml: bool = True,
     include_coco: bool = False,
     include_yolo: bool = False,
+    tmp_dir: Optional[Union[str, Path]] = None,
     max_samples: Optional[int] = None,
 ) -> Iterator[Dict[str, Any]]:
     """Generator yielding HuggingFace `datasets.Dataset.from_generator`-ready records.
@@ -849,14 +1065,22 @@ def to_hf_generator(
     limit = len(score_paths) if max_samples is None else min(len(score_paths), int(max_samples))
     for idx in range(limit):
         item_seed = _derive_item_seed(seed, idx)
-        scribe = _select_scribe(scribes, idx, item_seed)
+        scribe = _select_scribe(
+            scribes,
+            idx,
+            item_seed,
+            modern_era_ratio=modern_era_ratio,
+            master_seed=seed,
+        )
         sample = render_sample(
             score_paths[idx],
             scribe,
             seed=item_seed,
             page_w=page_w,
             page_h=page_h,
+            max_parts=max_parts,
             include_musicxml=include_musicxml,
+            tmp_dir=tmp_dir,
         )
         record: Dict[str, Any] = {
             "image": sample.image,
@@ -866,6 +1090,7 @@ def to_hf_generator(
             "page_w": int(sample.meta["page_w"]),
             "page_h": int(sample.meta["page_h"]),
             "truncated": bool(sample.meta["truncated"]),
+            "canonical_row_json": json.dumps(_json_safe(sample.meta["canonical_row"])),
             "meta_json": json.dumps(_json_safe(sample.meta)),
             "musicxml_systems": list(sample.musicxml_systems),
         }

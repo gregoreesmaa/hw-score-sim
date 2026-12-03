@@ -83,6 +83,13 @@ _MODERN_STATIONERY_BASE: Dict[str, Any] = {
     "end_bar_cram": 0.10,
     "hollow_open_prob": 0.10,
     "clef_ornate": 0.22,
+    "overlay_density": 0.0,
+    "margin_annotations_prob": 0.0,
+    "chord_symbols_prob": 0.0,
+    "chord_symbol_style": "none",
+    "iron_gall_corrosion_prob": 0.0,
+    "whiteout_pasteover_prob": 0.0,
+    "l3_script_style": "auto",
 }
 
 _REST_MODERN_CLEAN: Dict[str, float] = {
@@ -148,8 +155,8 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "eraser_smudge_prob": 0.45,
         "palm_smear_prob": 0.24,
         "annotation_persona": "string_section_pencil",
-        "overlay_density": 0.18,
-        "margin_annotations_prob": 0.18,
+        "overlay_density": 0.0,
+        "margin_annotations_prob": 0.0,
         "measure_numbers_prob": 0.20,
         "measure_number_style": "plain",
     },
@@ -191,7 +198,7 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "palm_smear_prob": 0.06,
         "annotation_persona": "none",
         "overlay_density": 0.0,
-        "margin_annotations_prob": 0.12,
+        "margin_annotations_prob": 0.0,
         "measure_numbers_prob": 0.22,
         "measure_number_style": "plain",
     },
@@ -233,7 +240,7 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "palm_smear_prob": 0.05,
         "annotation_persona": "none",
         "overlay_density": 0.0,
-        "margin_annotations_prob": 0.10,
+        "margin_annotations_prob": 0.0,
         "measure_numbers_prob": 0.18,
         "measure_number_style": "plain",
     },
@@ -274,12 +281,13 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "eraser_smudge_prob": 0.0,
         "palm_smear_prob": 0.04,
         "annotation_persona": "jazz_realbook_chart",
-        "overlay_density": 0.28,
-        "chord_symbols_prob": 0.40,
-        "chord_symbol_style": "jazz_realbook",
-        "margin_annotations_prob": 0.25,
+        "overlay_density": 0.0,
+        "chord_symbols_prob": 0.0,
+        "chord_symbol_style": "none",
+        "margin_annotations_prob": 0.0,
         "measure_numbers_prob": 0.30,
         "measure_number_style": "boxed",
+        "l3_script_style": "all_caps_copyist",
     },
     "modern_rehearsal_annotated": {
         **_MODERN_STATIONERY_BASE,
@@ -317,8 +325,8 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "eraser_smudge_prob": 0.18,
         "palm_smear_prob": 0.10,
         "annotation_persona": "orchestral_conductor",
-        "overlay_density": 0.58,
-        "margin_annotations_prob": 0.68,
+        "overlay_density": 0.0,
+        "margin_annotations_prob": 0.0,
         "measure_numbers_prob": 0.45,
         "measure_number_style": "circled",
     },
@@ -433,7 +441,7 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         )
     elif name == "modern_fineliner_jazz":
         out["notehead_archetype"] = str(rng.choice(["slash", "slash", "heavy_wedge", "oval", "compact"]))
-        out["chord_symbols_prob"] = round(float(rng.uniform(0.25, 0.55)), 3)
+        out["l3_script_style"] = "all_caps_copyist"
         v = float(rng.uniform(0.060, 0.135))
         warm_t = float(rng.uniform(-0.010, 0.038))
         out["ink_rgb"] = (
@@ -445,7 +453,6 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         out["annotation_persona"] = str(
             rng.choice(["orchestral_conductor", "orchestral_conductor", "choral_rehearsal", "piano_conservatory"])
         )
-        out["overlay_density"] = round(float(rng.uniform(0.42, 0.72)), 3)
         # Blend between black ink, warm sepia-black, and dark rehearsal pencil for base notation
         v = float(rng.uniform(0.11, 0.28))
         warm_t = float(rng.uniform(-0.012, 0.042))
@@ -454,6 +461,38 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
             round(float(np.clip(v + 0.30 * warm_t, 0.08, 0.32)), 4),
             round(float(np.clip(v - 0.65 * warm_t + 0.006, 0.06, 0.30)), 4),
         )
+
+    # Zero decorative non-GT text overlays by default (§5.2)
+    out["overlay_density"] = 0.0
+    out["margin_annotations_prob"] = 0.0
+    out["chord_symbols_prob"] = 0.0
+    out["chord_symbol_style"] = "none"
+
+    # 20c-21c L3 copyist script style: ~55% ALL-CAPS copyist vs ~45% modern mixed
+    if out.get("l3_script_style") in (None, "auto"):
+        out["l3_script_style"] = "all_caps_copyist" if float(rng.random()) < 0.55 else "modern_mixed"
+
+    # Non-GT white-out / paste-over / erased-ghost edit rate capped <= 5% (§3.2, single-roll in manuscript_marks)
+    out["whiteout_pasteover_prob"] = 0.04
+
+    # >= 15% 20c-21c pad substrates: green/cyan/faint-gray, graph/grid, or freehand-ruled pad (§3.2)
+    if float(rng.random()) < 0.20:
+        pad_grid = str(
+            rng.choice(
+                [
+                    "green_pad_grid",
+                    "cyan_pad_grid",
+                    "faint_gray_lined",
+                    "graph_5mm",
+                    "freehand_ruled_pad",
+                ]
+            )
+        )
+        out["paper_background_grid"] = pad_grid
+        if pad_grid == "freehand_ruled_pad":
+            out["staff_ruling_mode"] = "freehand_rulerless_sketch"
+            out["staff_curve_px"] = round(float(rng.uniform(1.0, 2.8)), 3)
+            out["rastrum_wobble"] = round(float(rng.uniform(0.6, 1.8)), 3)
 
     # Broadened 20c-21c multi-modal stationery prior (v0.10.15):
     #   ~35% warm ivory/cream, ~41% aged 20c wood-pulp buff/ochre, ~16% cool-gray photocopy, ~8% subtle off-white notebook

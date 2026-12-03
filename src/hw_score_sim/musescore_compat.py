@@ -215,6 +215,41 @@ class TempoEvent:
 
 
 @dataclass
+class HarmonyEvent:
+    """Chord symbol (<harmony>) at a beat offset."""
+
+    beat_offset: float
+    text: str
+    root_step: str = ""
+    root_alter: int = 0
+    kind: str = ""
+    kind_text: str = ""
+    bass_step: str = ""
+    bass_alter: int = 0
+    placement: str = "above"
+
+
+@dataclass
+class RehearsalEvent:
+    """Rehearsal mark (<rehearsal>) at a beat offset."""
+
+    beat_offset: float
+    text: str
+    enclosure: str = "rectangle"  # 'rectangle', 'square', 'circle', 'oval', 'none', 'auto'
+    placement: str = "above"
+
+
+@dataclass
+class FiguredBassEvent:
+    """Figured bass stack (<figured-bass>) at a beat offset."""
+
+    beat_offset: float
+    figures: List[str] = field(default_factory=list)
+    extend: bool = False
+    placement: str = "below"
+
+
+@dataclass
 class MidMeasureChange:
     """Mid-measure clef, key signature, or time signature change."""
 
@@ -267,6 +302,10 @@ class MeasureData:
     mid_changes: List[MidMeasureChange] = field(default_factory=list)
     dynamics: List[DynamicEvent] = field(default_factory=list)
     tempos: List[TempoEvent] = field(default_factory=list)
+    harmonies: List[HarmonyEvent] = field(default_factory=list)
+    rehearsals: List[RehearsalEvent] = field(default_factory=list)
+    figured_bass: List[FiguredBassEvent] = field(default_factory=list)
+    measure_repeat: int = 0  # 0 = none, 1 = 1-bar ditto (%), 2 = 2-bar ditto (//)
     volta: Optional[VoltaBracket] = None
     voices_present: List[int] = field(default_factory=lambda: [1])
 
@@ -756,6 +795,10 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
             mid_changes: Dict[int, List[MidMeasureChange]] = {s: [] for s in range(1, n_staves + 1)}
             dynamics: Dict[int, List[DynamicEvent]] = {s: [] for s in range(1, n_staves + 1)}
             tempos: Dict[int, List[TempoEvent]] = {s: [] for s in range(1, n_staves + 1)}
+            harmonies: Dict[int, List[HarmonyEvent]] = {s: [] for s in range(1, n_staves + 1)}
+            rehearsals: Dict[int, List[RehearsalEvent]] = {s: [] for s in range(1, n_staves + 1)}
+            figured_bass: Dict[int, List[FiguredBassEvent]] = {s: [] for s in range(1, n_staves + 1)}
+            measure_repeat = {s: 0 for s in range(1, n_staves + 1)}
             events_by_staff: Dict[int, List[ScoreEvent]] = {s: [] for s in range(1, n_staves + 1)}
             multi_bar_rest = {s: 0 for s in range(1, n_staves + 1)}
             right_barline = "single"
@@ -863,6 +906,18 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         except ValueError:
                             pass
 
+                    # Measure repeat (1-bar '%' or 2-bar '//' ditto)
+                    mrep_el = child.find("measure-style/measure-repeat")
+                    if mrep_el is not None:
+                        mrep_type = (mrep_el.attrib.get("type") or "").strip().lower()
+                        if mrep_type == "start":
+                            try:
+                                mrep_n = int((mrep_el.text or "1").strip() or "1")
+                            except ValueError:
+                                mrep_n = 1
+                            for s in range(1, n_staves + 1):
+                                measure_repeat[s] = max(1, min(4, mrep_n))
+
                 elif tag == "backup":
                     dur_txt = child.findtext("duration")
                     if dur_txt:
@@ -942,6 +997,19 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                         placement=opl,
                                     )
                                 )
+                        # Rehearsal mark (<rehearsal>)
+                        for reh_el in dt.findall("rehearsal"):
+                            reh_txt = (reh_el.text or "").strip()
+                            if reh_txt:
+                                enc = (reh_el.attrib.get("enclosure") or "rectangle").strip().lower()
+                                rehearsals[d_staff].append(
+                                    RehearsalEvent(
+                                        beat_offset=beat_cursor,
+                                        text=reh_txt,
+                                        enclosure=enc or "rectangle",
+                                        placement=words_placement,
+                                    )
+                                )
                         # Tempo / Words (join all non-empty <words> children to avoid truncation)
                         words_parts = [
                             w_el.text.strip()
@@ -965,6 +1033,139 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                 tempos[d_staff].append(
                                     TempoEvent(beat_offset=beat_cursor, text=f"{sym} = {pm}", placement=words_placement)
                                 )
+
+                elif tag == "harmony":
+                    h_staff_txt = child.findtext("staff")
+                    h_staff = int(h_staff_txt) if (h_staff_txt and h_staff_txt.isdigit()) else 1
+                    h_staff = max(1, min(n_staves, h_staff))
+                    h_pl = (child.attrib.get("placement") or "above").strip().lower()
+                    if h_pl not in ("above", "below"):
+                        h_pl = "above"
+                    r_el = child.find("root")
+                    r_step = (r_el.findtext("root-step") or "").strip().upper() if r_el is not None else ""
+                    r_alt_txt = (r_el.findtext("root-alter") or "0").strip() if r_el is not None else "0"
+                    try:
+                        r_alt = int(float(r_alt_txt))
+                    except ValueError:
+                        r_alt = 0
+                    k_el = child.find("kind")
+                    k_name = (k_el.text or "").strip().lower() if k_el is not None else ""
+                    k_text_attr = (k_el.attrib.get("text") or "").strip() if k_el is not None else ""
+                    _KIND_MAP = {
+                        "major": "",
+                        "minor": "m",
+                        "augmented": "aug",
+                        "diminished": "dim",
+                        "dominant": "7",
+                        "major-seventh": "maj7",
+                        "minor-seventh": "m7",
+                        "diminished-seventh": "dim7",
+                        "augmented-seventh": "aug7",
+                        "half-diminished": "m7b5",
+                        "major-minor": "mMaj7",
+                        "major-sixth": "6",
+                        "minor-sixth": "m6",
+                        "dominant-ninth": "9",
+                        "major-ninth": "maj9",
+                        "minor-ninth": "m9",
+                        "dominant-11th": "11",
+                        "major-11th": "maj11",
+                        "minor-11th": "m11",
+                        "dominant-13th": "13",
+                        "major-13th": "maj13",
+                        "minor-13th": "m13",
+                        "suspended-second": "sus2",
+                        "suspended-fourth": "sus4",
+                        "power": "5",
+                        "none": "N.C.",
+                    }
+                    if k_name == "none" and not r_step:
+                        chord_str = k_text_attr or "N.C."
+                        b_step, b_alt = "", 0
+                    else:
+                        alt_sym = "#" * r_alt if r_alt > 0 else ("b" * abs(r_alt) if r_alt < 0 else "")
+                        kind_sym = k_text_attr if k_text_attr else _KIND_MAP.get(k_name, "")
+                        deg_parts: List[str] = []
+                        for deg_el in child.findall("degree"):
+                            d_val = (deg_el.findtext("degree-value") or "").strip()
+                            d_alt_s = (deg_el.findtext("degree-alter") or "0").strip()
+                            d_type = (deg_el.findtext("degree-type") or "add").strip().lower()
+                            try:
+                                d_alt = int(float(d_alt_s))
+                            except ValueError:
+                                d_alt = 0
+                            if d_val:
+                                da = "#" * d_alt if d_alt > 0 else ("b" * abs(d_alt) if d_alt < 0 else "")
+                                if d_type == "subtract":
+                                    deg_parts.append(f"(no{d_val})")
+                                elif d_type == "add" and d_alt == 0:
+                                    deg_parts.append(f"add{d_val}")
+                                else:
+                                    deg_parts.append(f"{da}{d_val}")
+                        b_el = child.find("bass")
+                        b_step = (b_el.findtext("bass-step") or "").strip().upper() if b_el is not None else ""
+                        b_alt_txt = (b_el.findtext("bass-alter") or "0").strip() if b_el is not None else "0"
+                        try:
+                            b_alt = int(float(b_alt_txt))
+                        except ValueError:
+                            b_alt = 0
+                        bass_sym = ""
+                        if b_step:
+                            ba = "#" * b_alt if b_alt > 0 else ("b" * abs(b_alt) if b_alt < 0 else "")
+                            bass_sym = f"/{b_step}{ba}"
+                        chord_str = f"{r_step}{alt_sym}{kind_sym}{''.join(deg_parts)}{bass_sym}".strip()
+                    if chord_str:
+                        harmonies[h_staff].append(
+                            HarmonyEvent(
+                                beat_offset=beat_cursor,
+                                text=chord_str,
+                                root_step=r_step,
+                                root_alter=r_alt,
+                                kind=k_name,
+                                kind_text=k_text_attr,
+                                bass_step=b_step,
+                                bass_alter=b_alt,
+                                placement=h_pl,
+                            )
+                        )
+
+                elif tag == "figured-bass":
+                    fb_staff_txt = child.findtext("staff")
+                    fb_staff = int(fb_staff_txt) if (fb_staff_txt and fb_staff_txt.isdigit()) else 1
+                    fb_staff = max(1, min(n_staves, fb_staff))
+                    fb_pl = (child.attrib.get("placement") or "below").strip().lower()
+                    if fb_pl not in ("above", "below"):
+                        fb_pl = "below"
+                    _FB_ACC_MAP = {
+                        "sharp": "#",
+                        "flat": "b",
+                        "natural": "n",
+                        "double-sharp": "x",
+                        "flat-flat": "bb",
+                        "slash": "/",
+                        "back-slash": "/",
+                        "vertical": "+",
+                    }
+                    fig_rows: List[str] = []
+                    has_extend = False
+                    for fig_el in child.findall("figure"):
+                        pref = _FB_ACC_MAP.get((fig_el.findtext("prefix") or "").strip().lower(), "")
+                        fnum = (fig_el.findtext("figure-number") or "").strip()
+                        suff = _FB_ACC_MAP.get((fig_el.findtext("suffix") or "").strip().lower(), "")
+                        if fig_el.find("extend") is not None:
+                            has_extend = True
+                        row_txt = f"{pref}{fnum}{suff}".strip()
+                        if row_txt:
+                            fig_rows.append(row_txt)
+                    if fig_rows or has_extend:
+                        figured_bass[fb_staff].append(
+                            FiguredBassEvent(
+                                beat_offset=beat_cursor,
+                                figures=fig_rows,
+                                extend=has_extend,
+                                placement=fb_pl,
+                            )
+                        )
 
                 elif tag == "barline":
                     loc = (child.attrib.get("location") or "right").lower()
@@ -1319,6 +1520,10 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                     mid_changes=mid_changes[s],
                     dynamics=dynamics[s],
                     tempos=tempos[s],
+                    harmonies=harmonies[s],
+                    rehearsals=rehearsals[s],
+                    figured_bass=figured_bass[s],
+                    measure_repeat=measure_repeat[s],
                     volta=volta_for_measure[s] or open_volta.get(s),
                 )
                 resolve_polyphony_and_collisions(md)
@@ -2000,6 +2205,12 @@ def _emit_direction_el(
             o_el.set("number", str(onum))
     elif kind == "words":
         ET.SubElement(dt, "words").text = str(payload)
+    elif kind == "rehearsal":
+        reh_text, reh_enc = payload
+        r_el = ET.SubElement(dt, "rehearsal")
+        if reh_enc and reh_enc != "auto":
+            r_el.set("enclosure", str(reh_enc))
+        r_el.text = str(reh_text)
 
 
 def _append_notations_el(
@@ -2273,6 +2484,24 @@ def export_score_to_musicxml(
                     meas_dirs.append(
                         (int(round(tmp.beat_offset * divisions)), 3, "words", tmp.text.strip(), tmp_pl)
                     )
+            for reh in getattr(meas, "rehearsals", []):
+                if reh.text and reh.text.strip():
+                    reh_pl = reh.placement if getattr(reh, "placement", None) in ("above", "below") else "above"
+                    meas_dirs.append(
+                        (int(round(reh.beat_offset * divisions)), 0, "rehearsal", (reh.text.strip(), reh.enclosure), reh_pl)
+                    )
+            for harm in getattr(meas, "harmonies", []):
+                if harm.text and harm.text.strip():
+                    h_pl = harm.placement if getattr(harm, "placement", None) in ("above", "below") else "above"
+                    meas_dirs.append(
+                        (int(round(harm.beat_offset * divisions)), 2, "harmony", harm, h_pl)
+                    )
+            for fb in getattr(meas, "figured_bass", []):
+                if fb.figures or fb.extend:
+                    fb_pl = fb.placement if getattr(fb, "placement", None) in ("above", "below") else "below"
+                    meas_dirs.append(
+                        (int(round(fb.beat_offset * divisions)), 4, "figured-bass", fb, fb_pl)
+                    )
             meas_dirs.sort(key=lambda item: (item[0], item[1]))
             dir_cursor = 0
 
@@ -2280,7 +2509,49 @@ def export_score_to_musicxml(
                 nonlocal dir_cursor
                 while dir_cursor < len(meas_dirs) and meas_dirs[dir_cursor][0] <= limit_div:
                     _, _, d_kind, d_payload, d_pl = meas_dirs[dir_cursor]
-                    _emit_direction_el(m_el, d_kind, d_payload, d_pl)
+                    if d_kind == "harmony":
+                        h_el = ET.SubElement(m_el, "harmony", placement=d_pl)
+                        if d_payload.root_step:
+                            r_sub = ET.SubElement(h_el, "root")
+                            ET.SubElement(r_sub, "root-step").text = d_payload.root_step
+                            if d_payload.root_alter:
+                                ET.SubElement(r_sub, "root-alter").text = str(d_payload.root_alter)
+                        k_sub = ET.SubElement(h_el, "kind")
+                        k_sub.text = d_payload.kind or ("none" if not d_payload.root_step else "major")
+                        if d_payload.kind_text:
+                            k_sub.set("text", d_payload.kind_text)
+                        elif not d_payload.root_step and d_payload.text:
+                            k_sub.set("text", d_payload.text)
+                        if d_payload.bass_step:
+                            b_sub = ET.SubElement(h_el, "bass")
+                            ET.SubElement(b_sub, "bass-step").text = d_payload.bass_step
+                            if d_payload.bass_alter:
+                                ET.SubElement(b_sub, "bass-alter").text = str(d_payload.bass_alter)
+                    elif d_kind == "figured-bass":
+                        fb_el = ET.SubElement(m_el, "figured-bass", placement=d_pl)
+                        for row_s in d_payload.figures:
+                            fig_sub = ET.SubElement(fb_el, "figure")
+                            s_rem = row_s
+                            if s_rem.startswith("#"):
+                                ET.SubElement(fig_sub, "prefix").text = "sharp"
+                                s_rem = s_rem[1:]
+                            elif s_rem.startswith("b"):
+                                ET.SubElement(fig_sub, "prefix").text = "flat"
+                                s_rem = s_rem[1:]
+                            elif s_rem.startswith("n"):
+                                ET.SubElement(fig_sub, "prefix").text = "natural"
+                                s_rem = s_rem[1:]
+                            has_slash = s_rem.endswith("/")
+                            if has_slash:
+                                s_rem = s_rem[:-1]
+                            if s_rem:
+                                ET.SubElement(fig_sub, "figure-number").text = s_rem
+                            if has_slash:
+                                ET.SubElement(fig_sub, "suffix").text = "slash"
+                            if d_payload.extend:
+                                ET.SubElement(fig_sub, "extend")
+                    else:
+                        _emit_direction_el(m_el, d_kind, d_payload, d_pl)
                     dir_cursor += 1
 
             # Empty measures must still carry a full-measure rest so downstream converters

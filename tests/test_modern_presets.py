@@ -95,8 +95,9 @@ def test_preset_physical_invariants() -> None:
 
     reh = mp.get_modern_preset("modern_rehearsal_annotated")
     assert reh["annotation_persona"] == "orchestral_conductor"
-    assert reh["overlay_density"] >= 0.45
-    assert reh["margin_annotations_prob"] >= 0.50
+    # VARIANCE.md §5.2: zero decorative non-GT text overlays by default across all presets
+    assert reh["overlay_density"] == 0.0
+    assert reh["margin_annotations_prob"] == 0.0
 
 
 def test_deterministic_jitter_and_sampling() -> None:

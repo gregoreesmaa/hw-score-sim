@@ -106,9 +106,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument(
         "--era",
-        choices=("all", "historical"),
+        choices=("all", "historical", "modern", "20c_21c"),
         default="all",
-        help="Era preset: 'historical' filters out modern jazz/film styles and boosts 18th/19th-century fidelity (verso bleed 0.28, in-bar cross-outs, aged iron-gall/sepia ink variance)",
+        help="Era preset: 'historical' filters out modern styles, 'modern'/'20c_21c' uses contemporary presets, 'all' uses mixed ratio",
+    )
+    parser.add_argument(
+        "--modern-era-ratio",
+        type=float,
+        default=0.55,
+        help="Target 20c-21c modern preset ratio in [0.0, 1.0] for mixed sampling (default: 0.55 per VARIANCE.md §3.1)",
     )
     parser.add_argument(
         "--sepia-mode",

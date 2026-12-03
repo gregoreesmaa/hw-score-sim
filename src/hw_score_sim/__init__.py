@@ -28,19 +28,26 @@ from .manuscript_marks import (
     SafeZoneGuard,
 )
 from .ml_export import (
+    CANONICAL_ROW_FIELDS,
     HandwrittenScoreDataset,
     RenderSample,
     export_dataset_sample,
+    infer_instrumentation_tier,
+    normalize_canonical_era,
     render_sample,
+    to_canonical_row,
     to_coco_annotations,
     to_hf_generator,
     to_yolo_labels,
 )
 from .musescore_compat import (
+    FiguredBassEvent,
+    HarmonyEvent,
     MeasureData,
     NoteEvent,
     ParsedScore,
     PartData,
+    RehearsalEvent,
     RestEvent,
     export_score_to_musicxml,
     parse_score,
@@ -99,8 +106,10 @@ from .styles import (
     BEAM_GROUPING_MODES,
     BEAM_SLOPE_STYLES,
     FLAG_ARCHETYPES,
+    L3_SCRIPT_STYLES,
     LEDGER_STYLES,
     LIGATURE_PATTERNS,
+    MODERN_PAD_GRIDS,
     NOTEHEAD_ARCHETYPES,
     PAPER_TYPES,
     REST_ARCHETYPES,
@@ -116,7 +125,7 @@ from .styles import (
     sample_random_scribe,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.10.16"
 
 __all__ = [
     "__version__",

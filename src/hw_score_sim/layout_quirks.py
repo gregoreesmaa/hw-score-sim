@@ -468,6 +468,39 @@ def make_manuscript_paper(
         for i_x, xr in enumerate(range(0, width, step)):
             a = np.float32(0.42 if i_x % 5 == 0 else 0.22)
             img[:, xr : min(width, xr + 1), :] = img[:, xr : min(width, xr + 1), :] * (1.0 - a) + g_rgb * a
+    elif grid_mode in ("green_pad_grid", "cyan_pad_grid"):
+        # 20c-21c green/cyan engineering & music manuscript pad with 5mm/quadrille ruling
+        pad_tint = (
+            np.array([0.90, 0.945, 0.885], dtype=np.float32)
+            if grid_mode == "green_pad_grid"
+            else np.array([0.885, 0.938, 0.955], dtype=np.float32)
+        )
+        img = img * np.float32(0.45) + pad_tint[None, None, :] * np.float32(0.55)
+        step = max(14, int(round(min(width, height) / 44.0)))
+        g_rgb = (
+            np.array([0.62, 0.80, 0.68], dtype=np.float32)
+            if grid_mode == "green_pad_grid"
+            else np.array([0.58, 0.78, 0.86], dtype=np.float32)
+        )
+        for i_y, yr in enumerate(range(0, height, step)):
+            a = np.float32(0.36 if i_y % 5 == 0 else 0.18)
+            img[yr : min(height, yr + 1), :, :] = img[yr : min(height, yr + 1), :, :] * (1.0 - a) + g_rgb * a
+        for i_x, xr in enumerate(range(0, width, step)):
+            a = np.float32(0.36 if i_x % 5 == 0 else 0.18)
+            img[:, xr : min(width, xr + 1), :] = img[:, xr : min(width, xr + 1), :] * (1.0 - a) + g_rgb * a
+    elif grid_mode == "faint_gray_lined":
+        # 20c-21c faint-gray ruled composition/manuscript pad
+        step = max(18, int(round(height / 36.0)))
+        rule_rgb = np.array([0.74, 0.75, 0.77], dtype=np.float32)
+        for yr in range(step * 2, height - step, step):
+            img[yr : min(height, yr + 1), :, :] = img[yr : min(height, yr + 1), :, :] * 0.78 + rule_rgb * 0.22
+    elif grid_mode == "freehand_ruled_pad":
+        # Subtle 20c-21c blank/ivory pad with faint hand-drawn top/margin guide lines
+        guide_rgb = np.array([0.72, 0.73, 0.75], dtype=np.float32)
+        mx = max(14, int(round(width * float(rng.uniform(0.055, 0.085)))))
+        img[:, mx : min(width, mx + 1), :] = img[:, mx : min(width, mx + 1), :] * 0.82 + guide_rgb * 0.18
+        hy = max(20, int(round(height * float(rng.uniform(0.055, 0.085)))))
+        img[hy : min(height, hy + 1), :, :] = img[hy : min(height, hy + 1), :, :] * 0.82 + guide_rgb * 0.18
     elif grid_mode == "yellow_legal_pad":
         legal_tint = np.array([0.97, 0.93, 0.68], dtype=np.float32)
         img = img * np.float32(0.25) + legal_tint[None, None, :] * np.float32(0.75)
@@ -1023,3 +1056,60 @@ def build_curved_staff_y(
         return y_val
 
     return y_fn, ctrl_pts, sp_out
+
+
+def apply_iron_gall_corrosion_pinholes(
+    canvas: Any,
+    style: Dict[str, Any],
+    rng: np.random.Generator,
+) -> int:
+    """Apply subtle archival iron-gall corrosion halos & micro-pinholes (<=10% archival cap).
+
+    Places 4-12 tiny warm-rust haloed micro-pinholes near dense dark ink pixels so
+    historical manuscripts exhibit authentic iron-gall oxidation without damaging legibility.
+    Returns the number of corrosion sites drawn.
+    """
+    prob = float(np.clip(style.get("iron_gall_corrosion_prob", 0.0), 0.0, 0.10))
+    if prob <= 0.0 or float(rng.random()) >= prob:
+        return 0
+
+    img = canvas.buf
+    h, w = int(img.shape[0]), int(img.shape[1])
+    if h < 64 or w < 64:
+        return 0
+
+    lum = 0.299 * img[:, :, 0] + 0.587 * img[:, :, 1] + 0.114 * img[:, :, 2]
+    margin_y = max(12, int(h * 0.05))
+    margin_x = max(12, int(w * 0.05))
+    sub = lum[margin_y : h - margin_y, margin_x : w - margin_x]
+    ys, xs = np.where(sub < 0.42)
+    if ys.size < 20:
+        return 0
+
+    n_sites = int(rng.integers(4, 13))
+    halo_rgb = np.array([0.48, 0.31, 0.17], dtype=np.float32)
+    pinhole_rgb = np.array([0.14, 0.10, 0.07], dtype=np.float32)
+    drawn = 0
+
+    for _ in range(n_sites):
+        idx = int(rng.integers(0, ys.size))
+        cy = int(ys[idx]) + margin_y
+        cx = int(xs[idx]) + margin_x
+        r_core = float(rng.uniform(0.9, 2.0))
+        r_halo = r_core * float(rng.uniform(2.2, 3.4))
+        pad = int(np.ceil(r_halo)) + 1
+        y0, y1 = max(0, cy - pad), min(h, cy + pad + 1)
+        x0, x1 = max(0, cx - pad), min(w, cx + pad + 1)
+        if y1 <= y0 or x1 <= x0:
+            continue
+        yy, xx = np.ogrid[y0:y1, x0:x1]
+        d = np.hypot((yy - cy).astype(np.float32), (xx - cx).astype(np.float32))
+        halo_a = np.clip(np.exp(-0.5 * ((d - r_core * 1.1) / max(0.8, r_halo * 0.42)) ** 2) * 0.24, 0.0, 0.30)[..., None]
+        core_a = np.clip((r_core - d) / max(0.6, r_core), 0.0, 1.0)[..., None] * np.float32(0.55)
+        patch = img[y0:y1, x0:x1, :]
+        patch = patch * (1.0 - halo_a) + halo_rgb[None, None, :] * halo_a
+        patch = patch * (1.0 - core_a) + pinhole_rgb[None, None, :] * core_a
+        img[y0:y1, x0:x1, :] = np.clip(patch, 0.0, 1.0)
+        drawn += 1
+
+    return drawn

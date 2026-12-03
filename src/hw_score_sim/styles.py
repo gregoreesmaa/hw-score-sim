@@ -88,6 +88,21 @@ PAPER_TYPES: tuple[str, ...] = (
     "soviet_green_tint",
 )
 
+L3_SCRIPT_STYLES: tuple[str, ...] = (
+    "auto",
+    "cursive_kurrent",
+    "all_caps_copyist",
+    "modern_mixed",
+)
+
+MODERN_PAD_GRIDS: tuple[str, ...] = (
+    "graph_5mm",
+    "green_pad_grid",
+    "cyan_pad_grid",
+    "faint_gray_lined",
+    "freehand_ruled_pad",
+)
+
 STEM_ARCHETYPES: tuple[str, ...] = (
     "straight_classic",
     "hairline_needle",
@@ -1095,6 +1110,12 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "dog_ear_prob": (0.0, 1.0),
     "fold_crease_prob": (0.0, 1.0),
     "foxing_cluster_prob": (0.0, 1.0),
+    # v0.10.16 §3.2 substrates, allographs, archival corrosion & non-GT edit caps
+    "iron_gall_corrosion_prob": (0.0, 0.10),
+    "custodes_prob": (0.0, 1.0),
+    "colla_parte_prob": (0.0, 1.0),
+    "ditto_repeat_prob": (0.0, 1.0),
+    "whiteout_pasteover_prob": (0.0, 0.05),
     # v0.3.0 Layer 4: Spacing & micro-motor ductus
     "duration_spacing_gamma": (0.12, 1.35),
     "bar_end_panic_start": (0.45, 0.90),
@@ -1166,6 +1187,12 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "dog_ear_prob": 0.0,
     "fold_crease_prob": 0.0,
     "foxing_cluster_prob": 0.0,
+    # v0.10.16 §3.2 neutral defaults
+    "iron_gall_corrosion_prob": 0.0,
+    "custodes_prob": 0.0,
+    "colla_parte_prob": 0.0,
+    "ditto_repeat_prob": 0.0,
+    "whiteout_pasteover_prob": 0.0,
     # v0.3.0 Layer 4 neutral defaults
     "duration_spacing_gamma": 1.0,
     "bar_end_panic_start": 0.68,
@@ -1747,7 +1774,7 @@ def interpolate_styles(
         "dynamic_archetype", "hairpin_archetype", "articulation_archetype",
         "dot_archetype", "tuplet_archetype", "grace_slash_archetype",
         "arpeggio_archetype", "courtesy_archetype", "brace_archetype",
-        "volta_archetype", "multibar_archetype",
+        "volta_archetype", "multibar_archetype", "l3_script_style",
     ):
         va = sa.get(opt_disc_key)
         vb = sb.get(opt_disc_key)

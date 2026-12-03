@@ -210,14 +210,14 @@ def sanitize_historical_clean_style(
     out["ink_dropout"] = float(np.clip(out.get("ink_dropout", 0.06), 0.0, 0.14))
     out["split_nib_prob"] = float(np.clip(out.get("split_nib_prob", 0.04), 0.0, 0.12))
 
-    # 4. Ban anachronistic modern clutter (timecodes, spiral rings, 3-hole punches, red/blue eyeglasses, jazz chords, border boxes)
+    # 4. Ban anachronistic modern clutter & decorative non-GT text overlays (§5.2)
     _enforce("annotation_persona", HISTORICAL_CLEAN_PERSONAS, "hc_pers")
-    out["overlay_density"] = float(np.clip(out.get("overlay_density", 0.18), 0.0, 0.30))
+    out["overlay_density"] = 0.0
     out["chord_symbols_prob"] = 0.0
     out["chord_symbol_style"] = "none"
     out["scratch_out_prob"] = 0.0
     out["caret_callout_prob"] = 0.0
-    out["margin_annotations_prob"] = float(np.clip(out.get("margin_annotations_prob", 0.08), 0.0, 0.12))
+    out["margin_annotations_prob"] = 0.0
     _enforce("page_furniture_mode", HISTORICAL_CLEAN_FURNITURE, "hc_furn")
     _enforce("measure_number_style", HISTORICAL_CLEAN_MEASURE_NUMBERS, "hc_mnum")
     if out["measure_number_style"] == "none":
@@ -429,6 +429,10 @@ def apply_sepia_archival_profile(
         out["paper_type"] = "aged_rag" if target_chroma >= 0.14 else "cream_manuscript"
         out["paper_grain"] = float(np.clip(max(float(out.get("paper_grain", 0.08)), 0.06), 0.05, 0.13))
         out["paper_mottle"] = float(np.clip(max(float(out.get("paper_mottle", 0.11)), 0.08), 0.06, 0.18))
+        out["iron_gall_corrosion_prob"] = min(0.08, max(float(out.get("iron_gall_corrosion_prob", 0.0)), 0.06))
+    if str(out.get("paper_binding_mode") or "none").strip().lower() in ("three_hole_punch", "wire_spiral_left", "two_hole_euro"):
+        out["paper_binding_mode"] = "none"
+    out.setdefault("l3_script_style", "cursive_kurrent")
 
     if norm_mode == "faint_thin":
         # Faded warm brown iron-gall ink & delicate thin-stroke nib physics
@@ -1148,7 +1152,7 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
 
     for _k, _cap in (("stain_prob", 0.08), ("eraser_smudge_prob", 0.08), ("foxing_cluster_prob", 0.18),
                      ("ink_blot_prob", 0.08), ("palm_smear_prob", 0.06), ("fold_crease_prob", 0.14),
-                     ("margin_annotations_prob", 0.14)):
+                     ("margin_annotations_prob", 0.0), ("overlay_density", 0.0), ("caret_callout_prob", 0.0)):
         out[_k] = round(float(min(_g(_k, 0.0), _cap)), 4)
     cream = np.asarray((parch_r, parch_g, parch_b), dtype=np.float64)
     if first_pass:
@@ -1338,6 +1342,11 @@ def apply_hairline_ink_profile(
             out[_k] = round(float(np.clip(out[_k], -_cap if _k == "staff_slope_deg" else 0.0, _cap)), 4)
     out.pop("scan_ink_profile", None)
     out["hairline_ink_mode"] = norm_mode
+    if str(out.get("paper_binding_mode") or "none").strip().lower() in ("three_hole_punch", "wire_spiral_left", "two_hole_euro"):
+        out["paper_binding_mode"] = "none"
+    if not clean_paper:
+        out["iron_gall_corrosion_prob"] = min(0.08, max(float(out.get("iron_gall_corrosion_prob", 0.0)), 0.05))
+    out.setdefault("l3_script_style", "cursive_kurrent")
     return out
 
 
@@ -1785,6 +1794,7 @@ def resolve_page_and_expressive_profile(
     _set("left_barline_mode", "all_staves_including_solo" if medium in ("fair_copy", "orchestral_conductor") else "single_multi")
 
     # Paper borders, bindings, grids
+    is_hist_era = era in ("renaissance", "baroque", "classical", "romantic", "impressionist")
     if paper == "spiral_notebook":
         bind_def, grid_def, border_def = "wire_spiral_left", "college_ruled", "red_margin_vertical"
     elif paper == "ozalid_blue":
@@ -1796,10 +1806,16 @@ def resolve_page_and_expressive_profile(
     elif paper == "soviet_green_tint":
         bind_def, grid_def, border_def = "book_gutter_shadow_left", "none", "none"
     elif paper == "bright_white":
-        bind_def = _pick_weighted("bind_bw", name, raw_era, [("none", 0.65), ("three_hole_punch", 0.35)])
+        if is_hist_era:
+            bind_def = "none"
+        else:
+            bind_def = _pick_weighted("bind_bw", name, raw_era, [("none", 0.65), ("three_hole_punch", 0.35)])
         grid_def, border_def = "none", ("publisher_footer_plate" if medium == "fair_copy" else "none")
     else:  # cream_manuscript
-        bind_def = _pick_weighted("bind_cr", name, raw_era, [("none", 0.55), ("book_gutter_shadow_left", 0.25), ("three_hole_punch", 0.20)])
+        if is_hist_era:
+            bind_def = _pick_weighted("bind_cr", name, raw_era, [("none", 0.70), ("book_gutter_shadow_left", 0.30)])
+        else:
+            bind_def = _pick_weighted("bind_cr", name, raw_era, [("none", 0.55), ("book_gutter_shadow_left", 0.25), ("three_hole_punch", 0.20)])
         grid_def, border_def = "none", ("pre_ruled_header_box" if medium == "jazz_lead_sheet" else "none")
 
     _set("paper_binding_mode", bind_def)
@@ -1837,8 +1853,8 @@ def resolve_page_and_expressive_profile(
             ("none", 0.45), ("piano_conservatory", 0.20), ("composer_working_draft", 0.20), ("archival_librarian", 0.15),
         ])
     persona = _set("annotation_persona", pers_def)
-    ov_dens_def = 0.0 if persona == "none" else float(np.clip(0.45 + 0.45 * mrg + 0.15 * chaos, 0.25, 0.95))
-    _set("overlay_density", ov_dens_def)
+    # §5.2 Zero decorative non-GT text overlays by default (explicit caller values in `st` still win)
+    _set("overlay_density", 0.0)
 
     scratch_def = 0.0 if (medium == "fair_copy" and tier == 1) else float(np.clip(0.18 * chaos + 0.15 * ers + (0.12 if persona == "composer_working_draft" else 0.0), 0.0, 0.55))
     _set("scratch_out_prob", scratch_def)
@@ -1852,10 +1868,8 @@ def resolve_page_and_expressive_profile(
         ("wavy_loop_cancel", 0.14), ("vide_cut_bracket", 0.10), ("ink_blot_smear_out", 0.10), ("box_and_strike", 0.10),
     ]))
 
-    is_chord_idiom = medium == "jazz_lead_sheet" or any(k in text for k in ("songwriter", "broadway", "tin_pan_alley", "guitar", "busker"))
-    _set("chord_symbols_prob", 0.90 if is_chord_idiom else 0.0)
-    chord_st_def = "jazz_realbook" if medium == "jazz_lead_sheet" else ("pop_slash" if is_chord_idiom else "none")
-    _set("chord_symbol_style", chord_st_def)
+    _set("chord_symbols_prob", 0.0)
+    _set("chord_symbol_style", "none")
 
     if medium in ("film_studio", "orchestral_conductor"):
         mn_st_def, mn_p_def = "boxed", 0.95
@@ -1877,11 +1891,21 @@ def resolve_page_and_expressive_profile(
     _set("palm_smear_hand", "left" if slant <= -3.0 else "right")
     _set("ink_blot_prob", float(np.clip(0.35 * chaos if impl in ("quill", "fountain_pen") and tier >= 4 else 0.0, 0.0, 0.45)))
     _set("quill_test_prob", 0.35 if (impl == "quill" and medium in ("autograph_sketch", "choral_liturgical")) else 0.0)
-    _set("caret_callout_prob", 0.40 if persona == "composer_working_draft" else 0.0)
+    _set("caret_callout_prob", 0.0)
     _set("verso_bleed_strength", float(np.clip(1.35 * bleed + (0.08 if paper == "aged_rag" else 0.0), 0.0, 0.45)))
     _set("fold_crease_prob", 0.55 if paper in ("soviet_green_tint", "aged_rag") else 0.0)
     _set("foxing_cluster_prob", 0.55 if paper == "aged_rag" else 0.0)
     _set("dog_ear_prob", 0.55 if paper in ("aged_rag", "soviet_green_tint", "spiral_notebook") else 0.10)
+    # §3.2 script mode, custodes, archival iron-gall corrosion (<=10% cap), non-GT edits (<=5% cap)
+    if is_hist_era:
+        _set("l3_script_style", "cursive_kurrent")
+    elif medium in ("jazz_lead_sheet", "film_studio"):
+        _set("l3_script_style", "all_caps_copyist")
+    else:
+        _set("l3_script_style", "modern_mixed")
+    _set("custodes_prob", 0.35 if era in ("renaissance", "baroque") else 0.0)
+    _set("iron_gall_corrosion_prob", 0.06 if (paper == "aged_rag" and era in ("renaissance", "baroque", "classical", "romantic")) else 0.0)
+    _set("whiteout_pasteover_prob", 0.03 if not is_hist_era else 0.0)
 
     # ------------------------------------------------------------------
     # Layer 4: Spacing Habits, Cursive Ligatures & OMR-Safe Ductus Physics

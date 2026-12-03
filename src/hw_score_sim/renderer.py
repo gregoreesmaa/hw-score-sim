@@ -1023,6 +1023,20 @@ def _resolve_stroke_glyph(ch: str) -> Tuple[Optional[List[List[Tuple[float, floa
     return strokes, base_key, is_upper
 
 
+def _resolve_l3_script_style(style: Dict[str, Any]) -> str:
+    """Resolve Layer-3 script style: 'cursive_kurrent', 'all_caps_copyist', or 'modern_mixed'."""
+    raw = str(style.get("l3_script_style") or "auto").strip().lower()
+    if raw in ("cursive_kurrent", "all_caps_copyist", "modern_mixed"):
+        return raw
+    era = str(style.get("era") or "").strip().lower()
+    name = str(style.get("name") or "").strip().lower()
+    if any(k in era for k in ("baroque", "classical", "romantic", "renaissance", "18c", "19c")):
+        return "cursive_kurrent"
+    if any(k in name for k in ("jazz", "realbook", "studio", "copyist", "broadway", "film")):
+        return "all_caps_copyist"
+    return "modern_mixed"
+
+
 def _draw_handwritten_text(
     canvas: Any,
     stroke_mod: Any,
@@ -1035,41 +1049,281 @@ def _draw_handwritten_text(
     np_rng: np.random.Generator,
     italic: bool = False,
     bold: bool = False,
+    preserve_case: bool = False,
 ) -> float:
     """Render handwritten text in matching ink, slant, and calligraphic stroke physics."""
     if not text:
         return x
+    script_mode = _resolve_l3_script_style(style)
     norm_text = "".join(_TEXT_CHAR_NORMALIZE.get(c, c) for c in text)
-    slant_deg = float(style.get("slant_deg", 6.0)) + (12.0 if italic else 0.0)
+    if script_mode == "all_caps_copyist" and not preserve_case:
+        norm_text = norm_text.upper()
+
+    base_slant = float(style.get("slant_deg", 6.0))
+    if script_mode == "cursive_kurrent":
+        slant_deg = base_slant + 10.0 + (6.0 if italic else 0.0)
+        adv_mult = 0.94
+        w_mult = 1.05
+    elif script_mode == "all_caps_copyist":
+        slant_deg = float(np.clip(base_slant * 0.25, -4.0, 6.0)) + (4.0 if italic else 0.0)
+        adv_mult = 1.12
+        w_mult = 1.12
+    else:
+        slant_deg = base_slant + (12.0 if italic else 0.0)
+        adv_mult = 1.0
+        w_mult = 1.0
+
     shear = math.tan(math.radians(float(np.clip(slant_deg, -24.0, 28.0))))
-    w = max(0.85, size_px * (0.145 if bold else 0.105))
+    w = max(0.85, size_px * (0.145 if bold else 0.105) * w_mult)
     cursor = x
 
     local_style = dict(style)
     local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), size_px * 0.06)
     local_style["tremor_px"] = min(float(style.get("tremor_px", 0.2)), size_px * 0.03)
 
+    prev_end: Optional[Tuple[float, float]] = None
     for ch in norm_text:
         if ch == " ":
-            cursor += size_px * 0.42
+            cursor += size_px * 0.42 * adv_mult
+            prev_end = None
             continue
         strokes, key, is_upper = _resolve_stroke_glyph(ch)
         if strokes is None:
-            cursor += size_px * 0.35
+            cursor += size_px * 0.35 * adv_mult
+            prev_end = None
             continue
         scale_y = 1.32 if (is_upper and key.isalpha()) else 1.0
         scale_x = 1.15 if (is_upper and key.isalpha()) else 1.0
-        adv = size_px * (0.72 if key in ("m", "w") else 0.58) * scale_x
+        if script_mode == "cursive_kurrent" and key.isalpha():
+            scale_y *= 1.08
+            scale_x *= 0.92
+        adv = size_px * (0.72 if key in ("m", "w") else 0.58) * scale_x * adv_mult
+        first_pt: Optional[Tuple[float, float]] = None
+        last_pt: Optional[Tuple[float, float]] = None
         for st in strokes:
             pts_list: List[List[float]] = []
             for px, py in st:
                 ly = py * size_px * scale_y
                 lx = px * size_px * scale_x - ly * shear
                 pts_list.append([cursor + lx, y_baseline + ly])
+            if pts_list:
+                if first_pt is None:
+                    first_pt = (pts_list[0][0], pts_list[0][1])
+                last_pt = (pts_list[-1][0], pts_list[-1][1])
             pts = np.asarray(pts_list, dtype=np.float64)
             stroke_mod.draw_calligraphic_polyline(canvas, pts, ink_rgb, w, local_style, kind="text")
+        # Subtle hairline ligature join in 18c-19c cursive/Kurrent mode
+        if script_mode == "cursive_kurrent" and prev_end is not None and first_pt is not None and key.isalpha():
+            dist = math.hypot(first_pt[0] - prev_end[0], first_pt[1] - prev_end[1])
+            if dist <= size_px * 1.15:
+                join_pts = np.array([prev_end, first_pt], dtype=np.float64)
+                stroke_mod.draw_calligraphic_polyline(canvas, join_pts, ink_rgb, max(0.65, w * 0.55), local_style, kind="text")
+        prev_end = last_pt if key.isalpha() else None
         cursor += adv + float(np_rng.normal(0.0, size_px * 0.02))
     return cursor
+
+
+def _draw_harmony_symbol(
+    canvas: Any,
+    stroke_mod: Any,
+    text: str,
+    x: float,
+    y_baseline: float,
+    sp: float,
+    ink_rgb: Any,
+    style: Dict[str, Any],
+    np_rng: np.random.Generator,
+) -> float:
+    """Render a handwritten chord symbol (<harm>) above the staff, preserving musical case."""
+    if not text:
+        return x
+    # Keep case sensitivity for chord quality (e.g. 'Cm7' vs 'CM7', 'Bb', 'm7b5')
+    return _draw_handwritten_text(
+        canvas,
+        stroke_mod,
+        text,
+        x - sp * 0.25,
+        y_baseline,
+        sp * 1.08,
+        ink_rgb,
+        style,
+        np_rng,
+        italic=False,
+        bold=True,
+        preserve_case=True,
+    )
+
+
+def _draw_rehearsal_mark(
+    canvas: Any,
+    stroke_mod: Any,
+    text: str,
+    enclosure: str,
+    x: float,
+    y_baseline: float,
+    sp: float,
+    ink_rgb: Any,
+    style: Dict[str, Any],
+    np_rng: np.random.Generator,
+) -> None:
+    """Render a handwritten rehearsal mark (<reh>) with box, circle, or plain letter enclosure."""
+    if not text:
+        return
+    enc = (enclosure or "rectangle").strip().lower()
+    if enc == "auto":
+        u = float(np_rng.random())
+        enc = "none" if u < 0.50 else ("rectangle" if u < 0.85 else "circle")
+
+    sz = sp * 1.18
+    tx0 = x - sp * 0.15
+    tx1 = _draw_handwritten_text(
+        canvas,
+        stroke_mod,
+        text,
+        tx0,
+        y_baseline,
+        sz,
+        ink_rgb,
+        style,
+        np_rng,
+        italic=False,
+        bold=True,
+    )
+    w_box = max(sp * 1.15, tx1 - tx0)
+    cx = tx0 + 0.5 * w_box
+    cy = y_baseline - sz * 0.42
+    rx = 0.5 * w_box + sp * 0.38
+    ry = sz * 0.72 + sp * 0.20
+    frame_w = max(0.95, sp * 0.12)
+
+    if enc in ("rectangle", "square"):
+        if enc == "square":
+            r_sq = max(rx, ry)
+            rx = ry = r_sq
+        box = np.array(
+            [
+                [cx - rx, cy - ry],
+                [cx + rx, cy - ry],
+                [cx + rx, cy + ry],
+                [cx - rx, cy + ry],
+                [cx - rx, cy - ry],
+            ],
+            dtype=np.float64,
+        ) + np_rng.normal(0.0, sp * 0.04, size=(5, 2))
+        stroke_mod.draw_calligraphic_polyline(canvas, box, ink_rgb, frame_w, style, kind="annotation")
+    elif enc in ("circle", "oval"):
+        if enc == "circle":
+            r_c = max(rx, ry) * 1.05
+            rx = ry = r_c
+        angs = np.linspace(0.0, 2.0 * math.pi, 22)
+        ring = np.column_stack(
+            [
+                cx + rx * np.cos(angs) + np_rng.normal(0.0, sp * 0.03, size=angs.size),
+                cy + ry * np.sin(angs) + np_rng.normal(0.0, sp * 0.03, size=angs.size),
+            ]
+        )
+        stroke_mod.draw_calligraphic_polyline(canvas, ring, ink_rgb, frame_w, style, kind="annotation")
+
+
+def _draw_figured_bass(
+    canvas: Any,
+    stroke_mod: Any,
+    figures: Sequence[str],
+    extend: bool,
+    x: float,
+    y_top_row: float,
+    sp: float,
+    ink_rgb: Any,
+    style: Dict[str, Any],
+    np_rng: np.random.Generator,
+) -> None:
+    """Render stacked handwritten figured bass numerals (<fb>) with optional slash & extender."""
+    if not figures and not extend:
+        return
+    sz = sp * 0.88
+    row_step = sp * 1.12
+    w_line = max(0.85, sp * 0.10)
+    last_x = x
+    for idx, raw_fig in enumerate(figures):
+        ry = y_top_row + idx * row_step
+        has_slash = raw_fig.endswith("/")
+        txt = raw_fig[:-1] if has_slash else raw_fig
+        end_x = _draw_handwritten_text(
+            canvas,
+            stroke_mod,
+            txt,
+            x - sp * 0.22,
+            ry,
+            sz,
+            ink_rgb,
+            style,
+            np_rng,
+            italic=False,
+            bold=False,
+            preserve_case=True,
+        )
+        if has_slash:
+            slash = np.array(
+                [[x - sp * 0.18, ry + sp * 0.12], [end_x + sp * 0.14, ry - sz * 0.92]],
+                dtype=np.float64,
+            )
+            stroke_mod.draw_calligraphic_polyline(canvas, slash, ink_rgb, w_line, style, kind="text")
+        last_x = max(last_x, end_x)
+    if extend:
+        ext_y = y_top_row + max(0, len(figures) - 1) * row_step - sp * 0.10
+        ext_pts = np.array([[last_x + sp * 0.12, ext_y], [last_x + sp * 2.10, ext_y]], dtype=np.float64)
+        stroke_mod.draw_calligraphic_polyline(canvas, ext_pts, ink_rgb, w_line, style, kind="text")
+
+
+def _draw_custos(
+    canvas: Any,
+    stroke_mod: Any,
+    x: float,
+    y: float,
+    sp: float,
+    ink_rgb: Any,
+    style: Dict[str, Any],
+    np_rng: np.random.Generator,
+) -> None:
+    """Render an 18c/19c right-margin custos (direct) indicating the next system's opening pitch."""
+    w = max(0.9, sp * 0.13)
+    pts = np.array(
+        [
+            [x - sp * 0.28, y + sp * 0.12],
+            [x, y - sp * 0.26],
+            [x + sp * 0.22, y + sp * 0.18],
+            [x + sp * 0.48, y - sp * 0.34],
+            [x + sp * 0.68, y - sp * 0.95],
+        ],
+        dtype=np.float64,
+    ) + np_rng.normal(0.0, sp * 0.03, size=(5, 2))
+    stroke_mod.draw_calligraphic_polyline(canvas, pts, ink_rgb, w, style, kind="annotation")
+
+
+def _draw_ditto_repeat(
+    canvas: Any,
+    stroke_mod: Any,
+    cx: float,
+    cy: float,
+    sp: float,
+    bars: int,
+    ink_rgb: Any,
+    style: Dict[str, Any],
+    np_rng: np.random.Generator,
+) -> None:
+    """Render handwritten 1-bar ('%') or 2-bar ('//') ditto repeat shorthand centered in a measure."""
+    w_slash = max(1.4, sp * 0.22)
+    offsets = (-sp * 0.30, sp * 0.30) if bars >= 2 else (0.0,)
+    for ox in offsets:
+        pts = np.array(
+            [[cx + ox - sp * 0.65, cy + sp * 0.95], [cx + ox + sp * 0.65, cy - sp * 0.95]],
+            dtype=np.float64,
+        ) + np_rng.normal(0.0, sp * 0.04, size=(2, 2))
+        stroke_mod.draw_calligraphic_polyline(canvas, pts, ink_rgb, w_slash, style, kind="beam")
+    dot_r = max(1.1, sp * 0.20)
+    for dx, dy in ((-sp * 0.68, -sp * 0.45), (sp * 0.68, sp * 0.45)):
+        dpts = np.array([[cx + dx - dot_r * 0.4, cy + dy], [cx + dx + dot_r * 0.4, cy + dy]], dtype=np.float64)
+        stroke_mod.draw_calligraphic_polyline(canvas, dpts, ink_rgb, dot_r * 1.4, style, kind="dot")
 
 
 def _draw_dynamic_marking(
@@ -1140,7 +1394,7 @@ def _draw_page_furniture(
 ) -> None:
     """Draw optional top-margin title header, composer/folio metadata, and part labels."""
     mode = str(style.get("page_furniture_mode") or "none").strip().lower()
-    if mode == "none" or not systems:
+    if mode == "none" or not systems or not systems[0].staves:
         return
     ink_rgb = style.get("ink_rgb", (0.14, 0.12, 0.10))
     page_w, page_h = canvas.width, canvas.height
@@ -1810,6 +2064,15 @@ def render_score_handwritten(
 
     # 2b. Pre-ink living-manuscript layers (mirrored verso bleed, fold crease, foxing clusters)
     manuscript_marks_log: List[Dict[str, Any]] = []
+    layer3_counts: Dict[str, int] = {
+        "harmonies": 0,
+        "rehearsals": 0,
+        "figured_bass": 0,
+        "custodes": 0,
+        "ditto_repeats": 0,
+        "colla_parte": 0,
+        "iron_gall_corrosion": 0,
+    }
     if not clean_paper:
         manuscript_marks.apply_pre_ink_manuscript_layers(canvas, style, np_rng, manuscript_marks_log)
 
@@ -2150,6 +2413,9 @@ def render_score_handwritten(
                     extra_beats = (
                         [d.beat_offset for d in meas.dynamics]
                         + [t.beat_offset for t in meas.tempos]
+                        + [h.beat_offset for h in getattr(meas, "harmonies", [])]
+                        + [r.beat_offset for r in getattr(meas, "rehearsals", [])]
+                        + [fb.beat_offset for fb in getattr(meas, "figured_bass", [])]
                         + [mc.beat_offset for mc in meas.mid_changes]
                     )
                     ev_xs, beat_to_x = _compute_beat_x_map(
@@ -2262,6 +2528,8 @@ def render_score_handwritten(
                             continue
 
                         # NoteEvent / Chord / Grace Note
+                        if not ev.staff_steps:
+                            continue
                         eff_sp = sp * (0.64 if ev.is_grace else 1.0)
                         _draw_ledger_lines(
                             canvas, stroke_engine, ex, yc, sp, ev.staff_steps, ink_rgb, style, np_rng, glyph_mod=glyph_variants
@@ -2758,6 +3026,74 @@ def render_score_handwritten(
                             bold=(tmp_pl != "below"),
                         )
 
+                    # Layer-3 Chord Symbols (<harm>)
+                    for harm in getattr(meas, "harmonies", []):
+                        hx = beat_to_x(harm.beat_offset)
+                        h_pl = getattr(harm, "placement", "above")
+                        hy = float(y_fn_2(hx, 2)) + sp * 3.35 if h_pl == "below" else float(y_fn_2(hx, -2)) - sp * 3.15
+                        _draw_harmony_symbol(canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng)
+                        layer3_counts["harmonies"] += 1
+
+                    # Layer-3 Rehearsal Marks (<reh>)
+                    for reh in getattr(meas, "rehearsals", []):
+                        rx = beat_to_x(reh.beat_offset)
+                        r_pl = getattr(reh, "placement", "above")
+                        ry = float(y_fn_2(rx, 2)) + sp * 3.85 if r_pl == "below" else float(y_fn_2(rx, -2)) - sp * 3.75
+                        _draw_rehearsal_mark(
+                            canvas, stroke_engine, reh.text, getattr(reh, "enclosure", "rectangle"),
+                            rx, ry, sp, ink_rgb, style, np_rng,
+                        )
+                        layer3_counts["rehearsals"] += 1
+
+                    # Layer-3 Figured Bass (<fb>)
+                    for fb in getattr(meas, "figured_bass", []):
+                        fx = beat_to_x(fb.beat_offset)
+                        fb_pl = getattr(fb, "placement", "below")
+                        fy = float(y_fn_2(fx, -2)) - sp * 2.65 if fb_pl == "above" else float(y_fn_2(fx, 2)) + sp * 2.35
+                        _draw_figured_bass(
+                            canvas, stroke_engine, fb.figures, bool(fb.extend), fx, fy, sp, ink_rgb, style, np_rng
+                        )
+                        layer3_counts["figured_bass"] += 1
+
+                    # §3.2 Measure-repeat ditto shorthand ('%' / '//')
+                    mrep_bars = int(getattr(meas, "measure_repeat", 0) or 0)
+                    ditto_prob = float(np.clip(style.get("ditto_repeat_prob", 0.0), 0.0, 1.0))
+                    if mrep_bars > 0 or (
+                        ditto_prob > 0.0
+                        and not meas.events
+                        and float(np_rng.random()) < ditto_prob
+                    ):
+                        _draw_ditto_repeat(
+                            canvas,
+                            stroke_engine,
+                            0.5 * (cursor_x + bx1),
+                            y_mid(0.5 * (cursor_x + bx1)),
+                            sp,
+                            max(1, mrep_bars),
+                            ink_rgb,
+                            style,
+                            np_rng,
+                        )
+                        layer3_counts["ditto_repeats"] += 1
+                    else:
+                        # §3.2 Colla parte shorthand ('c.B.', 'come sopra', 'unis.') in empty bars when enabled
+                        cp_prob = float(np.clip(style.get("colla_parte_prob", 0.0), 0.0, 1.0))
+                        if cp_prob > 0.0 and not meas.events and float(np_rng.random()) < cp_prob:
+                            cp_lbl = str(np_rng.choice(["c.B.", "come sopra", "unis."]))
+                            _draw_handwritten_text(
+                                canvas,
+                                stroke_engine,
+                                cp_lbl,
+                                0.5 * (cursor_x + bx1) - sp * 1.1,
+                                y_mid(0.5 * (cursor_x + bx1)) + sp * 0.25,
+                                sp * 0.92,
+                                ink_rgb,
+                                style,
+                                np_rng,
+                                italic=True,
+                            )
+                            layer3_counts["colla_parte"] += 1
+
                 # Measure right barline
                 bar_y0 = float(y_fn_2(bx1, -2))
                 bar_y1 = float(y_fn_2(bx1, 2))
@@ -2772,6 +3108,25 @@ def render_score_handwritten(
                     style=style,
                     rng=np_rng,
                 )
+
+            # §3.2 Right-margin custos (direct) at end of non-final systems pointing to next system's opening pitch
+            custos_prob = float(np.clip(style.get("custodes_prob", 0.0), 0.0, 1.0))
+            if (
+                custos_prob > 0.0
+                and sys_lay.measure_end < len(part.measures)
+                and float(np_rng.random()) < custos_prob
+            ):
+                next_meas = part.measures[sys_lay.measure_end]
+                next_step: Optional[int] = None
+                for nev in next_meas.events:
+                    if isinstance(nev, NoteEvent) and nev.staff_steps:
+                        next_step = int(nev.staff_steps[0])
+                        break
+                if next_step is not None:
+                    cx_cust = min(float(page_w) - sp * 1.1, float(sys_lay.x_right) + sp * 0.65)
+                    cy_cust = float(y_mid(sys_lay.x_right)) - (next_step - 4) * (sp * 0.5)
+                    _draw_custos(canvas, stroke_engine, cx_cust, cy_cust, sp, ink_rgb, style, np_rng)
+                    layer3_counts["custodes"] += 1
 
             # Draw Ties & Slurs for this staff within this system
             m_lo, m_hi = sys_lay.measure_start, sys_lay.measure_end
@@ -2930,6 +3285,12 @@ def render_score_handwritten(
         avg_sp = float(sum(sps) / len(sps)) if sps else 12.0
         layout_quirks.draw_margin_annotations(canvas, style, np_rng, staff_ys=staff_ys, sp=avg_sp)
 
+    # 3a2. Optional archival iron-gall corrosion halos & micro-pinholes (<=10% archival cap, §3.2)
+    if not clean_paper:
+        layer3_counts["iron_gall_corrosion"] = layout_quirks.apply_iron_gall_corrosion_pinholes(
+            canvas, style, np_rng
+        )
+
     # 3b. Optional optical scanner MTF & reflectance-coupled ink-absorption micro-grain
     if not clean_paper:
         mtf_rng = np.random.default_rng((int(seed) ^ 0x4D544631) & 0x7FFFFFFF)
@@ -3011,6 +3372,8 @@ def render_score_handwritten(
         "omit_cont_header_prob": float(eff_omit_cont_prob),
         "omit_cont_header": bool(omit_cont_header_active),
         "omit_continuation_clefs_keys": bool(eff_omit_cont_clefs_keys),
+        "l3_script_style": _resolve_l3_script_style(style),
+        "layer3_counts": layer3_counts,
         "systems": gt_systems,
     }
     if manuscript_marks_log:
