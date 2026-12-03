@@ -35,7 +35,7 @@ def test_v0101_warm_iron_gall_chroma_and_bold_stroke_body() -> None:
 
         sr, sg, sb = st["staff_ink_rgb"]
         staff_lum = 0.299 * sr + 0.587 * sg + 0.114 * sb
-        assert abs(staff_lum - ink_lum) < 0.045, f"Staff/ink luminance parity drifted: {abs(staff_lum - ink_lum):.4f}"
+        assert 0.08 < (staff_lum - ink_lum) < 0.30, f"Staff/ink contrast out of archival band: {staff_lum - ink_lum:.4f}"
 
         pr, pg, pb = st["paper_rgb"]
         paper_rgs.append(pr - pg)
@@ -56,7 +56,7 @@ def test_v0101_warm_iron_gall_chroma_and_bold_stroke_body() -> None:
 
     assert float(np.mean(ink_ybs)) >= 0.060, f"Expected warm iron-gall mean ink_yb >= 0.060, got {np.mean(ink_ybs):.4f}"
     assert float(np.mean(paper_rgs)) >= 0.032, f"Expected warm rose-ochre mean paper R-G >= 0.032, got {np.mean(paper_rgs):.4f}"
-    assert 0.085 <= float(np.mean(lums)) <= 0.165
+    assert 0.085 <= float(np.mean(lums)) <= 0.22
 
 
 def test_v0101_capillary_drying_texture_in_dark_cores_zero_mean() -> None:

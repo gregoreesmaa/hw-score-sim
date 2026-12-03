@@ -196,15 +196,16 @@ def sanitize_historical_clean_style(
     out["stem_wrong_side_prob"] = 0.0
     out["stem_center_mix_prob"] = 0.0
     out["beam_junction_gap_prob"] = 0.0
-    out["beam_junction_overshoot_sp"] = float(np.clip(out.get("beam_junction_overshoot_sp", 0.05), 0.0, 0.10))
-    out["beam_edge_overhang_sp"] = float(np.clip(out.get("beam_edge_overhang_sp", 0.05), 0.0, 0.10))
+    out["beam_junction_overshoot_sp"] = float(np.clip(out.get("beam_junction_overshoot_sp", 0.09), 0.04, 0.18))
+    out["beam_edge_overhang_sp"] = float(np.clip(out.get("beam_edge_overhang_sp", 0.12), 0.06, 0.24))
+    out["stem_len_jitter_frac"] = float(np.clip(out.get("stem_len_jitter_frac", 0.07), 0.04, 0.11))
 
-    # 3. Clamp global italic shear <= 5 deg & tame wobble/tremor/skew
+    # 3. Clamp global italic shear <= 5 deg & allow natural staff slope/curve
     out["slant_deg"] = float(np.clip(out.get("slant_deg", 2.0), -5.0, 5.0))
     out["wobble_px"] = float(np.clip(out.get("wobble_px", 0.65), 0.15, 1.05))
     out["tremor_px"] = float(np.clip(out.get("tremor_px", 0.10), 0.0, 0.22))
-    out["staff_curve_px"] = float(np.clip(out.get("staff_curve_px", 2.0), 0.0, 3.5))
-    out["staff_slope_deg"] = float(np.clip(out.get("staff_slope_deg", 0.30), -0.6, 0.6))
+    out["staff_curve_px"] = float(np.clip(out.get("staff_curve_px", 2.2), 0.0, 4.5))
+    out["staff_slope_deg"] = float(np.clip(out.get("staff_slope_deg", 0.35), -1.0, 1.0))
     out["sp_jitter_frac"] = float(np.clip(out.get("sp_jitter_frac", 0.02), 0.0, 0.03))
     out["page_skew_drift_px"] = 0.0
     out["ink_dropout"] = float(np.clip(out.get("ink_dropout", 0.06), 0.0, 0.14))
@@ -239,16 +240,19 @@ def sanitize_historical_clean_style(
     out["palm_smear_prob"] = float(np.clip(out.get("palm_smear_prob", 0.05), 0.0, 0.12))
     out["dog_ear_prob"] = 0.0  # avoid painting corner fold over dark scanner-bed border
 
-    # Darken/warm foreground ink if too pale/saturated so noteheads & beams pop sharply
-    ink = np.asarray(out.get("ink_rgb", (0.14, 0.11, 0.09)), dtype=np.float64)
+    # Keep foreground ink in realistic archival density (neither ghost ink nor clipped pure black)
+    ink = np.asarray(out.get("ink_rgb", (0.19, 0.15, 0.12)), dtype=np.float64)
     lum = float(0.299 * ink[0] + 0.587 * ink[1] + 0.114 * ink[2])
-    if lum > 0.22:
-        ink = ink * (0.18 / max(lum, 1e-4))
+    if lum > 0.26:
+        ink = ink * (0.22 / max(lum, 1e-4))
+    elif lum < 0.14:
+        ink = ink + (0.145 - lum)
     # Pull bright blue/red inks into archival iron-gall / sepia-charcoal range
     if float(np.max(ink) - np.min(ink)) > 0.14:
-        ink = 0.35 * ink + 0.65 * np.array([0.14, 0.11, 0.09], dtype=np.float64)
-    ink = np.clip(ink, 0.04, 0.24)
+        ink = 0.35 * ink + 0.65 * np.array([0.19, 0.15, 0.12], dtype=np.float64)
+    ink = np.clip(ink, 0.10, 0.28)
     out["ink_rgb"] = tuple(round(float(c), 4) for c in ink)
+    out["stroke_opacity"] = float(np.clip(out.get("stroke_opacity", 0.86), 0.76, 0.92))
 
     # Lighter, warmer-brown pre-ruled rastrum staff lines for strong note-to-staff contrast
     rastrum_warm = np.array([0.58, 0.49, 0.39], dtype=np.float64)
@@ -323,26 +327,32 @@ def apply_historical_era_profile(
     # 2. Aged iron-gall / oxidized sepia ink palette & natural dip-pen ink variance
     # Blend modern/saturated inks into authentic 18th/19th-century iron-gall / sepia tones
     u_ink = _u01("he_ink_tone", name, era)
-    # Interpolate between dark fresh iron-gall (0.13, 0.10, 0.08) and oxidized sepia (0.33, 0.22, 0.14)
+    # Interpolate between dark fresh iron-gall (0.17, 0.14, 0.11) and warm oxidized sepia (0.31, 0.23, 0.16)
     target_gall = np.array(
         [
-            0.13 + 0.20 * u_ink,
-            0.10 + 0.12 * u_ink,
-            0.08 + 0.06 * u_ink,
+            0.17 + 0.14 * u_ink,
+            0.14 + 0.09 * u_ink,
+            0.11 + 0.05 * u_ink,
         ],
         dtype=np.float64,
     )
     ink = np.asarray(out.get("ink_rgb", target_gall), dtype=np.float64)
     # Pull any bright/blue/red/neutral-black modern ink toward authentic warm iron-gall/sepia
-    if float(np.max(ink) - np.min(ink)) > 0.16 or ink[2] > ink[0] + 0.02 or float(np.mean(ink)) > 0.36:
+    if float(np.max(ink) - np.min(ink)) > 0.16 or ink[2] > ink[0] + 0.02 or float(np.mean(ink)) > 0.32:
         ink = 0.30 * ink + 0.70 * target_gall
     else:
         ink = 0.55 * ink + 0.45 * target_gall
-    ink = np.clip(ink, 0.05, 0.36)
+    ink_lum = float(0.299 * ink[0] + 0.587 * ink[1] + 0.114 * ink[2])
+    if ink_lum < 0.14:
+        ink = ink + (0.145 - ink_lum)
+    elif ink_lum > 0.28:
+        ink = ink * (0.25 / max(ink_lum, 1e-4))
+    ink = np.clip(ink, 0.10, 0.32)
     out["ink_rgb"] = tuple(round(float(c), 4) for c in ink)
+    out["stroke_opacity"] = round(float(np.clip(out.get("stroke_opacity", 0.85), 0.76, 0.92)), 4)
 
     rastrum_warm = np.array([0.56, 0.47, 0.37], dtype=np.float64)
-    staff_ink = np.clip(0.30 * ink + 0.70 * rastrum_warm, 0.34, 0.64)
+    staff_ink = np.clip(0.25 * ink + 0.75 * rastrum_warm, 0.38, 0.64)
     out["staff_ink_rgb"] = tuple(round(float(c), 4) for c in staff_ink)
 
     out["ink_var"] = float(np.clip(max(float(out.get("ink_var", 0.22)), 0.18), 0.18, 0.34))
@@ -361,13 +371,27 @@ def apply_historical_era_profile(
     out["scratch_out_prob"] = float(np.clip(max(float(out.get("scratch_out_prob", 0.0)), 0.25), 0.25, 1.0))
     out["in_bar_crossout_prob"] = float(np.clip(max(float(out.get("in_bar_crossout_prob", 0.0)), 0.25), 0.25, 1.0))
 
-    # 4. Stronger mirrored verso bleed-through (0.28) on historical thin rag paper
+    # 4. Single-layer calibrated mirrored verso bleed-through (65% none, 25% subtle 0.04-0.11, 10% moderate 0.12-0.19)
+    # Always keep verso_bleed_strength = 0.0 so manuscript_marks never double-stamps verso bleed.
+    out["verso_bleed_strength"] = 0.0
     if clean_paper:
         out["bleed_through"] = 0.0
-        out["verso_bleed_strength"] = 0.0
+        out["verso_bleed_alpha"] = None
     else:
-        out["bleed_through"] = float(np.clip(max(float(out.get("bleed_through", 0.0)), 0.28), 0.28, 0.35))
-        out["verso_bleed_strength"] = float(np.clip(max(float(out.get("verso_bleed_strength", 0.0)), 0.28), 0.28, 0.35))
+        u_vb_mode = _u01("he_verso_mode", name, era)
+        u_vb_amt = _u01("he_verso_amt", name, era)
+        if u_vb_mode < 0.65:
+            vb_val = 0.0
+        elif u_vb_mode < 0.90:
+            vb_val = round(float(0.04 + 0.07 * u_vb_amt), 4)
+        else:
+            vb_val = round(float(0.12 + 0.07 * u_vb_amt), 4)
+        out["bleed_through"] = vb_val
+        if vb_val > 0.0:
+            out["verso_bleed_alpha"] = vb_val
+            out["verso_bleed_invert"] = True
+        else:
+            out["verso_bleed_alpha"] = None
 
     out["historical_era"] = True
     return out
@@ -416,11 +440,12 @@ def apply_sepia_archival_profile(
     else:
         target_chroma = float(0.08 + 0.14 * u_c)
 
-    # Warm sepia paper RGB: R > G > B with R - B == target_chroma
+    # Warm rosy-amber sepia paper RGB: R > G > B with G at 0.53-0.56 of (R - B)
     r_p = float(0.88 + 0.06 * u_lum)
     b_p = float(np.clip(r_p - target_chroma, 0.58, 0.88))
     r_p = float(np.clip(b_p + target_chroma, 0.72, 0.96))
-    g_p = float(b_p + 0.62 * (r_p - b_p))
+    g_ratio = float(0.53 + 0.03 * _u01("sepia_gratio", name, era))
+    g_p = float(b_p + g_ratio * (r_p - b_p))
     out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
     out["sepia_mode"] = norm_mode
     out["sepia_paper_chroma"] = round(float(r_p - b_p), 4)
@@ -435,30 +460,31 @@ def apply_sepia_archival_profile(
     out.setdefault("l3_script_style", "cursive_kurrent")
 
     if norm_mode == "faint_thin":
-        # Faded warm brown iron-gall ink & delicate thin-stroke nib physics
-        ink_r = float(0.38 + 0.15 * u_ink)
-        ink_g = float(0.27 + 0.13 * u_ink)
-        ink_b = float(0.17 + 0.10 * u_ink)
+        # Delicate warm brown iron-gall ink (readable without washing out into ghost ink)
+        ink_r = float(0.26 + 0.09 * u_ink)
+        ink_g = float(0.19 + 0.07 * u_ink)
+        ink_b = float(0.13 + 0.05 * u_ink)
         out["ink_rgb"] = (round(ink_r, 4), round(ink_g, 4), round(ink_b, 4))
-        staff_r = float(np.clip(ink_r + 0.17, 0.54, 0.70))
-        staff_g = float(np.clip(ink_g + 0.18, 0.45, 0.61))
-        staff_b = float(np.clip(ink_b + 0.17, 0.34, 0.49))
+        staff_r = float(np.clip(ink_r + 0.18, 0.46, 0.64))
+        staff_g = float(np.clip(ink_g + 0.18, 0.38, 0.56))
+        staff_b = float(np.clip(ink_b + 0.17, 0.30, 0.46))
         out["staff_ink_rgb"] = (round(staff_r, 4), round(staff_g, 4), round(staff_b, 4))
-        out["stroke_scale"] = round(float(0.58 + 0.20 * _u01("sepia_thin_w", name, era)), 4)
-        out["nib_min_ratio"] = round(float(0.18 + 0.12 * _u01("sepia_thin_nib", name, era)), 4)
-        out["stroke_opacity"] = round(float(0.66 + 0.16 * _u01("sepia_thin_op", name, era)), 4)
-        out["ink_dropout"] = round(float(0.14 + 0.12 * _u01("sepia_thin_drop", name, era)), 4)
-        out["ink_var"] = round(float(0.20 + 0.12 * _u01("sepia_thin_var", name, era)), 4)
-        out["staff_line_width_ratio"] = round(float(0.052 + 0.016 * _u01("sepia_thin_slw", name, era)), 4)
+        out["stroke_scale"] = round(float(0.72 + 0.18 * _u01("sepia_thin_w", name, era)), 4)
+        out["nib_min_ratio"] = round(float(0.22 + 0.12 * _u01("sepia_thin_nib", name, era)), 4)
+        out["stroke_opacity"] = round(float(0.76 + 0.14 * _u01("sepia_thin_op", name, era)), 4)
+        out["ink_dropout"] = round(float(0.06 + 0.06 * _u01("sepia_thin_drop", name, era)), 4)
+        out["ink_var"] = round(float(0.16 + 0.10 * _u01("sepia_thin_var", name, era)), 4)
+        out["staff_line_width_ratio"] = round(float(0.056 + 0.016 * _u01("sepia_thin_slw", name, era)), 4)
     else:
-        # Warm dark-to-medium iron-gall brown ink (R > G > B)
-        ink_r = float(0.17 + 0.17 * u_ink)
-        ink_g = float(0.12 + 0.12 * u_ink)
-        ink_b = float(0.08 + 0.07 * u_ink)
+        # Warm dark-to-medium iron-gall brown ink (R > G > B, min lum >= 0.14)
+        ink_r = float(0.18 + 0.12 * u_ink)
+        ink_g = float(0.14 + 0.09 * u_ink)
+        ink_b = float(0.10 + 0.06 * u_ink)
         out["ink_rgb"] = (round(ink_r, 4), round(ink_g, 4), round(ink_b, 4))
-        staff_r = float(np.clip(0.32 * ink_r + 0.68 * 0.58, 0.40, 0.66))
-        staff_g = float(np.clip(0.32 * ink_g + 0.68 * 0.49, 0.33, 0.56))
-        staff_b = float(np.clip(0.32 * ink_b + 0.68 * 0.38, 0.25, 0.46))
+        out["stroke_opacity"] = round(float(np.clip(out.get("stroke_opacity", 0.86), 0.76, 0.92)), 4)
+        staff_r = float(np.clip(0.28 * ink_r + 0.72 * 0.58, 0.42, 0.66))
+        staff_g = float(np.clip(0.28 * ink_g + 0.72 * 0.49, 0.35, 0.56))
+        staff_b = float(np.clip(0.28 * ink_b + 0.72 * 0.38, 0.27, 0.46))
         out["staff_ink_rgb"] = (round(staff_r, 4), round(staff_g, 4), round(staff_b, 4))
 
     return out
@@ -1053,22 +1079,25 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     u_pb = _u01("sc_pb", name, era)
     is_microfilm = False
     if u_stock < 0.25:
-        # Dark aged rag (L* ~ 62-78) with broad warm-amber / sepia aging-hue spread
-        parch_r = 0.695 + 0.135 * u_pr
-        parch_g = parch_r - (0.048 + 0.068 * u_pg)
-        parch_b = parch_g - (0.076 + 0.096 * u_pb)
+        # Dark aged rag (L* ~ 62-78) with warm rosy-amber CIE a* (+2..+3) & rich b* (~16-20)
+        parch_r = 0.700 + 0.130 * u_pr
+        c_rb = 0.150 + 0.145 * u_pb
+        parch_b = max(0.46, parch_r - c_rb)
+        parch_g = parch_b + (0.54 + 0.04 * u_pg) * (parch_r - parch_b)
         ink_warmth = 1.0
     elif u_stock < 0.80:
-        # Warm ochre/cream archival rag (L* ~ 78-90) with wide R-G & Y-B chromaticity variance
-        parch_r = 0.840 + 0.094 * u_pr
-        parch_g = parch_r - (0.024 + 0.082 * u_pg)
-        parch_b = parch_g - (0.048 + 0.112 * u_pb)
+        # Warm ochre/cream archival rag (L* ~ 78-90) matching real archival a* ~ +1.8..+2.8, b* ~ 14-17
+        parch_r = 0.842 + 0.092 * u_pr
+        c_rb = 0.130 + 0.135 * u_pb
+        parch_b = max(0.58, parch_r - c_rb)
+        parch_g = parch_b + (0.54 + 0.04 * u_pg) * (parch_r - parch_b)
         ink_warmth = 0.82
     elif u_stock < 0.92:
-        # Bright ivory archival scan (L* ~ 90-96)
-        parch_r = 0.916 + 0.048 * u_pr
-        parch_g = parch_r - (0.006 + 0.032 * u_pg)
-        parch_b = parch_g - (0.012 + 0.048 * u_pb)
+        # Bright ivory archival scan (L* ~ 90-95) with warm rosy-amber undertone
+        parch_r = 0.916 + 0.046 * u_pr
+        c_rb = 0.068 + 0.065 * u_pb
+        parch_b = max(0.76, parch_r - c_rb)
+        parch_g = parch_b + (0.54 + 0.04 * u_pg) * (parch_r - parch_b)
         ink_warmth = 0.42
     else:
         # Cool-gray microfilm / photocopy archival scan (C* < 3)
@@ -1080,41 +1109,46 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         ink_warmth = 0.08
 
     # Oxidized iron-gall brown-sepia ink (R > G > B) with partially decoupled per-page ink
-    # chromaticity (charcoal-black to rusty-umber) so ink-vs-paper chroma diff spans real variance.
+    # chromaticity (charcoal-black to rusty-umber) and realistic ink luminance [0.14, 0.28].
     u_ir = _u01("sc_ir", name, era)
     u_ig = _u01("sc_ig", name, era)
     u_ib = _u01("sc_ib", name, era)
     u_ichroma = _u01("sc_ichroma", name, era)
     if is_microfilm:
-        warm_r = 0.142 + 0.055 * u_ir
-        warm_g = max(0.055, warm_r - 0.004 * u_ig)
-        warm_b = max(0.050, warm_g - 0.004 * u_ib)
+        warm_r = 0.155 + 0.055 * u_ir
+        warm_g = max(0.140, warm_r - 0.004 * u_ig)
+        warm_b = max(0.135, warm_g - 0.004 * u_ib)
     else:
-        eff_ink_warmth = float(np.clip(0.50 * ink_warmth + 1.00 * u_ichroma, 0.12, 1.45))
-        warm_r = 0.152 + 0.056 * u_ir + 0.028 * eff_ink_warmth
-        rg_gap = (0.018 + 0.040 * eff_ink_warmth) + 0.016 * u_ig
-        gb_gap = (0.026 + 0.058 * eff_ink_warmth) + 0.020 * u_ib
-        warm_g = max(0.054, warm_r - rg_gap)
-        warm_b = max(0.040, warm_g - gb_gap)
+        eff_ink_warmth = float(np.clip(0.50 * ink_warmth + 0.90 * u_ichroma, 0.12, 1.35))
+        warm_r = 0.185 + 0.055 * u_ir + 0.024 * eff_ink_warmth
+        rg_gap = (0.022 + 0.034 * eff_ink_warmth) + 0.014 * u_ig
+        gb_gap = (0.026 + 0.046 * eff_ink_warmth) + 0.016 * u_ib
+        warm_g = max(0.135, warm_r - rg_gap)
+        warm_b = max(0.100, warm_g - gb_gap)
     target = np.asarray((warm_r, warm_g, warm_b), dtype=np.float64)
     if first_pass:
-        # Preserve warm sepia-umber iron-gall chroma even when the base catalog style uses neutral black ink.
-        blended_ink = 0.12 * np.minimum(base, target) + 0.88 * target + 0.020 * (1.0 - b)
-        out["ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_ink, 0.04, 0.26))
-    st = np.asarray(out.get("staff_ink_rgb") or (0.36, 0.29, 0.22), dtype=np.float64)[:3]
-    # Keep staff-line darkness tightly matched to glyph ink while avoiding excessive horizontal Gabor dominance.
-    staff_target = np.asarray((warm_r * 1.18, warm_g * 1.16, warm_b * 1.14), dtype=np.float64)
+        # Preserve warm sepia-umber iron-gall chroma while avoiding both clipped pure black and ghost ink.
+        blended_ink = 0.12 * np.minimum(base, target) + 0.88 * target + 0.018 * (1.0 - b)
+        ink_lum = float(0.299 * blended_ink[0] + 0.587 * blended_ink[1] + 0.114 * blended_ink[2])
+        if ink_lum < 0.14:
+            blended_ink = blended_ink + (0.145 - ink_lum)
+        elif ink_lum > 0.28:
+            blended_ink = blended_ink * (0.26 / max(ink_lum, 1e-4))
+        out["ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_ink, 0.10, 0.30))
+    st = np.asarray(out.get("staff_ink_rgb") or (0.42, 0.35, 0.28), dtype=np.float64)[:3]
+    # Keep staff lines noticeably lighter than foreground ink (ink_darkness >> staff_darkness).
+    staff_target = np.asarray((warm_r * 1.45 + 0.10, warm_g * 1.45 + 0.10, warm_b * 1.42 + 0.09), dtype=np.float64)
     if first_pass:
         blended_st = 0.12 * np.minimum(st, staff_target) + 0.88 * staff_target + 0.020 * (1.0 - b)
-        out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_st, 0.04, 0.34))
+        out["staff_ink_rgb"] = tuple(round(float(v), 4) for v in np.clip(blended_st, 0.30, 0.56))
 
-    # Fuller archival stroke/staff mass & gentler edge crispness (v0.10.12: lifts bin_v_run_med & lowers grad_kurtosis)
-    out["stroke_scale"] = round(float(np.clip(_lerp(0.84, 1.86), 0.84, 1.86)), 4)
-    out["stroke_opacity"] = round(float(max(_g("stroke_opacity", _g("opacity", 0.92)), _lerp(0.88, 1.0))), 4)
+    # Calibrated stroke/staff mass & tightened outliers (moves stroke_w_cv toward real ~0.35-0.45)
+    out["stroke_scale"] = round(float(np.clip(_lerp(0.88, 1.38), 0.88, 1.38)), 4)
+    out["stroke_opacity"] = round(float(np.clip(_lerp(0.78, 0.92), 0.76, 0.92)), 4)
     out["opacity"] = out["stroke_opacity"]
-    out["staff_line_width_ratio"] = _lerp(0.095, 0.140)
+    out["staff_line_width_ratio"] = _lerp(0.088, 0.128)
     out["staff_line_weight_profile"] = "uniform"
-    out["notehead_scale"] = round(float(np.clip(_lerp(0.88, 1.32), 0.85, 1.34)), 4)
+    out["notehead_scale"] = round(float(np.clip(_lerp(0.88, 1.24), 0.85, 1.26)), 4)
     low_name = name.lower()
     is_hurried = (
         any(k in low_name for k in ("sketch", "hurried", "draft", "rushed", "scribble"))
@@ -1123,25 +1157,28 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
         or _u01("sc_nh_hurried", name, era) < 0.20
     )
     if is_hurried:
-        out["notehead_fill_density"] = round(float(0.50 + 0.21 * _u01("sc_nh_fill", name, era)), 4)
+        out["notehead_fill_density"] = round(float(0.54 + 0.20 * _u01("sc_nh_fill", name, era)), 4)
     else:
-        out["notehead_fill_density"] = round(float(np.clip(_lerp(0.78, 0.99), 0.75, 0.99)), 4)
-    out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.42, 0.86))), 4)
-    out["ink_pooling"] = round(float(max(_g("ink_pooling", 0.42), _lerp(0.38, 0.72))), 4)
+        out["notehead_fill_density"] = round(float(np.clip(_lerp(0.78, 0.98), 0.75, 0.98)), 4)
+    out["ink_mass"] = round(float(max(_g("ink_mass", 0.0), _lerp(0.38, 0.76))), 4)
+    out["ink_pooling"] = round(float(max(_g("ink_pooling", 0.40), _lerp(0.34, 0.64))), 4)
     out["edge_crispness"] = round(float(np.clip(_g("edge_crispness", _lerp(0.16, 0.42)), 0.14, 0.44)), 4)
-    out["ink_var"] = round(float(np.clip(_g("ink_var", 0.12), 0.04, 0.22)), 4)
-    out["ink_dropout"] = round(float(np.clip(_g("ink_dropout", 0.03), 0.0, 0.15)), 4)
+    out["ink_var"] = round(float(np.clip(_g("ink_var", 0.12), 0.04, 0.18)), 4)
+    out["ink_dropout"] = round(float(np.clip(_g("ink_dropout", 0.03), 0.0, 0.10)), 4)
     out["ink_feather"] = round(float(min(_g("ink_feather", 0.16), _lerp(0.16, 0.06))), 4)
+    out["beam_junction_overshoot_sp"] = round(float(np.clip(out.get("beam_junction_overshoot_sp", 0.04 + 0.14 * _u01("sc_bjo", name, era)), 0.04, 0.18)), 4)
+    out["beam_edge_overhang_sp"] = round(float(np.clip(out.get("beam_edge_overhang_sp", 0.06 + 0.18 * _u01("sc_beo", name, era)), 0.06, 0.24)), 4)
+    out["stem_len_jitter_frac"] = round(float(np.clip(out.get("stem_len_jitter_frac", 0.04 + 0.07 * _u01("sc_slj", name, era)), 0.04, 0.11)), 4)
 
-    # Re-enable stochastic verso bleed-through: 55% clean (0.0), 30% light (0.06-0.15), 15% strong (0.16-0.28)
+    # Single-layer stochastic verso bleed-through: 65% clean (0.0), 25% subtle (0.04-0.11), 10% moderate (0.12-0.19)
     u_vb_mode = _u01("sc_verso_mode", name, era)
     u_vb_amt = _u01("sc_verso_amt", name, era)
-    if u_vb_mode < 0.55:
+    if u_vb_mode < 0.65:
         vb_val = 0.0
-    elif u_vb_mode < 0.85:
-        vb_val = round(float(0.06 + 0.09 * u_vb_amt), 4)
+    elif u_vb_mode < 0.90:
+        vb_val = round(float(0.04 + 0.07 * u_vb_amt), 4)
     else:
-        vb_val = round(float(0.16 + 0.12 * u_vb_amt), 4)
+        vb_val = round(float(0.12 + 0.07 * u_vb_amt), 4)
     out["bleed_through"] = vb_val
     out["verso_bleed_strength"] = 0.0
     if vb_val > 0.0:
@@ -1165,21 +1202,21 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     # so archival stock tint and clean 18c-19c leaves always apply (v0.10.15).
     out["paper_type"] = None
     out["paper_binding_mode"] = "none"
-    # Broad multi-scanner archival rag mottling, paper tooth & vignette variance (v0.10.14)
+    # Calibrated archival rag mottling, paper tooth, vignette & illumination gradient
     u_pm = _u01("sc_pmot", name, era)
     u_pg2 = _u01("sc_pgrn", name, era)
     u_pv = _u01("sc_pvig", name, era)
     out["paper_mottle"] = round(float(np.clip(0.035 + 0.102 * u_pm, 0.035, 0.138)), 4)
     out["paper_grain"] = round(float(np.clip(0.020 + 0.076 * u_pg2, 0.020, 0.096)), 4)
-    out["paper_vignette_scale"] = round(float(np.clip(0.15 + 1.30 * u_pv, 0.15, 1.45)), 4)
-    out["paper_mottle_lum_scale"] = round(float(np.clip(_g("paper_mottle_lum_scale", 0.90), 0.65, 1.15)), 4)
-    # Heavy-tailed illumination gradient: 70% near-flat (0.0-0.025) + 30% copy-stand (0.03-0.12)
+    out["paper_vignette_scale"] = round(float(np.clip(0.10 + 0.55 * u_pv, 0.10, 0.65)), 4)
+    out["paper_mottle_lum_scale"] = round(float(np.clip(_g("paper_mottle_lum_scale", 0.85), 0.55, 1.05)), 4)
+    # Realistic gentle illumination gradient: 70% near-flat (0.0-0.015) + 30% copy-stand (0.01-0.045)
     u_ig_mode = _u01("sc_igrad_mode", name, era)
     u_ig_val = _u01("sc_igrad", name, era)
     if u_ig_mode < 0.70:
-        out["paper_illum_grad"] = round(float(0.025 * u_ig_val), 4)
+        out["paper_illum_grad"] = round(float(0.015 * u_ig_val), 4)
     else:
-        out["paper_illum_grad"] = round(float(0.03 + 0.09 * u_ig_val), 4)
+        out["paper_illum_grad"] = round(float(0.010 + 0.035 * u_ig_val), 4)
     if str(out.get("scanner_border_mode") or "none").strip().lower() == "none":
         if "scanner_margin_frac" not in out or out["scanner_margin_frac"] is None:
             out["scanner_margin_frac"] = 0.0
@@ -1234,16 +1271,16 @@ def apply_hairline_ink_profile(
     u_pap = _u01("hl_pap", name, era)
 
     if norm_mode == "faint_sepia":
-        ink_r = float(0.26 + 0.14 * u_tone)
-        ink_g = float(0.19 + 0.12 * u_tone)
-        ink_b = float(0.13 + 0.10 * u_tone)
+        ink_r = float(0.23 + 0.09 * u_tone)
+        ink_g = float(0.17 + 0.07 * u_tone)
+        ink_b = float(0.12 + 0.05 * u_tone)
         out["ink_rgb"] = (round(ink_r, 4), round(ink_g, 4), round(ink_b, 4))
         out["staff_ink_rgb"] = (
-            round(float(np.clip(ink_r + 0.10, 0.36, 0.52)), 4),
-            round(float(np.clip(ink_g + 0.10, 0.29, 0.45)), 4),
-            round(float(np.clip(ink_b + 0.09, 0.22, 0.38)), 4),
+            round(float(np.clip(ink_r + 0.15, 0.40, 0.56)), 4),
+            round(float(np.clip(ink_g + 0.14, 0.33, 0.49)), 4),
+            round(float(np.clip(ink_b + 0.13, 0.26, 0.42)), 4),
         )
-        out["stroke_scale"] = _lerp_u(0.78, 0.98, "hl_sw")
+        out["stroke_scale"] = _lerp_u(0.80, 0.98, "hl_sw")
         out["stroke_opacity"] = _lerp_u(0.78, 0.90, "hl_op")
         out["opacity"] = out["stroke_opacity"]
         out["staff_line_width_ratio"] = _lerp_u(0.095, 0.125, "hl_slw")
@@ -1257,22 +1294,23 @@ def apply_hairline_ink_profile(
         out["nib_min_ratio"] = _lerp_u(0.24, 0.38, "hl_nib")
         if not clean_paper:
             r_p = float(0.88 + 0.05 * u_pap)
-            g_p = float(r_p - (0.035 + 0.025 * _u01("hl_pg", name, era)))
-            b_p = float(r_p - (0.10 + 0.06 * _u01("hl_pb", name, era)))
+            c_rb = float(0.12 + 0.06 * _u01("hl_pb", name, era))
+            b_p = max(0.68, r_p - c_rb)
+            g_p = float(b_p + (0.53 + 0.03 * _u01("hl_pg", name, era)) * (r_p - b_p))
             out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
     elif norm_mode == "faint_sepia_bleed":
-        # v0.9.2 hairline iron-gall sepia (0.6-1.1 px strokes, warm brown-sepia RGB, p50-p5 ~35-80)
-        ink_r = float(0.34 + 0.11 * u_tone)
-        ink_g = float(0.25 + 0.09 * u_tone)
-        ink_b = float(0.17 + 0.07 * u_tone)
+        # Hairline iron-gall sepia (0.65-1.1 px strokes, warm brown-sepia RGB, readable without ghost ink)
+        ink_r = float(0.27 + 0.09 * u_tone)
+        ink_g = float(0.20 + 0.07 * u_tone)
+        ink_b = float(0.14 + 0.05 * u_tone)
         out["ink_rgb"] = (round(ink_r, 4), round(ink_g, 4), round(ink_b, 4))
         out["staff_ink_rgb"] = (
-            round(float(np.clip(ink_r + 0.08, 0.42, 0.56)), 4),
-            round(float(np.clip(ink_g + 0.08, 0.33, 0.46)), 4),
-            round(float(np.clip(ink_b + 0.07, 0.24, 0.36)), 4),
+            round(float(np.clip(ink_r + 0.14, 0.42, 0.58)), 4),
+            round(float(np.clip(ink_g + 0.14, 0.35, 0.50)), 4),
+            round(float(np.clip(ink_b + 0.13, 0.28, 0.42)), 4),
         )
-        out["stroke_scale"] = _lerp_u(0.72, 0.90, "hl_bsw")
-        out["stroke_opacity"] = _lerp_u(0.76, 0.88, "hl_bop")
+        out["stroke_scale"] = _lerp_u(0.76, 0.94, "hl_bsw")
+        out["stroke_opacity"] = _lerp_u(0.78, 0.90, "hl_bop")
         out["opacity"] = out["stroke_opacity"]
         out["staff_line_width_ratio"] = _lerp_u(0.072, 0.102, "hl_bslw")
         out["staff_line_min_px"] = 0.65
@@ -1289,13 +1327,14 @@ def apply_hairline_ink_profile(
         out["nib_min_ratio"] = _lerp_u(0.24, 0.38, "hl_bnib")
         if not clean_paper:
             r_p = float(0.87 + 0.05 * u_pap)
-            g_p = float(r_p - (0.045 + 0.025 * _u01("hl_bpg", name, era)))
-            b_p = float(r_p - (0.12 + 0.06 * _u01("hl_bpb", name, era)))
+            c_rb = float(0.13 + 0.06 * _u01("hl_bpb", name, era))
+            b_p = max(0.66, r_p - c_rb)
+            g_p = float(b_p + (0.53 + 0.03 * _u01("hl_bpg", name, era)) * (r_p - b_p))
             out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
             out["paper_type"] = "aged_rag" if _u01("hl_bpt", name, era) < 0.55 else "cream_manuscript"
             out["paper_grain"] = _lerp_u(0.05, 0.09, "hl_bgrain")
             out["paper_mottle"] = _lerp_u(0.04, 0.08, "hl_bmot")
-            vb_alpha = _lerp_u(0.06, 0.16, "hl_bvb")
+            vb_alpha = _lerp_u(0.05, 0.14, "hl_bvb")
             out["verso_bleed_alpha"] = vb_alpha
             out["verso_bleed_invert"] = True
             out["verso_bleed_blur_px"] = _lerp_u(1.4, 2.2, "hl_bvbl")
@@ -1306,27 +1345,28 @@ def apply_hairline_ink_profile(
             out["verso_bleed_strength"] = 0.0
             out["verso_bleed_alpha"] = None
     else:
-        g_val = float(0.25 + 0.13 * u_tone)
-        out["ink_rgb"] = (round(g_val, 4), round(min(0.45, g_val + 0.01), 4), round(min(0.47, g_val + 0.02), 4))
-        sg_val = float(np.clip(g_val + 0.10, 0.35, 0.50))
+        g_val = float(0.21 + 0.08 * u_tone)
+        out["ink_rgb"] = (round(g_val, 4), round(min(0.32, g_val + 0.008), 4), round(min(0.33, g_val + 0.015), 4))
+        sg_val = float(np.clip(g_val + 0.16, 0.38, 0.52))
         out["staff_ink_rgb"] = (round(sg_val, 4), round(sg_val - 0.01, 4), round(sg_val - 0.02, 4))
-        out["stroke_scale"] = _lerp_u(0.80, 1.00, "hl_psw")
-        out["stroke_opacity"] = _lerp_u(0.76, 0.88, "hl_pop")
+        out["stroke_scale"] = _lerp_u(0.82, 1.00, "hl_psw")
+        out["stroke_opacity"] = _lerp_u(0.78, 0.90, "hl_pop")
         out["opacity"] = out["stroke_opacity"]
         out["grain_strength"] = _lerp_u(0.24, 0.42, "hl_pgr")
         out["staff_line_width_ratio"] = _lerp_u(0.095, 0.125, "hl_pslw")
         out["staff_line_weight_profile"] = "uniform"
         out["notehead_scale"] = _lerp_u(0.85, 0.99, "hl_pnhs")
         out["notehead_fill_density"] = _lerp_u(0.86, 0.96, "hl_pnhf")
-        out["ink_dropout"] = _lerp_u(0.03, 0.09, "hl_pdrop")
+        out["ink_dropout"] = _lerp_u(0.03, 0.08, "hl_pdrop")
         out["ink_feather"] = _lerp_u(0.02, 0.07, "hl_pfth")
         out["ink_mass"] = _lerp_u(0.10, 0.26, "hl_pmass")
         out["edge_crispness"] = _lerp_u(0.30, 0.55, "hl_pcrisp")
         out["nib_min_ratio"] = _lerp_u(0.55, 0.80, "hl_pnib")
         if not clean_paper:
             r_p = float(0.89 + 0.05 * u_pap)
-            g_p = float(r_p - 0.025)
-            b_p = float(r_p - (0.065 + 0.04 * _u01("hl_ppb", name, era)))
+            c_rb = float(0.085 + 0.045 * _u01("hl_ppb", name, era))
+            b_p = max(0.74, r_p - c_rb)
+            g_p = float(b_p + 0.55 * (r_p - b_p))
             out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
 
     if norm_mode != "faint_sepia_bleed":
@@ -1336,8 +1376,8 @@ def apply_hairline_ink_profile(
         out["paper_mottle"] = round(float(min(float(out.get("paper_mottle", 0.03)), 0.036)), 4)
     out["paper_vignette_scale"] = round(float(min(float(out.get("paper_vignette_scale", 0.36)), 0.38)), 4)
     out["paper_mottle_lum_scale"] = round(float(min(float(out.get("paper_mottle_lum_scale", 0.38)), 0.40)), 4)
-    for _k, _cap in (("rastrum_wobble", 0.35), ("staff_curve_px", 0.55), ("staff_slope_deg", 0.10),
-                     ("sp_jitter_frac", 0.010), ("rastrum_curve_var", 0.05)):
+    for _k, _cap in (("rastrum_wobble", 1.25), ("staff_curve_px", 2.80), ("staff_slope_deg", 0.65),
+                     ("sp_jitter_frac", 0.025), ("rastrum_curve_var", 0.14)):
         if _k in out and out[_k] is not None:
             out[_k] = round(float(np.clip(out[_k], -_cap if _k == "staff_slope_deg" else 0.0, _cap)), 4)
     out.pop("scan_ink_profile", None)
@@ -1548,22 +1588,22 @@ ARCHIVAL_V08_PRESETS: Dict[str, Dict[str, Any]] = {
     },
     "v08_faded_pencil_rehearsal_part": {
         "extends": "debussy_pencil_sketch",
-        "description": "Very light rehearsal graphite part with dry-brush tooth, soft edges, and uneven hand-spaced measures.",
+        "description": "Light rehearsal graphite part with dry-brush tooth, soft edges, and uneven hand-spaced measures.",
         "era": "romantic",
-        "ink_rgb": (0.42, 0.42, 0.41),
-        "staff_ink_rgb": (0.48, 0.46, 0.43),
+        "ink_rgb": (0.26, 0.26, 0.25),
+        "staff_ink_rgb": (0.45, 0.43, 0.40),
         "nib_angle_deg": 32.0,
         "nib_min_ratio": 0.70,
         "nib_anisotropy": 0.18,
-        "edge_crispness": 0.22,
-        "ink_mass": 0.10,
+        "edge_crispness": 0.26,
+        "ink_mass": 0.16,
         "rastrum_curve_var": 0.12,
-        "grain_strength": 0.52,
-        "ink_dropout": 0.30,
+        "grain_strength": 0.46,
+        "ink_dropout": 0.12,
         "bar_width_var": 0.30,
         "archival_layout_profile": "oblong_10",
         "paper_type": "cream_manuscript",
-        "paper_rgb": (0.92, 0.90, 0.84),
+        "paper_rgb": (0.93, 0.87, 0.78),
     },
     "v08_broad_chisel_choral_folio": {
         "extends": "romantic_copyist_oblong",
@@ -1897,7 +1937,8 @@ def resolve_page_and_expressive_profile(
     _set("ink_blot_prob", float(np.clip(0.35 * chaos if impl in ("quill", "fountain_pen") and tier >= 4 else 0.0, 0.0, 0.45)))
     _set("quill_test_prob", 0.35 if (impl == "quill" and medium in ("autograph_sketch", "choral_liturgical")) else 0.0)
     _set("caret_callout_prob", 0.0)
-    _set("verso_bleed_strength", float(np.clip(1.35 * bleed + (0.08 if paper == "aged_rag" else 0.0), 0.0, 0.45)))
+    # Single-layer verso bleed is handled cleanly in layout_quirks; keep manuscript_marks verso off.
+    _set("verso_bleed_strength", 0.0)
     _set("fold_crease_prob", 0.55 if paper in ("soviet_green_tint", "aged_rag") else 0.0)
     _set("foxing_cluster_prob", 0.55 if paper == "aged_rag" else 0.0)
     _set("dog_ear_prob", 0.55 if paper in ("aged_rag", "soviet_green_tint", "spiral_notebook") else 0.10)

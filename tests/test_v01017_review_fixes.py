@@ -91,7 +91,7 @@ _HARMONY_DEGREE_XML = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def test_version_is_0_10_17() -> None:
-    assert __version__ == "0.10.17"
+    assert tuple(int(x) for x in __version__.split(".")) >= (0, 10, 17)
 
 
 def test_margin_annotations_zeroed_on_non_ml_training_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

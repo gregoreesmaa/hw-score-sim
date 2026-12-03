@@ -426,20 +426,14 @@ def draw_slur_variant(
         return
 
     w_mult = 1.45 if arch == "heavy_broad_nib_crescent" else (0.78 if arch == "high_romantic_dome" else 1.0)
-    draw_calligraphic_polyline(canvas, curve, color_rgb, base_w * w_mult, lst, kind="slur")
-
-    if arch in ("classic_tapered_arc", "high_romantic_dome", "heavy_broad_nib_crescent") and span > sp * 1.3:
-        off = sp * (0.24 if arch == "heavy_broad_nib_crescent" else 0.12)
-        inner = _eval_cubic(p0, p1 + [0.0, -arch_dir * off], p2 + [0.0, -arch_dir * off], p3, n=n_pts)
-        s0, s1 = max(1, n_pts // 6), max(2, n_pts - n_pts // 6)
-        draw_calligraphic_polyline(
-            canvas,
-            inner[s0:s1],
-            color_rgb,
-            base_w * (1.35 if arch == "heavy_broad_nib_crescent" else 0.85),
-            lst,
-            kind="slur",
-        )
+    slur_wp: Optional[Callable[[np.ndarray], np.ndarray]] = None
+    if arch == "heavy_broad_nib_crescent" and span > sp * 1.3:
+        slur_wp = lambda t_arr: 0.55 + 1.45 * np.sin(math.pi * t_arr)
+    elif arch in ("classic_tapered_arc", "high_romantic_dome") and span > sp * 1.3:
+        slur_wp = lambda t_arr: 0.65 + 0.85 * np.sin(math.pi * t_arr)
+    draw_calligraphic_polyline(
+        canvas, curve, color_rgb, base_w * w_mult, lst, kind="slur", width_profile=slur_wp
+    )
 
     if arch == "hooked_serif_ends":
         hk = sp * 0.28

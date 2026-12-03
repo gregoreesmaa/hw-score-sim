@@ -79,8 +79,9 @@ class TestHistoricalEraPreset(unittest.TestCase):
         self.assertIn(hist_st["annotation_persona"], profile_resolver.HISTORICAL_CLEAN_PERSONAS)
         self.assertIn(hist_st["page_furniture_mode"], profile_resolver.HISTORICAL_CLEAN_FURNITURE)
         self.assertIn(hist_st["paper_type"], profile_resolver.HISTORICAL_CLEAN_PAPER_TYPES)
-        self.assertGreaterEqual(hist_st["bleed_through"], 0.28)
-        self.assertGreaterEqual(hist_st["verso_bleed_strength"], 0.28)
+        self.assertGreaterEqual(hist_st["bleed_through"], 0.0)
+        self.assertLessEqual(hist_st["bleed_through"], 0.25)
+        self.assertEqual(hist_st["verso_bleed_strength"], 0.0)
         self.assertGreaterEqual(hist_st["scratch_out_prob"], 0.25)
         self.assertGreaterEqual(hist_st["in_bar_crossout_prob"], 0.25)
         self.assertGreaterEqual(hist_st["ink_var"], 0.18)
@@ -99,8 +100,9 @@ class TestHistoricalEraPreset(unittest.TestCase):
         st, seed = sampler.sample("quartet_001", variant_idx=0)
         self.assertIsInstance(seed, int)
         self.assertTrue(st["historical_era"])
-        self.assertGreaterEqual(st["bleed_through"], 0.28)
-        self.assertGreaterEqual(st["verso_bleed_strength"], 0.28)
+        self.assertGreaterEqual(st["bleed_through"], 0.0)
+        self.assertLessEqual(st["bleed_through"], 0.25)
+        self.assertEqual(st["verso_bleed_strength"], 0.0)
         self.assertGreaterEqual(st["in_bar_crossout_prob"], 0.25)
         self.assertEqual(st["chord_symbols_prob"], 0.0)
 
@@ -127,7 +129,7 @@ class TestHistoricalEraPreset(unittest.TestCase):
             self.assertTrue(gt["historical_era"])
             marks = gt.get("manuscript_marks", [])
             kinds = {m.get("kind") for m in marks}
-            self.assertIn("mirrored_verso_bleed", kinds)
+            self.assertNotIn("mirrored_verso_bleed", kinds)
             self.assertIn("in_bar_crossout", kinds)
             for m in marks:
                 self.assertTrue(m.get("gt_safe", False))

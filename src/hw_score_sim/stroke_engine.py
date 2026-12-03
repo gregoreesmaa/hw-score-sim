@@ -49,6 +49,42 @@ def _get_min_ratio(style: dict) -> float:
     return 0.35
 
 
+def _infer_implement(style: dict) -> str:
+    """Infer writing implement ('quill', 'pencil', 'ballpoint', 'marker') from style metadata/physics."""
+    explicit = str(style.get("implement", style.get("pen_type", ""))).strip().lower()
+    name = str(style.get("name", "")).strip().lower()
+    desc = str(style.get("description", "")).strip().lower()
+    blob = f"{explicit} {name} {desc}"
+    if "ballpoint" in blob or "biro" in blob or "bic" in blob:
+        return "ballpoint"
+    if "pencil" in blob or "graphite" in blob or "charcoal" in blob or "hb" in explicit or "2b" in explicit:
+        return "pencil"
+    if "marker" in blob or "felt" in blob or "sharpie" in blob or "fineliner" in blob or "realbook" in blob:
+        return "marker"
+    if "quill" in blob or "fountain" in blob or "dip" in blob or "iron_gall" in blob or "iron-gall" in blob:
+        return "quill"
+    grain = float(style.get("grain_strength", 0.10))
+    pool = float(style.get("ink_pooling", style.get("ink_pool", 0.25)))
+    if grain >= 0.35 and pool <= 0.05:
+        return "pencil"
+    if _get_min_ratio(style) >= 0.85:
+        return "marker"
+    return "quill"
+
+
+def _resolve_upstroke_thin(style: dict, implement: str, min_ratio: float) -> float:
+    """Resolve directional upstroke thinning factor from explicit style or writing implement."""
+    if "upstroke_thin" in style:
+        return float(np.clip(style["upstroke_thin"], 0.0, 0.55))
+    contrast = float(np.clip(1.0 - min_ratio, 0.0, 1.0))
+    if implement == "quill":
+        return 0.15 + 0.17 * contrast  # 0.15..0.32
+    if implement == "pencil":
+        return 0.08 + 0.07 * contrast  # 0.08..0.15
+    # marker / felt-tip / ballpoint
+    return 0.0
+
+
 def _generate_paper_tooth(rng: np.random.Generator, tile_size: int = 256) -> np.ndarray:
     """Generate a seamless tileable anisotropic laid-paper tooth texture in [0, 1]."""
     # Combine coarse rag (64x64), horizontally-elongated laid fibers (128x32), and fine tooth.
@@ -437,7 +473,7 @@ def _apply_ink_feather(
         tooth = canvas.get_tooth_patch(x0, y0, x1, y1)
     # Porous fibers wick ink unevenly outward; crisp iron-gall attenuates soft outer halo.
     fiber_mod = np.float32(0.45) + np.float32(0.95) * tooth
-    halo_gain = np.float32(0.55 * f * (1.0 - 0.50 * crisp))
+    halo_gain = np.float32(0.30 * f * (1.0 - 0.50 * crisp))
     feathered = np.clip(halo * fiber_mod * halo_gain, np.float32(0.0), np.float32(0.85))
     return np.maximum(patch, feathered)
 
@@ -460,6 +496,8 @@ def _stamp_discs_to_canvas(
     ink_granulation: float = 0.24,
     ink_shoulder: float = 3.00,
     ink_pooling: Optional[float] = None,
+    pencil_striation: float = 0.0,
+    stroke_angle_rad: float = 0.0,
 ) -> None:
     """Rasterize variable-radius anti-aliased discs (or chisel-nib footprints) into a local bbox and blend."""
     if len(xs) == 0:
@@ -560,6 +598,8 @@ def _stamp_discs_to_canvas(
                 ink_granulation=gran_f,
                 ink_shoulder=shoulder_f,
                 ink_pooling=pool_f,
+                pencil_striation=pencil_striation,
+                stroke_angle_rad=stroke_angle_rad,
             )
         return
 
@@ -689,6 +729,23 @@ def _stamp_discs_to_canvas(
         )
         patch *= grain_mod
 
+    p_stri = 0.0 if pencil_striation <= 0.0 else (1.0 if pencil_striation >= 1.0 else float(pencil_striation))
+    if p_stri > 1e-4 and pw >= 2 and ph >= 2:
+        # Subtle tangent-aligned graphite micro-striations along pencil lead grain.
+        gx_p = np.arange(x0, x1, dtype=np.float32)[None, :]
+        gy_p = np.arange(y0, y1, dtype=np.float32)[:, None]
+        cos_s = np.float32(math.cos(stroke_angle_rad))
+        sin_s = np.float32(math.sin(stroke_angle_rad))
+        perp = -gx_p * sin_s + gy_p * cos_s
+        par = gx_p * cos_s + gy_p * sin_s
+        stri = (
+            np.float32(0.50)
+            + np.float32(0.32) * np.sin(perp * np.float32(2.85) + par * np.float32(0.09))
+            + np.float32(0.18) * np.sin(perp * np.float32(4.50) - par * np.float32(0.06))
+        )
+        stri_amp = np.float32(0.24 * p_stri)
+        patch *= (np.float32(1.0) - stri_amp) + stri_amp * stri
+
     if (
         pool_patch is not None
         or mass_f > 1e-4
@@ -752,6 +809,8 @@ def draw_calligraphic_polyline(
     base_width: float,
     style: dict,
     kind: str = "generic",
+    junction_ts: Optional[Sequence[float]] = None,
+    width_profile: Optional[Callable[[np.ndarray], np.ndarray]] = None,
 ) -> None:
     """Render a variable-width, unique-per-stroke calligraphic/handwritten path.
 
@@ -828,9 +887,12 @@ def draw_calligraphic_polyline(
     grad2 = _polyline_grad(res_pts)
     theta = np.arctan2(grad2[:, 1], grad2[:, 0])
 
-    # 2. Broad-nib / italic angle width physics (32-48 deg oblique calligraphic contrast).
+    # 2. Broad-nib / italic angle width physics (32-48 deg oblique calligraphic contrast)
+    #    + directional upstroke/downstroke nib physics (downstrokes swell, upstrokes thin).
     nib_angle = _get_nib_angle_rad(style)
     min_ratio = _get_min_ratio(style)
+    implement = _infer_implement(style)
+    upstroke_thin = _resolve_upstroke_thin(style, implement, min_ratio)
     nib_aniso_w = float(np.clip(style.get("nib_anisotropy", 0.0), 0.0, 1.0))
     if kind == "beam":
         # Beams are dragged broadly but retain authentic oblique broad-nib modulation.
@@ -838,8 +900,17 @@ def draw_calligraphic_polyline(
     elif kind in ("flag", "slur", "tie", "notehead", "notehead_quill_dab", "notehead_dense", "notehead_scribble"):
         min_ratio = max(0.18, min_ratio * (1.0 - 0.34 * nib_aniso_w))
     nib_factor = min_ratio + (1.0 - min_ratio) * np.abs(np.sin(theta - nib_angle))
+    # Image y grows downward: sin(theta) > 0 on downstrokes, < 0 on upstrokes.
+    down_bias = np.sin(theta)
+    if upstroke_thin > 1e-4:
+        dir_factor = np.clip(
+            1.0 + upstroke_thin * (0.45 * np.maximum(down_bias, 0.0) - np.maximum(-down_bias, 0.0)),
+            0.45,
+            1.35,
+        )
+        nib_factor = nib_factor * dir_factor
 
-    # 3. Pressure envelope (tapered start/end + mid-stroke undulation + ink-pool dots).
+    # 3. Pressure envelope (tapered start/end + mid-stroke undulation + optional width_profile).
     taper_start = float(style.get("taper_start", 0.14))
     taper_end = float(style.get("taper_end", 0.18))
     pressure_var = float(style.get("pressure_var", 0.14))
@@ -857,6 +928,10 @@ def draw_calligraphic_polyline(
         env *= np.clip(1.0 + pressure_var * 0.45 * p_wave, 0.55, 1.45)
 
     widths = bw * nib_factor * env
+    if width_profile is not None:
+        wp = np.asarray(width_profile(t), dtype=np.float64)
+        wp = np.where(np.isfinite(wp), np.clip(wp, 0.10, 3.50), 1.0)
+        widths = widths * wp
     alphas = np.ones_like(t)
 
     # Optional ink-pool swell at endpoints (fountain pen / quill landing & lift).
@@ -880,18 +955,57 @@ def draw_calligraphic_polyline(
     edge_crispness = float(np.clip(style.get("edge_crispness", 0.0), 0.0, 1.0))
     nib_anisotropy = float(np.clip(style.get("nib_anisotropy", 0.0), 0.0, 1.0))
     pool_strengths: Optional[np.ndarray] = None
-    if ink_pool > 0.0 and len(res_pts) >= 4:
+    curv_raw: Optional[np.ndarray] = None
+    if len(res_pts) >= 4 and (ink_pool > 0.0 or implement == "ballpoint"):
         unwrapped = np.unwrap(theta)
         dtheta = np.abs(np.diff(unwrapped))
         curv_raw = np.zeros(len(res_pts), dtype=np.float64)
         curv_raw[:-1] += 0.5 * dtheta
         curv_raw[1:] += 0.5 * dtheta
+    if ink_pool > 0.0 and curv_raw is not None:
         # Ignore tiny numeric jitter; respond strongly to real corners/turns.
         curv = np.clip((curv_raw - 0.04) / 0.30, 0.0, 1.0)
         if float(np.max(curv)) > 1e-4:
             widths += bw * (0.20 * ink_pool) * curv
             alphas = np.minimum(1.0, alphas + 0.25 * ink_pool * curv)
             pool_strengths = np.clip(curv * min(1.0, ink_pool * 1.4), 0.0, 1.0).astype(np.float32)
+
+    # 4b. Implement-specific ballpoint physics: dry-start catch-up + compact paste glob at start/sharp turns.
+    if implement == "ballpoint" and total_len > 6.0:
+        bp_dry_prob = float(np.clip(style.get("ballpoint_dry_start_prob", 0.32), 0.0, 1.0))
+        if rng.random() < bp_dry_prob:
+            t_catch = float(rng.uniform(0.04, 0.12))
+            ramp = np.clip(t / max(t_catch, 1e-4), 0.0, 1.0)
+            alphas *= np.where(t < t_catch, 0.20 + 0.80 * (ramp * ramp), 1.0)
+        bp_glob_prob = float(np.clip(style.get("ballpoint_glob_prob", 0.35), 0.0, 1.0))
+        if rng.random() < bp_glob_prob:
+            sigma_g = max(0.015, min(0.045, 1.4 / max(total_len, 1.0)))
+            g_glob = np.exp(-0.5 * (t / sigma_g) ** 2)
+            widths += bw * float(rng.uniform(0.18, 0.34)) * g_glob
+            alphas = np.minimum(1.0, alphas + 0.22 * g_glob)
+            g_ps = np.clip(0.55 * g_glob, 0.0, 1.0).astype(np.float32)
+            pool_strengths = g_ps if pool_strengths is None else np.clip(pool_strengths + g_ps, 0.0, 1.0)
+        if curv_raw is not None:
+            turn_glob = np.clip((curv_raw - 0.22) / 0.35, 0.0, 1.0)
+            if float(np.max(turn_glob)) > 1e-4:
+                widths += bw * 0.26 * turn_glob
+                alphas = np.minimum(1.0, alphas + 0.24 * turn_glob)
+                t_ps = np.clip(0.50 * turn_glob, 0.0, 1.0).astype(np.float32)
+                pool_strengths = t_ps if pool_strengths is None else np.clip(pool_strengths + t_ps, 0.0, 1.0)
+
+    # 4c. Cross-stroke T-junction capillary ink-pooling pulses + subtle width swell.
+    if junction_ts is not None and len(junction_ts) > 0 and len(res_pts) >= 2:
+        j_pool = float(np.clip(ink_pool, 0.0, 1.0))
+        if j_pool > 1e-4:
+            sigma_j = max(0.015, min(0.055, 1.8 / max(total_len, 1.0)))
+            j_pulse = np.zeros_like(t)
+            for jt in junction_ts:
+                jt_c = float(np.clip(jt, 0.0, 1.0))
+                j_pulse = np.maximum(j_pulse, np.exp(-0.5 * ((t - jt_c) / sigma_j) ** 2))
+            widths += bw * (0.08 * j_pool) * j_pulse
+            alphas = np.minimum(1.0, alphas + 0.18 * j_pool * j_pulse)
+            j_ps = np.clip(j_pulse * min(1.0, 0.65 * j_pool), 0.0, 1.0).astype(np.float32)
+            pool_strengths = j_ps if pool_strengths is None else np.clip(pool_strengths + j_ps, 0.0, 1.0)
 
     if ink_mass > 1e-4 and total_len > 2.5:
         sigma_m = max(0.03, min(0.09, 2.2 / max(total_len, 1.0)))
@@ -903,16 +1017,19 @@ def draw_calligraphic_polyline(
         else:
             pool_strengths = np.clip(pool_strengths + end_mass.astype(np.float32), 0.0, 1.0)
 
-    # 5. Dry-brush / ink-skip dropout along stroke.
+    # 5. Dry-brush / ink-skip dropout along stroke (coupled to hairline & upstroke zones).
     ink_dropout = float(np.clip(float(style.get("ink_dropout", 0.05)) + dip_extra_drop, 0.0, 0.95))
     if ink_dropout > 1e-4:
         n_drop_knots = max(4, int(total_len / 5.5) + 2)
         d_noise = _smooth_1d_noise(rng, len(res_pts), n_drop_knots)
         # Convert normal noise to uniform-like [0, 1] via smooth sigmoid.
         u_noise = 1.0 / (1.0 + np.exp(-1.5 * d_noise))
-        # Attenuate where u_noise < ink_dropout.
-        drop_scale = np.clip((u_noise - ink_dropout * 0.65) / max(0.12, ink_dropout * 0.55 + 0.15), 0.0, 1.0)
-        alphas *= (1.0 - ink_dropout * 0.85) + (ink_dropout * 0.85) * drop_scale
+        up_zone = np.maximum(-down_bias, 0.0) if upstroke_thin > 1e-4 else 0.0
+        thin_zone = np.clip((0.65 - nib_factor) / 0.45, 0.0, 1.0)
+        eff_drop = np.clip(ink_dropout * (1.0 + 0.55 * up_zone + 0.35 * thin_zone), 0.0, 0.95)
+        # Attenuate where u_noise < eff_drop.
+        drop_scale = np.clip((u_noise - eff_drop * 0.65) / np.maximum(0.12, eff_drop * 0.55 + 0.15), 0.0, 1.0)
+        alphas *= (1.0 - eff_drop * 0.85) + (eff_drop * 0.85) * drop_scale
 
     ink_feather = float(np.clip(style.get("ink_feather", 0.0), 0.0, 1.0))
     ink_granulation = float(np.clip(style.get("ink_granulation", 0.24), 0.0, 1.0))
@@ -921,6 +1038,13 @@ def draw_calligraphic_polyline(
         ink_pooling = float(np.clip(style["ink_pooling"], 0.0, 1.0))
     else:
         ink_pooling = 0.0 if grain_strength < 0.05 else 0.42
+
+    # Graphite pencil tangent-aligned directional micro-striation.
+    pencil_striation = 0.0
+    stroke_angle_rad = 0.0
+    if grain_strength >= 0.35 and ink_pooling <= 0.05:
+        pencil_striation = float(np.clip((grain_strength - 0.25) * 1.15, 0.12, 1.0))
+        stroke_angle_rad = math.atan2(float(np.mean(np.sin(theta))), float(np.mean(np.cos(theta))))
 
     # 5b. Smooth 8-14 px along-stroke quill-ink concentration modulation wave.
     # Couples dip-quill pigment flow to stroke progression (noteheads, beams, stems)
@@ -978,6 +1102,8 @@ def draw_calligraphic_polyline(
             ink_granulation=ink_granulation,
             ink_shoulder=ink_shoulder,
             ink_pooling=ink_pooling,
+            pencil_striation=pencil_striation,
+            stroke_angle_rad=stroke_angle_rad,
         )
         return
 
@@ -999,6 +1125,8 @@ def draw_calligraphic_polyline(
         ink_granulation=ink_granulation,
         ink_shoulder=ink_shoulder,
         ink_pooling=ink_pooling,
+        pencil_striation=pencil_striation,
+        stroke_angle_rad=stroke_angle_rad,
     )
 
 
@@ -1313,8 +1441,13 @@ def draw_filled_blob(
     p3 = float(rng.uniform(0.0, 2.0 * math.pi))
 
     ink_feather = float(np.clip(style.get("ink_feather", 0.0), 0.0, 1.0))
+    edge_crispness = float(np.clip(style.get("edge_crispness", 0.0), 0.0, 1.0))
+    gran_f = float(np.clip(style.get("ink_granulation", 0.24), 0.0, 1.0))
+    shoulder_f = float(np.clip(style.get("ink_shoulder", 3.00), 0.0, 3.6))
+    eff_sh = float(np.clip(shoulder_f * (1.0 - 0.14 * edge_crispness), 1.65, 3.6)) if shoulder_f > 1e-4 else 0.0
+    sh_half = 0.5 * eff_sh if eff_sh > 1e-4 else 0.5
     feather_pad = int(math.ceil(ink_feather * 4.0)) + 1 if ink_feather > 1e-4 else 0
-    max_r = max(rx, ry) * (1.0 + abs(c1) + abs(c2) + abs(c3)) + 2.0 + feather_pad
+    max_r = max(rx, ry) * (1.0 + abs(c1) + abs(c2) + abs(c3)) + sh_half + 2.0 + feather_pad
     x0 = max(0, int(math.floor(cx - max_r)))
     y0 = max(0, int(math.floor(cy - max_r)))
     x1 = min(canvas.width, int(math.ceil(cx + max_r)) + 1)
@@ -1342,7 +1475,6 @@ def draw_filled_blob(
     c3_phi = (np.float32(4.0) * cc - np.float32(3.0)) * c
     s3_phi = (np.float32(3.0) - np.float32(4.0) * s * s) * s
 
-    edge_crispness = float(np.clip(style.get("edge_crispness", 0.0), 0.0, 1.0))
     nib_anisotropy = float(np.clip(style.get("nib_anisotropy", 0.0), 0.0, 1.0))
     ink_mass = float(np.clip(style.get("ink_mass", 0.0), 0.0, 1.0))
 
@@ -1366,11 +1498,20 @@ def draw_filled_blob(
             + np.float32(math.sin(4.0 * nib_rel)) * s4_phi
         )
 
-    # Anti-aliased edge in pixel units (approximate local scale by harmonic mean of rx, ry).
+    # C1-smooth capillary ink shoulder matching _stamp_discs_to_canvas (eliminates sharp vector oval edges).
     scale_px = np.float32(max(1.0, 2.0 * rx * ry / (rx + ry)))
     signed_px = (boundary - norm_r) * scale_px
-    edge_gain = np.float32(1.0 + 1.35 * edge_crispness)
-    patch = np.clip(signed_px * edge_gain + np.float32(0.5), np.float32(0.0), np.float32(1.0))
+    if eff_sh > 1e-4:
+        sh_blob = np.float32(min(eff_sh, max(1.0, float(scale_px) * 2.0)))
+        t_edge = np.clip(
+            (signed_px + np.float32(0.5) * sh_blob) / sh_blob,
+            np.float32(0.0),
+            np.float32(1.0),
+        )
+        patch = t_edge * t_edge * (np.float32(3.0) - np.float32(2.0) * t_edge)
+    else:
+        edge_gain = np.float32(1.0 + 1.35 * edge_crispness)
+        patch = np.clip(signed_px * edge_gain + np.float32(0.5), np.float32(0.0), np.float32(1.0))
 
     # Subtle internal dry-brush / pencil shading streak when grain or dropout is high.
     dip_op_mult, dip_extra_drop = canvas.advance_ink_dip(style)
@@ -1378,7 +1519,7 @@ def draw_filled_blob(
     ink_dropout = float(np.clip(float(style.get("ink_dropout", 0.05)) + dip_extra_drop, 0.0, 0.95))
 
     tooth: Optional[np.ndarray] = None
-    if ink_feather > 1e-4 or grain_strength > 0.0:
+    if ink_feather > 1e-4 or grain_strength > 0.0 or gran_f > 1e-4:
         tooth = canvas.get_tooth_patch(x0, y0, x1, y1)
 
     if ink_feather > 1e-4:
@@ -1400,8 +1541,8 @@ def draw_filled_blob(
         ink_pooling = float(np.clip(style["ink_pooling"], 0.0, 1.0))
     else:
         ink_pooling = 0.0 if grain_strength < 0.05 else 0.42
-    if ink_mass > 1e-4 or ink_pooling > 1e-4:
-        # Iron-gall capillary rim pooling + pre-PSF smooth 8-14 px quill-ink concentration variation.
+    if ink_mass > 1e-4 or ink_pooling > 1e-4 or (gran_f > 1e-4 and tooth is not None):
+        # Iron-gall capillary rim pooling + porous granulation + pre-PSF quill-ink concentration variation.
         if ink_mass > 1e-4:
             rim_zone = np.exp(-0.5 * ((signed_px - np.float32(0.9)) / np.float32(0.85)) ** 2) * patch
             rim_strength = np.clip(rim_zone * np.float32(ink_mass), np.float32(0.0), np.float32(1.0))
@@ -1410,17 +1551,21 @@ def draw_filled_blob(
         eff_alpha = np.clip(patch * np.float32(stroke_opacity) + rim_strength * np.float32(0.14), np.float32(0.0), np.float32(1.0))
         darken = np.clip(np.float32(1.0) - np.float32(0.30) * rim_strength, np.float32(0.55), np.float32(1.0))[..., None]
         local_ink = ink_rgb[None, None, :] * darken
+        if gran_f > 1e-4 and tooth is not None:
+            # Zero-mean core-weighted porous pigment granulation matching _stamp_discs_to_canvas.
+            tooth_c = tooth - np.float32(0.5)
+            core_g = np.clip((patch - np.float32(0.18)) * np.float32(1.45), np.float32(0.0), np.float32(1.0))
+            edge_safe_w = np.float32(0.32) + np.float32(0.68) * core_g
+            local_ink = local_ink + tooth_c[..., None] * np.float32(0.28 * gran_f)
+            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.20 * gran_f) * edge_safe_w * tooth_c)
         if ink_pooling > 1e-4:
             cap_pool = canvas.get_pooling_patch(x0, y0, x1, y1)
             core_w = np.clip((patch - np.float32(0.16)) * np.float32(1.40), np.float32(0.0), np.float32(1.0))
             pool_mod = cap_pool * core_w
             local_ink = local_ink + pool_mod[..., None] * np.float32(0.54 * ink_pooling)
-            eff_alpha = np.clip(
-                eff_alpha * (np.float32(1.0) - np.float32(0.42 * ink_pooling) * pool_mod),
-                np.float32(0.0),
-                np.float32(1.0),
-            )
+            eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.42 * ink_pooling) * pool_mod)
         local_ink = np.clip(local_ink, np.float32(0.0), np.float32(1.0))
+        eff_alpha = np.clip(eff_alpha, np.float32(0.0), np.float32(1.0))
         dst = canvas.buf[y0:y1, x0:x1]
         diff = local_ink - dst
         diff *= eff_alpha[..., None]

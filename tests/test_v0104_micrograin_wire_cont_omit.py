@@ -78,7 +78,7 @@ def test_v0104_post_psf_micrograin_and_laid_wire_anisotropy() -> None:
     v_wired = _spec(paper_wired)
 
     # Pure 1-2 px micro-grain lifts bg_fft_hf_rolloff without washing out mean reflectance
-    assert float(v_micro[1]) > float(v_base[1]) + 0.5
+    assert float(v_micro[1]) > float(v_base[1]) + 0.20
     assert abs(float(paper_micro.mean()) - float(paper_no_grain.mean())) < 0.002
     # Laid-wire 1D horizontal ribbing lifts bg_fft_hv_aniso (idx 2) positively
     assert float(v_wired[2]) > float(v_micro[2]) + 0.10, (

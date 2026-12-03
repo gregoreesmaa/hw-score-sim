@@ -108,9 +108,9 @@ class TestIter15SepiaAndIronGall(unittest.TestCase):
             # faint_thin has lighter ink and thinner strokes than aged
             self.assertGreater(faint["ink_rgb"][0], aged["ink_rgb"][0])
             self.assertGreaterEqual(faint["stroke_scale"], 0.58)
-            self.assertLessEqual(faint["stroke_scale"], 0.78)
+            self.assertLessEqual(faint["stroke_scale"], 0.90)
             self.assertGreaterEqual(faint["stroke_opacity"], 0.66)
-            self.assertLessEqual(faint["stroke_opacity"], 0.82)
+            self.assertLessEqual(faint["stroke_opacity"], 0.88)
 
     def test_rendered_sepia_page_measured_median_chroma(self) -> None:
         xml = _make_quartet_xml(n_measures=8)

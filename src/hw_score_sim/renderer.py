@@ -16,6 +16,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import subprocess
 import unicodedata
@@ -68,6 +69,40 @@ class SystemLayout:
     bar_x_bounds: List[Tuple[float, float]]  # (x0, x1) for each measure in system
     staves: List[StaffLayout] = field(default_factory=list)
     is_blank_prerule: bool = False
+    sys_cram_strength: float = 0.0
+    sys_slope_deg: float = 0.0
+    sys_bow_px: float = 0.0
+
+
+def _estimate_system_vertical_extents(
+    parts: Sequence[Any],
+    m_start: int,
+    m_end: int,
+) -> Tuple[float, float]:
+    """Estimate upward (top staff) and downward (bottom staff) protrusion in sp from staff center."""
+    if not parts:
+        return (2.8, 2.8)
+    top_part = parts[0]
+    bot_part = parts[-1]
+    top_ext = 2.6
+    bot_ext = 2.6
+    for m_i in range(m_start, m_end):
+        if m_i < len(top_part.measures):
+            for ev in top_part.measures[m_i].events:
+                if isinstance(ev, NoteEvent) and ev.staff_steps:
+                    hi = max(ev.staff_steps)
+                    # Staff top line is step 8 (+2*sp above center); stems/beams add ~1.6*sp
+                    above_sp = max(2.2, (hi - 4) * 0.5 + 1.4)
+                    top_ext = max(top_ext, min(4.2, above_sp))
+        if m_i < len(bot_part.measures):
+            for ev in bot_part.measures[m_i].events:
+                if isinstance(ev, NoteEvent) and ev.staff_steps:
+                    lo = min(ev.staff_steps)
+                    below_sp = max(2.2, (4 - lo) * 0.5 + 1.4)
+                    if ev.lyrics:
+                        below_sp = max(below_sp, 3.6)
+                    bot_ext = max(bot_ext, min(4.4, below_sp))
+    return (top_ext, bot_ext)
 
 
 def layout_score_pages(
@@ -145,8 +180,34 @@ def layout_score_pages(
     )
     intra_gap_mult = float(np.clip(style.get("intra_gap_mult", 1.0), 0.52, 1.85))
     inter_gap_mult = float(np.clip(style.get("inter_system_gap_mult", 1.0), 0.42, 2.20))
+    vr_mode = str(style.get("vertical_rhythm_mode") or "uniform").strip().lower()
     intra_gap = ((7.2 if has_lyrics else 6.5) * sp * intra_gap_mult) if n_staves > 1 else 0.0
     inter_system_gap = ((8.2 if has_lyrics else 7.5) * sp if n_staves == 1 else 6.2 * sp) * inter_gap_mult
+
+    # Wire vertical_rhythm_mode into base inter/intra system vertical spacing
+    if vr_mode == "crushed_collision_sketch":
+        crushed_base = rng.uniform(2.6, 4.4) if n_staves == 1 else rng.uniform(3.2, 4.8)
+        inter_system_gap = max(2.4 * sp, crushed_base * sp * min(1.05, inter_gap_mult))
+        if n_staves > 1:
+            intra_gap = max(2.4 * sp, min(intra_gap, rng.uniform(3.4, 5.0) * sp * intra_gap_mult))
+    elif vr_mode == "progressive_squeeze_panic":
+        # Pack 7-12 systems/page smoothly with monotonic top-to-bottom squeeze
+        if n_staves == 1 and total_measures >= 20:
+            sp = min(sp, max(8.0, float(page_h) / 145.0))
+            staff_h = 4.0 * sp
+        squeeze_base = rng.uniform(4.2, 5.8) if n_staves == 1 else rng.uniform(4.4, 6.0)
+        inter_system_gap = max(2.4 * sp, squeeze_base * sp * min(1.10, inter_gap_mult))
+        if n_staves > 1:
+            intra_gap = max(2.4 * sp, min(intra_gap, 5.4 * sp * intra_gap_mult))
+    elif vr_mode == "grouped_choir_versus_piano":
+        if n_staves > 1:
+            intra_gap = max(2.4 * sp, intra_gap * 0.86)
+        inter_system_gap = max(2.4 * sp, inter_system_gap * 1.12)
+    elif vr_mode == "airy_conductor_justified":
+        inter_system_gap = max(2.4 * sp, inter_system_gap * 1.16)
+    elif vr_mode == "jumbo_beginner_primer":
+        inter_system_gap = max(2.4 * sp, inter_system_gap * 1.08)
+
     system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
 
     is_dense_landscape = bool(style.get("dense_landscape", False))
@@ -162,10 +223,10 @@ def layout_score_pages(
         staff_step = avail_h / float(target_staves)
         sp = float(np.clip(staff_step / 8.0, 5.5, 18.0))
         staff_h = 4.0 * sp
-        uniform_gap = max(2.2 * sp, staff_step - staff_h)
+        uniform_gap = max(2.4 * sp, staff_step - staff_h)
         intra_gap = uniform_gap if n_staves > 1 else 0.0
         gap_ratio = float(np.clip(style.get("dense_inter_gap_ratio", 1.0), 0.85, 1.25))
-        inter_system_gap = uniform_gap * gap_ratio
+        inter_system_gap = max(2.4 * sp, uniform_gap * gap_ratio)
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
     elif is_dense_archival:
         # Dense archival manuscript layout (6-20 staves/page, oblong or portrait):
@@ -179,10 +240,13 @@ def layout_score_pages(
         sp_ceil = min(32.0, max(sp_ceil_1024, sp_ceil_1024 * scale_1024))
         sp = float(np.clip(staff_step / sp_div, sp_floor, sp_ceil))
         staff_h = 4.0 * sp
-        base_gap = max(2.0 * sp, staff_step - staff_h)
-        intra_gap = (base_gap * 0.92) if n_staves > 1 else 0.0
+        base_gap = max(2.4 * sp, staff_step - staff_h)
+        intra_gap = max(2.4 * sp, base_gap * 0.92) if n_staves > 1 else 0.0
         inter_mult = float(np.clip(style.get("dense_archival_inter_gap_mult", 1.18), 0.95, 1.35))
-        inter_system_gap = base_gap * (inter_mult if n_staves > 1 else 1.0)
+        inter_system_gap = max(2.4 * sp, base_gap * (inter_mult if n_staves > 1 else 1.0))
+        if vr_mode == "crushed_collision_sketch":
+            tight_arch = rng.uniform(2.6, 4.4) if n_staves == 1 else rng.uniform(3.2, 4.8)
+            inter_system_gap = max(2.4 * sp, min(inter_system_gap, tight_arch * sp))
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
     elif n_staves > 1 and system_h > avail_h * 0.94:
         # Ensure 5-6 staff systems still fit cleanly inside available vertical page height (e.g. landscape).
@@ -284,15 +348,48 @@ def layout_score_pages(
     ):
         _append_blank_staff()
 
+    # Smooth per-system random-walk margin wander across ALL layout modes
+    is_sketch_or_archival = bool(
+        layout_mode == "ragged_sketch_autograph"
+        or is_dense_archival
+        or vr_mode in ("crushed_collision_sketch", "progressive_squeeze_panic")
+        or float(style.get("end_bar_cram", 0.15)) >= 0.25
+    )
+    page_scale_w = float(page_w) / 1650.0
+    if "margin_wander_px" in style and style.get("margin_wander_px") is not None:
+        wander_amp_l = float(np.clip(style.get("margin_wander_px", 10.0), 0.0, 48.0)) * page_scale_w
+        wander_amp_r = wander_amp_l
+    elif is_sketch_or_archival:
+        wander_amp_l = rng.uniform(12.0, 38.0) * page_scale_w
+        wander_amp_r = rng.uniform(12.0, 38.0) * page_scale_w
+    else:
+        wander_amp_l = rng.uniform(4.0, 14.0) * page_scale_w
+        wander_amp_r = rng.uniform(4.0, 14.0) * page_scale_w
+    left_walk = 0.0
+    right_walk = 0.0
+    safe_left_min = max(16.0, x_left_base - 8.0) if (bind_mode in ("three_hole_punch", "wire_spiral_left", "book_gutter_shadow_left") or scan_frac >= 0.005) else max(16.0, x_left_base * 0.45)
+    safe_right_max = min(float(page_w - 16), x_right_base + 8.0) if scan_frac >= 0.005 else min(float(page_w - 16), x_right_base + (float(page_w) - x_right_base) * 0.55)
+
+    # Scribe-coupled baseline for system-level right-margin measure cramming (0.0-0.45)
+    base_end_cram = float(np.clip(style.get("end_bar_cram", 0.15), 0.0, 0.80))
+    explicit_sys_cram = style.get("sys_cram_strength")
+    slope_cfg_abs = abs(float(style.get("staff_slope_deg", 0.6)))
+    bow_cfg_abs = abs(float(style.get("staff_curve_px", 4.0)))
+    explicit_sys_slope = style.get("sys_slope_deg")
+    explicit_sys_bow = style.get("sys_bow_px")
+
     active_sys_count = 0
+    prev_bot_ext_sp = 2.6
     while y_cursor + system_h - staff_h * 0.5 <= page_h - margin_bottom - (hc_bottom_reserve if hc_placed_unused == 0 else 0.0) - extra_bottom_reserve:
         prog = sys_idx / float(max(1, est_systems - 1))
         drift = skew_drift_px * (prog - 0.5)
         indent = print_w * first_indent_frac if active_sys_count == 0 else 0.0
-        left_jit = print_w * rng.uniform(-0.018, 0.018) if layout_mode == "ragged_sketch_autograph" else 0.0
+        # Smooth AR(1) random-walk margin wander across all layout modes
+        left_walk = float(np.clip(0.62 * left_walk + rng.uniform(-0.65 * wander_amp_l, 0.65 * wander_amp_l), -wander_amp_l, wander_amp_l))
+        right_walk = float(np.clip(0.62 * right_walk + rng.uniform(-0.65 * wander_amp_r, 0.65 * wander_amp_r), -wander_amp_r, wander_amp_r))
         right_pull = print_w * rng.uniform(0.0, rag_jitter_frac) if rag_jitter_frac > 0.0 else 0.0
-        x_left = max(16.0, x_left_base + indent + drift + left_jit)
-        x_right = min(float(page_w - 16), x_right_base + drift - right_pull)
+        x_left = float(np.clip(x_left_base + indent + drift + left_walk, safe_left_min, x_right_base - 180.0))
+        x_right = float(np.clip(x_right_base + drift - right_pull + right_walk, x_left + 160.0, safe_right_max))
         if x_right <= x_left + 160.0:
             x_left, x_right = x_left_base, x_right_base
 
@@ -307,19 +404,120 @@ def layout_score_pages(
             m_end = m_cursor + bars_this_sys
             m_cursor = m_end
 
-            if m_end >= total_measures and final_short_frac < 0.99 and bars_this_sys < bars_per_sys_default:
-                x_right = x_left + max(0.32, final_short_frac) * (x_right - x_left)
+            # Enable natural short final system across non-grid modes
+            if m_end >= total_measures and bars_this_sys < bars_per_sys_default:
+                if final_short_frac < 0.99:
+                    x_right = x_left + max(0.32, final_short_frac) * (x_right - x_left)
+                elif not is_dense_landscape and not zero_inter_gap:
+                    prop_final = float(bars_this_sys) / float(max(1, bars_per_sys_default))
+                    eff_short = float(np.clip(prop_final * rng.uniform(0.92, 1.18), 0.42, 0.92))
+                    x_right = x_left + eff_short * (x_right - x_left)
+
+            # Bounded cross-system extent check for active systems > 0:
+            # allows stem-tip/beam/lyric near-collisions & kiss-overlaps up to 0.35*sp
+            # while enforcing hard legibility floor (center-to-center >= 6.4*sp).
+            cur_top_ext_sp, cur_bot_ext_sp = _estimate_system_vertical_extents(parts, m_start, m_end)
+            if active_sys_count > 0 and systems:
+                prev_active = next((s for s in reversed(systems) if not s.is_blank_prerule), None)
+                if prev_active is not None and prev_active.staves:
+                    prev_bot_y = prev_active.staves[-1].y_center
+                    min_legible_y = prev_bot_y + 6.4 * sp
+                    if y_cursor < min_legible_y:
+                        y_cursor = min_legible_y
+                    elif vr_mode not in ("crushed_collision_sketch", "progressive_squeeze_panic"):
+                        # Allow kiss-overlaps up to 0.35*sp before gently nudging down
+                        overlap_px = (prev_bot_y + prev_bot_ext_sp * sp) - (y_cursor - cur_top_ext_sp * sp)
+                        max_kiss_px = 0.35 * sp
+                        if overlap_px > max_kiss_px:
+                            nudge = min(overlap_px - max_kiss_px, 1.25 * sp)
+                            if y_cursor + nudge + system_h - staff_h * 0.5 <= page_h - margin_bottom:
+                                y_cursor += nudge
+
+            # System-level right-margin measure cramming envelope (0.0-0.45)
+            if explicit_sys_cram is not None:
+                sys_cram = float(np.clip(explicit_sys_cram, 0.0, 0.45))
+            else:
+                scribe_cram_base = float(np.clip(0.55 * base_end_cram + 0.65 * bar_width_var, 0.0, 0.45))
+                sys_cram = float(np.clip(scribe_cram_base * rng.uniform(0.75, 1.25), 0.0, 0.45))
 
             weights: List[float] = []
-            for m_i in range(m_start, m_end):
-                max_ev = 4
+            n_bars_sys = m_end - m_start
+            for rel_k, m_i in enumerate(range(m_start, m_end)):
+                max_ev = 0.0
+                max_fill_ratio = 0.0
+                all_whole_rest = True
+                has_any_part = False
+                has_clef = (m_i == m_start)
+                max_key_fifths = 0
+                has_time_sig = (m_i == 0)
+                has_left_barline = False
+
                 for p in parts:
                     if m_i < len(p.measures):
-                        max_ev = max(max_ev, len(p.measures[m_i].events))
-                density_w = 0.65 + 0.12 * min(max_ev, 16)
+                        has_any_part = True
+                        pm = p.measures[m_i]
+                        non_grace = [e for e in pm.events if not (isinstance(e, NoteEvent) and e.is_grace)]
+                        n_grace = len(pm.events) - len(non_grace)
+                        ev_eff = float(len(non_grace)) + 0.35 * float(n_grace)
+                        max_ev = max(max_ev, ev_eff)
+
+                        num_ts, den_ts = pm.time_sig
+                        bar_cap = max(0.5, float(num_ts) * (4.0 / max(1.0, float(den_ts))))
+                        filled_beats = max((ev.beat_offset + ev.beats for ev in non_grace), default=0.0)
+                        max_fill_ratio = max(max_fill_ratio, filled_beats / bar_cap)
+
+                        is_part_whole_rest = (
+                            pm.multi_bar_rest > 1
+                            or len(non_grace) == 0
+                            or (
+                                len(non_grace) == 1
+                                and isinstance(non_grace[0], RestEvent)
+                                and (non_grace[0].is_measure_rest or non_grace[0].duration_kind == "whole")
+                            )
+                        )
+                        if not is_part_whole_rest:
+                            all_whole_rest = False
+
+                        if pm.clef_change:
+                            has_clef = True
+                        if m_i == m_start or pm.key_change:
+                            max_key_fifths = max(max_key_fifths, abs(int(pm.key_fifths)))
+                        if pm.time_change:
+                            has_time_sig = True
+                        if pm.left_barline == "repeat_left":
+                            has_left_barline = True
+
+                # Actual beat-fill density without flat max_ev=4 floor:
+                # pickup bars (< 0.6 bar), whole-bar rests, and sparse final bars naturally shrink to 0.38-0.72x
+                density_w = 0.65 + 0.12 * min(max(1.0, max_ev), 16.0)
+                if has_any_part:
+                    is_pickup = (m_i == 0 and max_fill_ratio < 0.60 and not all_whole_rest)
+                    is_sparse_final = (m_i == total_measures - 1 and (max_fill_ratio < 0.60 or max_ev <= 2.0))
+                    if is_pickup:
+                        shrink_f = float(np.clip(0.38 + 0.55 * max_fill_ratio, 0.38, 0.72))
+                        density_w *= shrink_f
+                    elif all_whole_rest:
+                        density_w *= float(rng.uniform(0.45, 0.66))
+                    elif is_sparse_final:
+                        shrink_f = float(np.clip(0.46 + 0.24 * min(1.0, max_fill_ratio), 0.44, 0.72))
+                        density_w *= shrink_f
+
+                # Monotonic system-level right-margin cramming pacing envelope
+                if n_bars_sys >= 2 and sys_cram > 1e-4:
+                    u_k = float(rel_k) / float(n_bars_sys - 1)
+                    pacing_w = 1.0 + 0.18 * sys_cram - 0.42 * sys_cram * (u_k ** 1.6)
+                else:
+                    pacing_w = 1.0
+
+                # Dynamic prefix_bonus scaled by actual header glyph count
+                prefix_bonus = (
+                    (0.18 if has_clef else 0.0)
+                    + 0.055 * min(max_key_fifths, 7)
+                    + (0.18 if has_time_sig else 0.0)
+                    + (0.09 if has_left_barline else 0.0)
+                )
                 jitter = 1.0 + rng.uniform(-bar_width_var, bar_width_var)
-                prefix_bonus = 0.35 if m_i == m_start else 0.0
-                weights.append(max(0.4, (density_w + prefix_bonus) * jitter))
+                weights.append(max(0.25, (density_w * pacing_w + prefix_bonus) * jitter))
 
             w_sum = sum(weights)
             bar_bounds: List[Tuple[float, float]] = []
@@ -329,6 +527,18 @@ def layout_score_pages(
                 bw = avail_w * (w / w_sum)
                 bar_bounds.append((bx, bx + bw))
                 bx += bw
+
+            # Shared system-level baseline tilt & bow applied across all staves in this system
+            if explicit_sys_slope is not None:
+                sys_slope_deg = float(np.clip(explicit_sys_slope, -1.5, 1.5))
+            else:
+                slope_lim = float(np.clip(slope_cfg_abs * 1.6, 0.25, 1.5))
+                sys_slope_deg = float(np.clip(rng.uniform(-slope_lim, slope_lim), -1.5, 1.5))
+            if explicit_sys_bow is not None:
+                sys_bow_px = float(np.clip(explicit_sys_bow, -9.0, 9.0))
+            else:
+                bow_lim = float(np.clip(bow_cfg_abs * 1.4, 1.5, 9.0))
+                sys_bow_px = float(np.clip(rng.uniform(-bow_lim, bow_lim), -9.0, 9.0))
 
             staves: List[StaffLayout] = []
             for s_i, p in enumerate(parts):
@@ -355,12 +565,24 @@ def layout_score_pages(
                     bar_x_bounds=bar_bounds,
                     staves=staves,
                     is_blank_prerule=False,
+                    sys_cram_strength=sys_cram,
+                    sys_slope_deg=sys_slope_deg,
+                    sys_bow_px=sys_bow_px,
                 )
             )
             sys_idx += 1
             active_sys_count += 1
-            gap_jit = float(np.clip(style.get("inter_system_gap_jitter", 0.0), 0.0, 0.25))
+            prev_bot_ext_sp = cur_bot_ext_sp
+
+            default_gap_jit = 0.18 if vr_mode in ("crushed_collision_sketch", "progressive_squeeze_panic") else 0.0
+            gap_jit = float(np.clip(style.get("inter_system_gap_jitter", default_gap_jit), 0.0, 0.28))
             step_gap = inter_system_gap * (rng.uniform(1.0 - gap_jit, 1.0 + gap_jit) if gap_jit > 1e-4 else 1.0)
+            if vr_mode == "progressive_squeeze_panic":
+                y_frac = float(np.clip((y_cursor - margin_top) / max(1.0, avail_h), 0.0, 1.0))
+                squeeze_mult = 1.15 - 0.60 * y_frac
+                step_gap = step_gap * squeeze_mult
+            # Hard legibility floor: center-to-center staff spacing >= 6.4*sp (staff_h = 4.0*sp -> gap >= 2.4*sp)
+            step_gap = max(2.4 * sp, step_gap)
             y_cursor += system_h + step_gap
 
             # Optional inter-system unused pre-ruled staff in historical_clean mode
@@ -529,6 +751,107 @@ def _get_staff_curve(
     ]
     base_fn = lambda x, li=0, c=ctrl_list, s=sp: _eval_cubic_bezier_y(c, float(x)) + li * s
     return _wrap_staff_line_aperiodic(base_fn, x_left, x_right, sp, np_rng), ctrl_list, sp
+
+
+def _apply_shared_system_curve(
+    base_y_fn: Callable[[Any, int], Any],
+    base_ctrl_pts: List[List[float]],
+    x_left: float,
+    x_right: float,
+    eff_slope_deg: float,
+    eff_bow_px: float,
+) -> Tuple[Callable[[Any, int], Any], List[List[float]]]:
+    """Compose a shared system-level slope & bow cubic Bezier onto a staff curve, keeping ctrl_pts exact."""
+    span_x = max(1.0, float(x_right - x_left))
+    dy_slope = span_x * math.tan(math.radians(float(eff_slope_deg)))
+    dy0 = -0.5 * dy_slope
+    dy1 = -0.5 * dy_slope + dy_slope / 3.0 + float(eff_bow_px)
+    dy2 = -0.5 * dy_slope + 2.0 * dy_slope / 3.0 + float(eff_bow_px)
+    dy3 = 0.5 * dy_slope
+    dys = (dy0, dy1, dy2, dy3)
+
+    if len(base_ctrl_pts) == 4:
+        final_ctrl = [
+            [float(base_ctrl_pts[i][0]), float(base_ctrl_pts[i][1]) + dys[i]]
+            for i in range(4)
+        ]
+    else:
+        final_ctrl = [[float(pt[0]), float(pt[1])] for pt in base_ctrl_pts]
+
+    inv_span = 1.0 / span_x
+
+    def _y_fn(x: Any, li: Any = 0) -> Any:
+        base_val = base_y_fn(x, li)
+        if np.ndim(x) == 0:
+            t = max(0.0, min(1.0, (float(x) - float(x_left)) * inv_span))
+            mt = 1.0 - t
+            dy = (
+                (mt ** 3) * dy0
+                + 3.0 * (mt ** 2) * t * dy1
+                + 3.0 * mt * (t ** 2) * dy2
+                + (t ** 3) * dy3
+            )
+            return float(base_val) + dy
+        x_arr = np.asarray(x, dtype=np.float64)
+        t = np.clip((x_arr - float(x_left)) * inv_span, 0.0, 1.0)
+        mt = 1.0 - t
+        dy = (
+            (mt ** 3) * dy0
+            + 3.0 * (mt ** 2) * t * dy1
+            + 3.0 * mt * (t ** 2) * dy2
+            + (t ** 3) * dy3
+        )
+        return np.asarray(base_val, dtype=np.float64) + dy
+
+    return _y_fn, final_ctrl
+
+
+def _call_draw_beam(
+    glyph_mod: Any,
+    *,
+    canvas: Any,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    sp: float,
+    color_rgb: Any,
+    style: Dict[str, Any],
+    rng: np.random.Generator,
+    extra_sag_px: float = 0.0,
+    junction_ts: Optional[Sequence[float]] = None,
+) -> None:
+    """Invoke glyph_variants.draw_beam passing junction_ts when supported."""
+    if junction_ts:
+        try:
+            glyph_mod.draw_beam(
+                canvas=canvas,
+                x0=x0,
+                y0=y0,
+                x1=x1,
+                y1=y1,
+                sp=sp,
+                color_rgb=color_rgb,
+                style=style,
+                rng=rng,
+                extra_sag_px=extra_sag_px,
+                junction_ts=list(junction_ts),
+            )
+            return
+        except TypeError:
+            pass
+    glyph_mod.draw_beam(
+        canvas=canvas,
+        x0=x0,
+        y0=y0,
+        x1=x1,
+        y1=y1,
+        sp=sp,
+        color_rgb=color_rgb,
+        style=style,
+        rng=rng,
+        extra_sag_px=extra_sag_px,
+    )
 
 
 def _compute_beat_x_map(
@@ -1145,6 +1468,106 @@ def _draw_handwritten_text(
                     stroke_mod.draw_calligraphic_polyline(canvas, join_pts, ink_rgb, max(0.65, w * 0.55), local_style, kind="text")
             prev_end = last_pt if key.isalpha() else None
             cursor += adv + float(np_rng.normal(0.0, size_px * 0.02))
+    return cursor
+
+
+_METRONOME_RE = re.compile(
+    r"(?:(?<!\w)([qhe])(\.?)|([♩♪𝅗𝅥𝅘𝅥𝅘𝅥𝅮])(\.?))\s*=\s*(\d+(?:\s*[-–]\s*\d+)?)"
+)
+
+
+def _draw_tempo_marking(
+    canvas: Any,
+    stroke_mod: Any,
+    glyph_mod: Any,
+    text: str,
+    x: float,
+    y_baseline: float,
+    sp: float,
+    ink_rgb: Any,
+    style: Dict[str, Any],
+    np_rng: np.random.Generator,
+    italic: bool = False,
+    bold: bool = True,
+) -> float:
+    """Render tempo/metronome markings, replacing literal 'q = 150' with a drawn notehead+stem '= 150'."""
+    if not text:
+        return x
+    size_px = sp * 1.05
+    cursor = x
+    pos = 0
+    for m in _METRONOME_RE.finditer(text):
+        prefix = text[pos : m.start()]
+        if prefix:
+            cursor = _draw_handwritten_text(
+                canvas, stroke_mod, prefix, cursor, y_baseline, size_px,
+                ink_rgb, style, np_rng, italic=italic, bold=bold,
+            )
+        ascii_sym, ascii_dot, uni_sym, uni_dot, bpm_str = m.groups()
+        sym = ascii_sym or uni_sym or "q"
+        has_dot = bool(ascii_dot or uni_dot)
+        if sym in ("h", "𝅗𝅥"):
+            dur_kind = "half"
+            n_flags = 0
+        elif sym in ("e", "♪", "𝅘𝅥𝅮"):
+            dur_kind = "filled"
+            n_flags = 1
+        else:
+            dur_kind = "filled"
+            n_flags = 0
+
+        sp_met = max(5.0, sp * 0.66)
+        nh_cx = cursor + sp_met * 0.65
+        nh_cy = y_baseline - sp_met * 0.35
+        glyph_mod.draw_notehead(
+            canvas=canvas,
+            duration_kind=dur_kind,
+            cx=nh_cx,
+            cy=nh_cy,
+            sp=sp_met,
+            color_rgb=ink_rgb,
+            style=style,
+            rng=np_rng,
+        )
+        stem_x = nh_cx + sp_met * 0.48
+        glyph_mod.draw_stem_and_flag(
+            canvas=canvas,
+            x=stem_x,
+            y0=nh_cy,
+            y1=nh_cy - sp_met * 2.85,
+            sp=sp_met,
+            flags=n_flags,
+            stem_up=True,
+            color_rgb=ink_rgb,
+            style=style,
+            rng=np_rng,
+            beamed=False,
+            scale_length=False,
+        )
+        adv = sp_met * (1.85 if n_flags > 0 else 1.35)
+        if has_dot:
+            stroke_mod.draw_ink_dot(
+                canvas,
+                nh_cx + sp_met * 0.92,
+                nh_cy - sp_met * 0.05,
+                max(1.0, sp_met * 0.19),
+                ink_rgb,
+                style,
+            )
+            adv += sp_met * 0.45
+        cursor += adv
+        cursor = _draw_handwritten_text(
+            canvas, stroke_mod, f" = {bpm_str}", cursor, y_baseline, size_px,
+            ink_rgb, style, np_rng, italic=italic, bold=bold,
+        )
+        pos = m.end()
+
+    tail = text[pos:]
+    if tail:
+        cursor = _draw_handwritten_text(
+            canvas, stroke_mod, tail, cursor, y_baseline, size_px,
+            ink_rgb, style, np_rng, italic=italic, bold=bold,
+        )
     return cursor
 
 
@@ -1841,7 +2264,7 @@ def _apply_optical_scanner_mtf(
             noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
             # Crisp post-PSF CCD/paper HF micro-tooth with trimmed mid-frequency paper bulge (v0.10.15):
             # lifts bg_fft_hf_rolloff & paper_grain_aniso while preserving ink-to-paper micro-variance coupling.
-            w_hf1 = float(rng.uniform(1.80, 2.70))
+            w_hf1 = float(rng.uniform(0.75, 1.35))
             w_t2 = float(rng.uniform(0.02, 0.14))
             w_t4 = float(rng.uniform(0.005, 0.05))
             w_ink_hf = float(rng.uniform(3.75, 4.45))
@@ -2161,6 +2584,20 @@ def render_score_handwritten(
         ruling_mode = str(style.get("staff_ruling_mode") or "independent_lines").strip().lower()
         use_rastrum = (ruling_mode != "independent_lines") or (float(style.get("rastrum_wobble", 0.0)) > 0.0)
         staff_lw_ratio = float(np.clip(style.get("staff_line_width_ratio", 0.085), 0.045, 0.165))
+        # Shared system-level baseline tilt/bow applied across all staves in this system
+        # (+ small per-staff residual ±0.15 deg, ±1.5 px), keeping st_lay.ctrl_pts exact.
+        use_shared_sys_curve = (
+            abs(float(sys_lay.sys_slope_deg)) > 1e-5
+            or abs(float(sys_lay.sys_bow_px)) > 1e-5
+            or len(sys_lay.staves) >= 2
+        )
+        if use_shared_sys_curve:
+            staff_curve_style = dict(style)
+            staff_curve_style["staff_slope_deg"] = 0.0
+            staff_curve_style["staff_curve_px"] = min(1.2, abs(float(style.get("staff_curve_px", 3.5))) * 0.25)
+        else:
+            staff_curve_style = style
+
         for st_lay in sys_lay.staves:
             y_fn_2, ctrl_pts, sp_eff = _get_staff_curve(
                 layout_quirks,
@@ -2168,9 +2605,20 @@ def render_score_handwritten(
                 st_lay.x_right,
                 st_lay.y_center,
                 st_lay.sp,
-                style,
+                staff_curve_style,
                 np_rng,
             )
+            if use_shared_sys_curve:
+                res_slope = float(np_rng.uniform(-0.15, 0.15))
+                res_bow = float(np_rng.uniform(-1.5, 1.5))
+                y_fn_2, ctrl_pts = _apply_shared_system_curve(
+                    y_fn_2,
+                    ctrl_pts,
+                    st_lay.x_left,
+                    st_lay.x_right,
+                    float(sys_lay.sys_slope_deg) + res_slope,
+                    float(sys_lay.sys_bow_px) + res_bow,
+                )
             st_lay.sp = sp_eff
             st_lay.ctrl_pts = ctrl_pts
             staff_curves.append((y_fn_2, ctrl_pts, sp_eff))
@@ -2290,6 +2738,128 @@ def render_score_handwritten(
                     rng=np_rng,
                 )
 
+        # Precompute bounded per-staff barline stagger staff_bar_x[s_idx][rel_m]
+        # and shared system-level beat grid system_beat_to_x[rel_m] for multi-staff systems.
+        n_sys_staves = len(sys_lay.staves)
+        n_sys_bars = len(sys_lay.bar_x_bounds)
+        base_end_cram_s = float(np.clip(style.get("end_bar_cram", 0.15), 0.0, 0.80))
+        base_panic_s = float(np.clip(styles.resolve_ductus_param(style, "bar_end_panic_strength", 0.0), 0.0, 0.85))
+        bar_stag_sp = float(
+            np.clip(
+                style.get(
+                    "barline_stagger_sp",
+                    0.25 + 0.50 * min(1.0, base_end_cram_s / 0.35),
+                ),
+                0.0,
+                0.75,
+            )
+        )
+        staff_bar_x: List[List[float]] = []
+        for s_i, st_lay in enumerate(sys_lay.staves):
+            sp_s = float(staff_curves[s_i][2])
+            row_bx: List[float] = []
+            prev_bx = st_lay.x_left
+            for rel_m, (bx0_b, bx1_b) in enumerate(sys_lay.bar_x_bounds):
+                dx_b = (
+                    float(np_rng.uniform(-bar_stag_sp, bar_stag_sp)) * sp_s
+                    if (n_sys_staves >= 2 and bar_stag_sp > 1e-4)
+                    else 0.0
+                )
+                cand_bx = bx1_b + dx_b
+                min_bx = prev_bx + max(2.2 * sp_s, 0.25 * max(1.0, bx1_b - bx0_b))
+                max_bx = min(float(page_w - 8), st_lay.x_right + 0.65 * sp_s)
+                if rel_m < n_sys_bars - 1:
+                    next_bx1 = sys_lay.bar_x_bounds[rel_m + 1][1]
+                    max_bx = min(max_bx, next_bx1 - max(2.2 * sp_s, 0.25 * max(1.0, next_bx1 - bx1_b)))
+                cand_bx = float(np.clip(cand_bx, min_bx, max(min_bx, max_bx)))
+                row_bx.append(cand_bx)
+                prev_bx = cand_bx
+            staff_bar_x.append(row_bx)
+
+        # Scribe-parameterized header spacing constants (shared base per system, slight per-staff jitter)
+        hdr_mult = float(np.clip(style.get("header_spacing_mult", 1.0 - 0.18 * base_end_cram_s), 0.72, 1.32))
+        left_pad_sp_base = float(np.clip(float(style.get("left_pad_sp", 0.70)) * hdr_mult, 0.35, 1.25))
+        clef_adv_sp_base = float(np.clip(float(style.get("clef_adv_sp", 2.50)) * hdr_mult, 1.75, 3.30))
+        key_post_sp_base = float(np.clip(float(style.get("key_post_sp", 0.70)) * hdr_mult, 0.35, 1.25))
+        time_adv_sp_base = float(np.clip(float(style.get("time_adv_sp", 2.10)) * hdr_mult, 1.50, 2.80))
+
+        # Build ramped bar_style for last 1-2 measures in each system (system-level cramming)
+        bar_styles_sys: List[Dict[str, Any]] = []
+        for rel_m in range(n_sys_bars):
+            if n_sys_bars >= 2 and rel_m >= n_sys_bars - 2 and sys_lay.sys_cram_strength > 1e-4:
+                ramp = 1.0 if rel_m == n_sys_bars - 1 else 0.5
+                bs = dict(style)
+                bs["end_bar_cram"] = float(np.clip(base_end_cram_s + 0.35 * ramp * sys_lay.sys_cram_strength, 0.0, 0.80))
+                bs["bar_end_panic_strength"] = float(np.clip(base_panic_s + 0.45 * ramp * sys_lay.sys_cram_strength, 0.0, 0.85))
+                bar_styles_sys.append(bs)
+            else:
+                bar_styles_sys.append(style)
+
+        # Correlated system-level beat grid across all staves in multi-staff systems
+        system_beat_to_x_map: Dict[int, Callable[[float], float]] = {}
+        if n_sys_staves >= 2:
+            sp_sys = float(staff_curves[0][2])
+            for rel_m, m_idx in enumerate(range(sys_lay.measure_start, sys_lay.measure_end)):
+                bx0_m, bx1_m = sys_lay.bar_x_bounds[rel_m]
+                union_events: List[ScoreEvent] = []
+                union_extra_beats: List[float] = []
+                max_hdr_w = left_pad_sp_base * sp_sys
+                for st_lay_m in sys_lay.staves:
+                    p_m = score.parts[st_lay_m.part_index]
+                    if m_idx >= len(p_m.measures):
+                        continue
+                    mm = p_m.measures[m_idx]
+                    hdr_w = left_pad_sp_base * sp_sys
+                    if mm.left_barline == "repeat_left":
+                        hdr_w += 1.1 * sp_sys
+                    sys0_h = sys0_part_header.get(st_lay_m.part_index)
+                    omit_h = (
+                        omit_cont_header_active
+                        and cur_active_sys_idx >= 1
+                        and rel_m == 0
+                        and not mm.clef_change
+                        and not mm.key_change
+                        and sys0_h is not None
+                        and (mm.clef, int(mm.key_fifths)) == sys0_h
+                    )
+                    if (rel_m == 0 or mm.clef_change) and not omit_h:
+                        hdr_w += clef_adv_sp_base * sp_sys
+                    if (rel_m == 0 or mm.key_change) and mm.key_fifths != 0 and not omit_h:
+                        hdr_w += (abs(int(mm.key_fifths)) * 0.85 + key_post_sp_base) * sp_sys
+                    if m_idx == 0 or mm.time_change:
+                        hdr_w += time_adv_sp_base * sp_sys
+                    max_hdr_w = max(max_hdr_w, hdr_w)
+                    if mm.multi_bar_rest <= 1:
+                        union_events.extend(
+                            ev for ev in mm.events if not (isinstance(ev, NoteEvent) and ev.is_grace)
+                        )
+                        union_extra_beats.extend(
+                            [d.beat_offset for d in mm.dynamics]
+                            + [t.beat_offset for t in mm.tempos]
+                            + [h.beat_offset for h in getattr(mm, "harmonies", [])]
+                            + [r.beat_offset for r in getattr(mm, "rehearsals", [])]
+                            + [fb.beat_offset for fb in getattr(mm, "figured_bass", [])]
+                            + [mc.beat_offset for mc in mm.mid_changes]
+                        )
+                sys_x0 = min(bx0_m + max_hdr_w, bx0_m + 0.58 * max(1.0, bx1_m - bx0_m))
+                sys_x1 = bx1_m - sp_sys * 0.5
+                if union_events or union_extra_beats:
+                    _, shared_b2x = _compute_beat_x_map(
+                        layout_quirks, sys_x0, sys_x1, sp_sys, union_events, union_extra_beats, bar_styles_sys[rel_m], np_rng
+                    )
+                    system_beat_to_x_map[rel_m] = shared_b2x
+
+        cross_staff_slop_sp = float(
+            np.clip(
+                style.get(
+                    "cross_staff_x_slop_sp",
+                    0.15 + 0.30 * min(1.0, base_end_cram_s / 0.35),
+                ),
+                0.0,
+                0.45,
+            )
+        )
+
         # Render each staff's measures in this system
         for s_idx, st_lay in enumerate(sys_lay.staves):
             part = score.parts[st_lay.part_index]
@@ -2311,8 +2881,15 @@ def render_score_handwritten(
                 if m_idx >= len(part.measures):
                     continue
                 meas = part.measures[m_idx]
-                bx0, bx1 = sys_lay.bar_x_bounds[rel_m]
-                cursor_x = bx0 + sp * 0.7
+                bx0_raw, _bx1_raw = sys_lay.bar_x_bounds[rel_m]
+                bx0 = staff_bar_x[s_idx][rel_m - 1] if rel_m > 0 else bx0_raw
+                bx1 = staff_bar_x[s_idx][rel_m]
+                bar_style_here = bar_styles_sys[rel_m]
+                left_pad_sp = float(np.clip(left_pad_sp_base * float(np_rng.uniform(0.86, 1.16)), 0.35, 1.25))
+                clef_adv_sp = float(np.clip(clef_adv_sp_base * float(np_rng.uniform(0.88, 1.12)), 1.75, 3.30))
+                key_post_sp = float(np.clip(key_post_sp_base * float(np_rng.uniform(0.84, 1.18)), 0.35, 1.25))
+                time_adv_sp = float(np.clip(time_adv_sp_base * float(np_rng.uniform(0.88, 1.12)), 1.50, 2.80))
+                cursor_x = bx0 + sp * left_pad_sp
 
                 # Left repeat barline if present
                 if meas.left_barline == "repeat_left":
@@ -2342,7 +2919,7 @@ def render_score_handwritten(
 
                 # Clef at start of system or on clef change
                 if (rel_m == 0 or meas.clef_change) and not omit_cont_header_here:
-                    clef_x = cursor_x + sp * 0.9
+                    clef_x = cursor_x + sp * (clef_adv_sp * 0.36)
                     _draw_clef_with_octave(
                         canvas=canvas,
                         glyph_mod=glyph_variants,
@@ -2354,7 +2931,7 @@ def render_score_handwritten(
                         style=style,
                         np_rng=np_rng,
                     )
-                    cursor_x += sp * 2.5
+                    cursor_x += sp * clef_adv_sp
 
                 # Key signature at start of system or on key change
                 if (rel_m == 0 or meas.key_change) and meas.key_fifths != 0 and not omit_cont_header_here:
@@ -2369,11 +2946,11 @@ def render_score_handwritten(
                         style=style,
                         rng=np_rng,
                     )
-                    cursor_x = end_x + sp * 0.7
+                    cursor_x = end_x + sp * key_post_sp
 
                 # Time signature on measure 0 or on time change
                 if m_idx == 0 or meas.time_change:
-                    tx = cursor_x + sp * 0.8
+                    tx = cursor_x + sp * (time_adv_sp * 0.38)
                     eff_ts_sym = expressive_glyphs.resolve_time_sig_symbol(
                         meas.time_sig[0],
                         meas.time_sig[1],
@@ -2400,7 +2977,13 @@ def render_score_handwritten(
                         rng=np_rng,
                         time_symbol=eff_ts_sym,
                     )
-                    cursor_x += sp * 2.1
+                    cursor_x += sp * time_adv_sp
+
+                # Clamp header cursor_x so notes never crush even with dense 6-7 sharp/flat headers
+                if meas.events:
+                    max_hdr_x = bx0 + 0.58 * max(1.0, bx1 - bx0)
+                    if cursor_x > max_hdr_x:
+                        cursor_x = max_hdr_x
 
                 # Volta bracket on top staff of system
                 if s_idx == 0 and meas.volta is not None:
@@ -2438,7 +3021,7 @@ def render_score_handwritten(
                     )
                     measure_beat_to_x[m_idx] = (lambda _b, x=0.5 * (cursor_x + bx1): x)
                 else:
-                    # Compute horizontal positions aligned by beat across voices
+                    # Compute horizontal positions aligned by beat across voices (and correlated across staves)
                     extra_beats = (
                         [d.beat_offset for d in meas.dynamics]
                         + [t.beat_offset for t in meas.tempos]
@@ -2447,9 +3030,68 @@ def render_score_handwritten(
                         + [fb.beat_offset for fb in getattr(meas, "figured_bass", [])]
                         + [mc.beat_offset for mc in meas.mid_changes]
                     )
-                    ev_xs, beat_to_x = _compute_beat_x_map(
-                        layout_quirks, cursor_x, bx1 - sp * 0.5, sp, meas.events, extra_beats, style, np_rng
-                    )
+                    if rel_m in system_beat_to_x_map:
+                        shared_b2x = system_beat_to_x_map[rel_m]
+                        x_lo_m = cursor_x + sp * 0.4
+                        x_hi_m = max(x_lo_m + sp * 1.5, bx1 - sp * 0.5)
+                        # Count consecutive grace notes preceding each beat
+                        n_ev_m = len(meas.events)
+                        g_tot_m: Dict[int, int] = {}
+                        g_pos_m: Dict[int, int] = {}
+                        gi = 0
+                        while gi < n_ev_m:
+                            ev_g = meas.events[gi]
+                            if isinstance(ev_g, NoteEvent) and ev_g.is_grace:
+                                gj = gi
+                                while gj < n_ev_m and isinstance(meas.events[gj], NoteEvent) and meas.events[gj].is_grace:
+                                    gj += 1
+                                for gk in range(gi, gj):
+                                    g_tot_m[gk] = gj - gi
+                                    g_pos_m[gk] = gk - gi
+                                gi = gj
+                            else:
+                                gi += 1
+
+                        ev_xs = []
+                        prev_x_by_v: Dict[int, float] = {}
+                        staff_beat_cache: Dict[int, float] = {}
+                        for idx_e, ev_e in enumerate(meas.events):
+                            base_x = shared_b2x(ev_e.beat_offset)
+                            if isinstance(ev_e, NoteEvent) and ev_e.is_grace:
+                                gx = base_x - sp * (1.05 * (g_tot_m.get(idx_e, 1) - g_pos_m.get(idx_e, 0)))
+                                ev_xs.append(max(x_lo_m, min(x_hi_m, gx)))
+                            else:
+                                v = int(getattr(ev_e, "voice", 1))
+                                b_key = int(round(ev_e.beat_offset * 96.0))
+                                if b_key in staff_beat_cache:
+                                    slop_x = staff_beat_cache[b_key]
+                                else:
+                                    slop_x = (
+                                        float(np.clip(np_rng.normal(0.0, cross_staff_slop_sp * 0.65 * sp), -cross_staff_slop_sp * sp, cross_staff_slop_sp * sp))
+                                        if cross_staff_slop_sp > 1e-4
+                                        else 0.0
+                                    )
+                                    staff_beat_cache[b_key] = slop_x
+                                nudge = getattr(ev_e, "x_nudge_sp", 0.0) * sp
+                                cand = float(np.clip(base_x + nudge + slop_x, x_lo_m, x_hi_m))
+                                if v in prev_x_by_v and cand < prev_x_by_v[v] + 0.65 * sp:
+                                    cand = min(x_hi_m, prev_x_by_v[v] + 0.65 * sp)
+                                prev_x_by_v[v] = cand
+                                ev_xs.append(cand)
+
+                        def _staff_b2x(
+                            b: float,
+                            _sb: Callable[[float], float] = shared_b2x,
+                            _xl: float = x_lo_m,
+                            _xh: float = x_hi_m,
+                        ) -> float:
+                            return float(np.clip(_sb(b), _xl, _xh))
+
+                        beat_to_x = _staff_b2x
+                    else:
+                        ev_xs, beat_to_x = _compute_beat_x_map(
+                            layout_quirks, cursor_x, bx1 - sp * 0.5, sp, meas.events, extra_beats, bar_style_here, np_rng
+                        )
                     measure_beat_to_x[m_idx] = beat_to_x
 
                     # Mid-measure clef / key / time changes
@@ -2913,7 +3555,12 @@ def render_score_handwritten(
                             b_off = b_i * beam_step * sdir
                             sub_dx = beam_dx * max(0.5, 1.0 - (b_i * beam_step) / max(1.5 * sp, abs(mean_dy)))
                             if b_i == 0:
-                                glyph_variants.draw_beam(
+                                primary_jts = [
+                                    float(np.clip((it[0] - x0) / dx_span, 0.0, 1.0))
+                                    for it in grp_items[1:-1]
+                                ]
+                                _call_draw_beam(
+                                    glyph_variants,
                                     canvas=canvas,
                                     x0=x0 + beam_dx,
                                     y0=y0 + b_off,
@@ -2924,6 +3571,7 @@ def render_score_handwritten(
                                     style=style,
                                     rng=np_rng,
                                     extra_sag_px=curve_sag_px,
+                                    junction_ts=primary_jts,
                                 )
                             else:
                                 req = b_i + 1
@@ -2995,7 +3643,16 @@ def render_score_handwritten(
                                             off_a = b_off + (ta - 0.5) * secondary_tilt_px * b_i
                                             off_b = b_off + (tb - 0.5) * secondary_tilt_px * b_i
                                         sub_sag = curve_sag_px * ((tb - ta) ** 2)
-                                        glyph_variants.draw_beam(
+                                        sub_jts = (
+                                            [
+                                                float(np.clip((grp_items[k][0] - bx_a) / max(1e-3, bx_b - bx_a), 0.0, 1.0))
+                                                for k in range(run_start + 1, run_end)
+                                            ]
+                                            if run_end - run_start >= 2
+                                            else None
+                                        )
+                                        _call_draw_beam(
+                                            glyph_variants,
                                             canvas=canvas,
                                             x0=bx_a + sub_dx,
                                             y0=_beam_y(ta) + off_a,
@@ -3006,6 +3663,7 @@ def render_score_handwritten(
                                             style=style,
                                             rng=np_rng,
                                             extra_sag_px=sub_sag,
+                                            junction_ts=sub_jts,
                                         )
                                         run_start = None
 
@@ -3041,13 +3699,14 @@ def render_score_handwritten(
                             ty = float(y_fn_2(tx, 2)) + sp * 3.15
                         else:
                             ty = float(y_fn_2(tx, -2)) - sp * 2.15
-                        _draw_handwritten_text(
+                        _draw_tempo_marking(
                             canvas,
                             stroke_engine,
+                            glyph_variants,
                             tmp.text,
                             tx - sp * 0.3,
                             ty,
-                            sp * 1.05,
+                            sp,
                             ink_rgb,
                             style,
                             np_rng,
@@ -3289,12 +3948,23 @@ def render_score_handwritten(
                     if bar_span_mode == "grand_staff_connected":
                         if st_a.brace_group is None or st_a.brace_group != st_b.brace_group:
                             continue
-                    y_gap0 = float(staff_curves[s_a][0](bx1, 2))
-                    y_gap1 = float(staff_curves[s_a + 1][0](bx1, -2))
-                    glyph_variants.draw_barline(
-                        canvas=canvas, x=bx1, y_top=y_gap0, y_bot=y_gap1,
-                        sp=st_a.sp, kind="single", color_rgb=ink_rgb, style=style, rng=np_rng,
-                    )
+                    x_a = staff_bar_x[s_a][_rel_m] if s_a < len(staff_bar_x) and _rel_m < len(staff_bar_x[s_a]) else bx1
+                    x_b = staff_bar_x[s_a + 1][_rel_m] if (s_a + 1) < len(staff_bar_x) and _rel_m < len(staff_bar_x[s_a + 1]) else bx1
+                    y_gap0 = float(staff_curves[s_a][0](x_a, 2))
+                    y_gap1 = float(staff_curves[s_a + 1][0](x_b, -2))
+                    if abs(x_b - x_a) <= 0.5:
+                        glyph_variants.draw_barline(
+                            canvas=canvas, x=0.5 * (x_a + x_b), y_top=y_gap0, y_bot=y_gap1,
+                            sp=st_a.sp, kind="single", color_rgb=ink_rgb, style=style, rng=np_rng,
+                        )
+                    else:
+                        mid_x = 0.5 * (x_a + x_b) + float(np_rng.normal(0.0, st_a.sp * 0.06))
+                        mid_y = 0.5 * (y_gap0 + y_gap1)
+                        bar_pts = np.array([[x_a, y_gap0], [mid_x, mid_y], [x_b, y_gap1]], dtype=np.float64)
+                        bar_w = max(1.0, st_a.sp * 0.125 * stroke_scale)
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas, bar_pts, ink_rgb, bar_w, style, kind="barline"
+                        )
 
     # Post-notation living-manuscript overlays, corrections, chords, measure numbers, smears & wear
     manuscript_summary = manuscript_marks.apply_post_notation_manuscript_marks(
@@ -3313,7 +3983,11 @@ def render_score_handwritten(
         if (allow_decorative_overlays and export_train_dir is None)
         else 0.0
     )
-    if margin_prob > 0.0 and not manuscript_marks_log and float(np_rng.random()) < margin_prob:
+    has_overlay_mark = any(
+        m.get("layer") not in ("measure_numbers", None)
+        for m in manuscript_marks_log
+    )
+    if margin_prob > 0.0 and not has_overlay_mark and float(np_rng.random()) < margin_prob:
         staff_ys = [st.y_center for s in systems if not s.is_blank_prerule for st in s.staves]
         sps = [st.sp for s in systems if not s.is_blank_prerule for st in s.staves]
         avg_sp = float(sum(sps) / len(sps)) if sps else 12.0
@@ -3367,7 +4041,7 @@ def render_score_handwritten(
             cap_bleed = float(np.clip(cb_cfg, 0.0, 0.55))
         else:
             is_modern = str(style.get("era", "")) == "modern_20c_21c" or bool(style.get("modern_preset"))
-            cap_bleed = float(mtf_rng.uniform(0.21, 0.31)) if is_modern else float(mtf_rng.uniform(0.23, 0.33))
+            cap_bleed = float(mtf_rng.uniform(0.08, 0.16)) if is_modern else float(mtf_rng.uniform(0.10, 0.18))
         if psf_sigma > 1e-3 or sensor_grain > 1e-5 or laid_wire_amp > 1e-6 or cap_bleed > 1e-4:
             _apply_optical_scanner_mtf(
                 canvas.buf,

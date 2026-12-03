@@ -203,15 +203,27 @@ def _transform_pts(
     sy: float = 1.0,
     slant_deg: float = 0.0,
     jitter_sp: float = 0.04,
+    scale_jitter: float = 0.06,
+    slant_jitter_deg: float = 3.2,
+    offset_jitter_sp: float = 0.025,
 ) -> np.ndarray:
-    """Scale, slant, jitter, and place normalized (in sp units) control points."""
+    """Scale, slant, jitter, and place normalized (in sp units) control points.
+
+    Applies per-instance scale, slant, and micro-position jitter so repeated
+    clefs and accidentals on a page are never geometric clones.
+    """
     pts = np.asarray(pts_norm, dtype=np.float64).copy()
     if jitter_sp > 0.0:
         pts += rng.normal(0.0, jitter_sp, size=pts.shape)
-    shear = math.tan(math.radians(float(np.clip(slant_deg, -30.0, 30.0))))
-    x = pts[:, 0] * sx - pts[:, 1] * shear
-    y = pts[:, 1] * sy
-    return np.column_stack((cx + x * sp, cy + y * sp))
+    sx_eff = sx * (1.0 + float(np.clip(rng.normal(0.0, scale_jitter), -0.18, 0.18))) if scale_jitter > 0.0 else sx
+    sy_eff = sy * (1.0 + float(np.clip(rng.normal(0.0, scale_jitter), -0.18, 0.18))) if scale_jitter > 0.0 else sy
+    slant_eff = slant_deg + (float(rng.normal(0.0, slant_jitter_deg)) if slant_jitter_deg > 0.0 else 0.0)
+    shear = math.tan(math.radians(float(np.clip(slant_eff, -30.0, 30.0))))
+    x = pts[:, 0] * sx_eff - pts[:, 1] * shear
+    y = pts[:, 1] * sy_eff
+    ox = float(rng.normal(0.0, offset_jitter_sp * sp)) if offset_jitter_sp > 0.0 else 0.0
+    oy = float(rng.normal(0.0, offset_jitter_sp * sp)) if offset_jitter_sp > 0.0 else 0.0
+    return np.column_stack((cx + ox + x * sp, cy + oy + y * sp))
 
 
 def _stable_index(key: str, modulo: int) -> int:
@@ -538,12 +550,24 @@ def _draw_g_clef_arch(
         draw_filled_blob(canvas, pts[-1, 0], pts[-1, 1], r, r, 0.0, color_rgb, local_style, hollow=False)
 
     elif archetype == "hurried_single_loop":
-        # Rapid open single-stroke loop without bottom curl.
-        ctrl = np.array([
-            [0.25, 0.35], [0.52, -0.10], [-0.18, -0.58], [-0.52, 0.20], [0.02, 0.62],
-            [0.44, -0.95], [0.12, -2.55], [-0.22, -1.85], [-0.04, 0.40], [0.04, 2.15],
-        ], dtype=np.float64)
-        _emit(ctrl, 0.96)
+        # Rapid hurried G-clef: 2-stroke (separate spine + belly) or fast single-stroke loop.
+        use_two_stroke = bool(local_style.get("hurried_two_stroke_g_clef", False)) or (rng.random() < 0.55)
+        if use_two_stroke:
+            spine = np.array([
+                [0.24, -2.55], [0.06, -1.25], [-0.04, 0.35], [0.04, 2.10], [-0.28, 2.38],
+            ], dtype=np.float64)
+            belly = np.array([
+                [0.22, -2.42], [0.46, -1.65], [-0.24, -0.75], [-0.56, 0.12],
+                [-0.04, 0.72], [0.54, 0.22], [0.36, -0.24], [-0.06, -0.08],
+            ], dtype=np.float64)
+            _emit(spine, 1.02)
+            _emit(belly, 0.94)
+        else:
+            ctrl = np.array([
+                [0.25, 0.35], [0.52, -0.10], [-0.18, -0.58], [-0.52, 0.20], [0.02, 0.62],
+                [0.44, -0.95], [0.12, -2.55], [-0.22, -1.85], [-0.04, 0.40], [0.04, 2.15],
+            ], dtype=np.float64)
+            _emit(ctrl, 0.96)
 
     elif archetype == "minimal_s_slash":
         # Minimalist modern S-curve crossed by a single bold vertical slash.
@@ -776,13 +800,25 @@ def _draw_f_clef_arch(
         r0 = max(1.2, sp * (0.26 if archetype != "chopin_delicate_spiral" else 0.16))
         draw_filled_blob(canvas, pts[0, 0], pts[0, 1], r0, r0 * 0.95, 0.0, color_rgb, local_style, hollow=False)
 
-    # Two F-clef dots straddling cy
+    # Two F-clef dots straddling cy (30-40% slanted calligraphic ticks in hurried/calligraphic styles)
     dot_x_norm = cfg["dot_dx"]
     dr = max(1.0, sp * cfg["dot_r"])
+    is_hurried_or_callig = (
+        archetype in (
+            "hurried_single_loop", "beethoven_wild_slash", "calligraphic_broad_nib",
+            "baroque_ornate_scroll", "minimal_s_slash", "backslant_lefty_clef",
+        )
+        or float(local_style.get("wobble_px", 0.7)) >= 1.1
+        or float(local_style.get("nib_anisotropy", 0.0)) >= 0.35
+    )
+    use_slanted_ticks = bool(local_style.get("bass_clef_slanted_ticks", False)) or (
+        archetype != "sharp_angular_modern" and is_hurried_or_callig and rng.random() < 0.36
+    )
     for sign in (-1.0, 1.0):
         dp = _transform_pts(
             np.array([[dot_x_norm, sign * 0.48]]), cx, cy, sp, rng,
             sx=sx, sy=sy, slant_deg=slant, jitter_sp=0.03,
+            scale_jitter=0.04, slant_jitter_deg=2.0, offset_jitter_sp=0.015,
         )[0]
         if archetype == "sharp_angular_modern":
             # Diamond dot
@@ -791,6 +827,12 @@ def _draw_f_clef_arch(
                 [dp[0] + dr, dp[1]], [dp[0], dp[1] + dr], [dp[0] - dr, dp[1]],
             ], dtype=np.float64)
             draw_calligraphic_polyline(canvas, d_poly, color_rgb, max(0.8, dr * 0.8), local_style, kind="clef")
+        elif use_slanted_ticks:
+            tick_ang = math.radians(float(rng.uniform(-52.0, -36.0)))
+            tl = max(1.4, dr * 1.45)
+            tdx, tdy = tl * math.cos(tick_ang), tl * math.sin(tick_ang)
+            tick = np.array([[dp[0] - tdx, dp[1] - tdy], [dp[0] + tdx, dp[1] + tdy]], dtype=np.float64)
+            draw_calligraphic_polyline(canvas, tick, color_rgb, max(0.85, dr * 0.95), local_style, kind="clef")
         else:
             draw_filled_blob(canvas, dp[0], dp[1], dr, dr * 0.96, 0.0, color_rgb, local_style, hollow=False)
 
@@ -888,7 +930,69 @@ def _draw_c_clef_arch(
         _emit(fig8, 1.05)
         return
 
-    # Classic / baroque / tall / stubby / beethoven / chopin / jazz / detached_dot / calligraphic / tremor / backslant
+    if archetype == "beethoven_wild_slash":
+        # Aggressive slashing single heavy bar + sweeping bold K/3 arms with dramatic overshoots.
+        bar = np.array([[-0.58, -2.20], [-0.48, 2.25]], dtype=np.float64)
+        arm_u = np.array([[0.72, -1.95], [0.22, -1.05], [-0.28, 0.0]], dtype=np.float64)
+        arm_l = np.array([[-0.28, 0.0], [0.26, 1.05], [0.76, 1.98]], dtype=np.float64)
+        _emit(bar, 1.85, smooth=False)
+        _emit(arm_u, 1.28)
+        _emit(arm_l, 1.28)
+        return
+
+    if archetype == "chopin_delicate_spiral":
+        # Whisper-thin twin rails + delicate spiraled upper/lower curls with tiny finial hooks.
+        bar1 = np.array([[-0.60, -1.92], [-0.60, 1.92]], dtype=np.float64)
+        bar2 = np.array([[-0.32, -1.88], [-0.32, 1.88]], dtype=np.float64)
+        upper = np.array([[0.18, -1.35], [0.48, -1.78], [0.68, -1.08], [0.36, -0.35], [-0.14, -0.02]], dtype=np.float64)
+        lower = np.array([[-0.14, 0.02], [0.36, 0.35], [0.68, 1.08], [0.48, 1.78], [0.18, 1.35]], dtype=np.float64)
+        _emit(bar1, 1.25, smooth=False)
+        _emit(bar2, 0.72, smooth=False)
+        _emit(upper, 0.92)
+        _emit(lower, 0.92)
+        return
+
+    if archetype == "jazz_realbook_bold":
+        # Bold single felt-tip bar + wide blocky C-lobes.
+        bar = np.array([[-0.64, -1.82], [-0.64, 1.82]], dtype=np.float64)
+        upper = np.array([[-0.26, -1.68], [0.68, -1.62], [0.68, -0.52], [-0.20, -0.02]], dtype=np.float64)
+        lower = np.array([[-0.20, 0.02], [0.68, 0.52], [0.68, 1.62], [-0.26, 1.68]], dtype=np.float64)
+        _emit(bar, 1.95, smooth=False)
+        _emit(upper, 1.32)
+        _emit(lower, 1.32)
+        return
+
+    if archetype == "calligraphic_broad_nib":
+        # Broad-nib heavy outer bar + thin inner hairline + high-contrast calligraphic twin C-scrolls.
+        bar1 = np.array([[-0.68, -1.90], [-0.68, 1.90]], dtype=np.float64)
+        bar2 = np.array([[-0.34, -1.86], [-0.34, 1.86]], dtype=np.float64)
+        upper = np.array([[0.04, -1.76], [0.64, -1.48], [0.52, -0.62], [-0.14, -0.04]], dtype=np.float64)
+        lower = np.array([[-0.14, 0.04], [0.52, 0.62], [0.64, 1.48], [0.04, 1.76]], dtype=np.float64)
+        _emit(bar1, 1.95, smooth=False)
+        _emit(bar2, 0.62, smooth=False)
+        _emit(upper, 1.28)
+        _emit(lower, 1.28)
+        return
+
+    if archetype in ("tall_spindly_g", "stubby_compact", "backslant_lefty_clef", "tremor_shaky_clef"):
+        # Distinct single-rail or tight-rail handwritten variants for remaining structural styles.
+        single_rail = archetype in ("tall_spindly_g", "backslant_lefty_clef")
+        if single_rail:
+            bar = np.array([[-0.56, -1.88], [-0.56, 1.88]], dtype=np.float64)
+            _emit(bar, 1.55, smooth=False)
+        else:
+            bar1 = np.array([[-0.66, -1.80], [-0.66, 1.80]], dtype=np.float64)
+            bar2 = np.array([[-0.36, -1.76], [-0.36, 1.76]], dtype=np.float64)
+            _emit(bar1, 1.52, smooth=False)
+            _emit(bar2, 0.88, smooth=False)
+        lobe_x = 0.72 if archetype == "stubby_compact" else 0.50
+        upper = np.array([[-0.18, -1.70], [lobe_x, -1.52], [lobe_x * 1.04, -0.68], [-0.12, -0.02]], dtype=np.float64)
+        lower = np.array([[-0.12, 0.02], [lobe_x * 1.04, 0.68], [lobe_x, 1.52], [-0.18, 1.70]], dtype=np.float64)
+        _emit(upper, 1.12)
+        _emit(lower, 1.12)
+        return
+
+    # Classic / baroque_ornate_scroll / detached_dot_bass
     bar1 = np.array([[-0.64, -1.85], [-0.64, 1.85]], dtype=np.float64)
     bar2 = np.array([[-0.28, -1.82], [-0.28, 1.82]], dtype=np.float64)
     _emit(bar1, 1.68, smooth=False)
@@ -1115,13 +1219,29 @@ def draw_accidental_variant(
         dx_v = 0.25 if not cfg["open_loop"] else 0.32
         h_v = 1.18
         for sign in (-1.0, 1.0):
-            seg = _xform(np.array([[sign * dx_v, -h_v - sign * 0.08], [sign * dx_v, h_v - sign * 0.08]], dtype=np.float64))
+            v_tilt = float(rng.normal(0.0, 0.07))
+            top_ext = float(rng.uniform(-0.10, 0.14))
+            bot_ext = float(rng.uniform(-0.10, 0.14))
+            seg = _xform(
+                np.array([
+                    [sign * dx_v + v_tilt, -h_v - sign * 0.08 - top_ext],
+                    [sign * dx_v - v_tilt, h_v - sign * 0.08 + bot_ext],
+                ], dtype=np.float64)
+            )
             _emit_acc_stroke(canvas, seg, ink, base_w * 0.92, local_style, cfg, sp, rng)
         w_h = 0.58 if not cfg["open_loop"] else 0.44
         dy_h = 0.36
         tilt = 0.24 if not cfg["baroque_upright"] else 0.10
         for sign in (-1.0, 1.0):
-            bar = _xform(np.array([[-w_h, sign * dy_h + tilt * 0.5], [w_h, sign * dy_h - tilt * 0.5]], dtype=np.float64))
+            h_tilt = tilt + float(rng.normal(0.0, 0.07))
+            over_l = float(rng.uniform(-0.08, 0.12))
+            over_r = float(rng.uniform(-0.08, 0.12))
+            bar = _xform(
+                np.array([
+                    [-w_h - over_l, sign * dy_h + h_tilt * 0.5],
+                    [w_h + over_r, sign * dy_h - h_tilt * 0.5],
+                ], dtype=np.float64)
+            )
             _emit_acc_stroke(canvas, bar, ink, base_w * cfg["crossbar_mult"], local_style, cfg, sp, rng)
             if cfg["baroque_upright"]:
                 # Decorative tiny serif dots at crossbar tips
@@ -1133,9 +1253,29 @@ def draw_accidental_variant(
     if kind == "flat":
         stem_top = -1.68 if not cfg["baroque_upright"] else -1.85
         stem_bot = 0.62
-        stem = _xform(np.array([[-0.24, stem_top], [-0.24, stem_bot]], dtype=np.float64))
-        _emit_acc_stroke(canvas, stem, ink, base_w * 1.04, local_style, cfg, sp, rng)
+        # 3-point gently bowed vertical stem + optional top entry flick
+        stem_bow = float(rng.normal(0.0, 0.065))
+        stem_ctrl = _xform(
+            np.array([
+                [-0.24, stem_top],
+                [-0.24 + stem_bow, 0.5 * (stem_top + stem_bot)],
+                [-0.24, stem_bot],
+            ], dtype=np.float64)
+        )
+        stem_curve = _eval_quad(stem_ctrl[0], stem_ctrl[1], stem_ctrl[2], n=10)
+        _emit_acc_stroke(canvas, stem_curve, ink, base_w * 1.04, local_style, cfg, sp, rng)
 
+        if rng.random() < (0.45 if (cfg["hurried_x"] or cfg["baroque_upright"]) else 0.35):
+            flick_dx = float(rng.uniform(-0.22, -0.10)) * sp * sx
+            flick_dy = float(rng.uniform(0.06, 0.18)) * sp * sy
+            top_flick = np.array([
+                [stem_ctrl[0, 0] + flick_dx, stem_ctrl[0, 1] + flick_dy],
+                [stem_ctrl[0, 0], stem_ctrl[0, 1]],
+            ], dtype=np.float64)
+            _emit_acc_stroke(canvas, top_flick, ink, base_w * 0.78, local_style, cfg, sp, rng)
+
+        # Variable bowl openness (0-18%) for organic non-cloned flat loops
+        open_frac = float(rng.uniform(0.0, 0.18))
         if cfg["open_loop"]:
             # Deliberately unclosed open-C belly loop
             belly = _xform(np.array([
@@ -1144,49 +1284,96 @@ def draw_accidental_variant(
             _emit_acc_stroke(canvas, _eval_catmull_rom(belly, 7), ink, base_w * 1.12, local_style, cfg, sp, rng)
         elif cfg["pointed"]:
             # Sharp gothic pointed teardrop belly
+            end_x = -0.24 + 0.65 * open_frac
+            end_y = stem_bot - 0.30 * open_frac
             belly = _xform(np.array([
-                [-0.22, -0.24], [0.66, -0.48], [0.46, 0.24], [-0.24, stem_bot],
+                [-0.22, -0.24], [0.66, -0.48], [0.46, 0.24], [end_x, end_y],
             ], dtype=np.float64))
             _emit_acc_stroke(canvas, belly, ink, base_w * 1.14, local_style, cfg, sp, rng)
         elif cfg["hurried_x"]:
             # Fast single-slash check belly
             belly = _xform(np.array([
-                [-0.20, -0.18], [0.52, -0.32], [-0.22, stem_bot],
+                [-0.20, -0.18], [0.52, -0.32], [-0.22 + 0.55 * open_frac, stem_bot - 0.25 * open_frac],
             ], dtype=np.float64))
             _emit_acc_stroke(canvas, belly, ink, base_w * 1.10, local_style, cfg, sp, rng)
         elif cfg["baroque_upright"]:
             # Small high-set baroque round loop
-            p0 = _xform(np.array([[-0.24, -0.30]]))[0]
-            p1 = _xform(np.array([[0.46, -0.58]]))[0]
-            p2 = _xform(np.array([[0.44, 0.22]]))[0]
-            p3 = _xform(np.array([[-0.24, 0.48]]))[0]
-            _emit_acc_stroke(canvas, _eval_cubic(p0, p1, p2, p3, 14), ink, base_w * 1.12, local_style, cfg, sp, rng)
+            cpts = _xform(np.array([
+                [-0.24, -0.30], [0.46, -0.58], [0.44, 0.22], [-0.24 + 0.60 * open_frac, 0.48 - 0.22 * open_frac],
+            ], dtype=np.float64))
+            _emit_acc_stroke(canvas, _eval_cubic(cpts[0], cpts[1], cpts[2], cpts[3], 14), ink, base_w * 1.12, local_style, cfg, sp, rng)
         else:
-            p0 = _xform(np.array([[-0.24, -0.24]]))[0]
-            p1 = _xform(np.array([[0.64, -0.56]]))[0]
-            p2 = _xform(np.array([[0.60, 0.36]]))[0]
-            p3 = _xform(np.array([[-0.22, stem_bot]]))[0]
-            curve = _eval_cubic(p0, p1, p2, p3, 14) if not cfg["jagged"] else np.vstack((p0, p1, p2, p3))
+            cpts = _xform(np.array([
+                [-0.24, -0.24], [0.64, -0.56], [0.60, 0.36], [-0.22 + 0.72 * open_frac, stem_bot - 0.28 * open_frac],
+            ], dtype=np.float64))
+            curve = _eval_cubic(cpts[0], cpts[1], cpts[2], cpts[3], 14) if not cfg["jagged"] else cpts
             _emit_acc_stroke(canvas, curve, ink, base_w * 1.16, local_style, cfg, sp, rng)
         return
 
-    # "natural"
+    # "natural": 4 readable allograph variants
+    nat_var = str(local_style.get("natural_variant", "")).strip().lower()
+    if nat_var not in ("asymmetric_tilted", "overshoot_corners", "open_cursive_l7", "broad_nib_heavy_bars"):
+        if cfg["open_loop"] or cfg["hurried_x"]:
+            nat_var = "open_cursive_l7"
+        elif cfg["baroque_upright"] or cfg["crossbar_mult"] >= 1.85:
+            nat_var = "broad_nib_heavy_bars"
+        else:
+            nat_var = ("asymmetric_tilted", "overshoot_corners", "open_cursive_l7", "broad_nib_heavy_bars")[
+                int(rng.integers(0, 4))
+            ]
+
     dx = 0.28
     dy_box = 0.38
-    tilt = 0.20 if not cfg["baroque_upright"] else 0.04
-    gap = 0.14 if cfg["open_loop"] else 0.0
-    s1 = _xform(np.array([
-        [-dx, -1.32],
-        [-dx, dy_box + tilt * 0.4],
-        [dx - gap, dy_box - tilt * 0.6],
-    ], dtype=np.float64))
-    s2 = _xform(np.array([
-        [-dx + gap, -dy_box + tilt * 0.5],
-        [dx, -dy_box - tilt * 0.5],
-        [dx, 1.32],
-    ], dtype=np.float64))
-    _emit_acc_stroke(canvas, s1, ink, base_w * 1.10, local_style, cfg, sp, rng)
-    _emit_acc_stroke(canvas, s2, ink, base_w * 1.10, local_style, cfg, sp, rng)
+    if nat_var == "asymmetric_tilted":
+        tilt = 0.32
+        s1 = _xform(np.array([
+            [-dx, -1.42],
+            [-dx, dy_box + tilt * 0.48],
+            [dx, dy_box - tilt * 0.58],
+        ], dtype=np.float64))
+        s2 = _xform(np.array([
+            [-dx, -dy_box + tilt * 0.55],
+            [dx, -dy_box - tilt * 0.52],
+            [dx, 1.44],
+        ], dtype=np.float64))
+        _emit_acc_stroke(canvas, s1, ink, base_w * 1.08, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, s2, ink, base_w * 1.08, local_style, cfg, sp, rng)
+    elif nat_var == "overshoot_corners":
+        tilt = 0.20
+        over = float(rng.uniform(0.08, 0.15))
+        v1 = _xform(np.array([[-dx, -1.36], [-dx, dy_box + tilt * 0.4 + over]], dtype=np.float64))
+        v2 = _xform(np.array([[dx, -dy_box - tilt * 0.5 - over], [dx, 1.36]], dtype=np.float64))
+        h_top = _xform(np.array([[-dx - over * 0.8, -dy_box + tilt * 0.5], [dx + over, -dy_box - tilt * 0.5]], dtype=np.float64))
+        h_bot = _xform(np.array([[-dx - over, dy_box + tilt * 0.4], [dx + over * 0.8, dy_box - tilt * 0.6]], dtype=np.float64))
+        _emit_acc_stroke(canvas, v1, ink, base_w * 0.96, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, v2, ink, base_w * 0.96, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, h_top, ink, base_w * 1.24, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, h_bot, ink, base_w * 1.24, local_style, cfg, sp, rng)
+    elif nat_var == "open_cursive_l7":
+        tilt = 0.24
+        gap = float(rng.uniform(0.12, 0.18))
+        s1 = _xform(np.array([
+            [-dx, -1.30],
+            [-dx, dy_box + tilt * 0.4],
+            [dx - gap, dy_box - tilt * 0.55],
+        ], dtype=np.float64))
+        s2 = _xform(np.array([
+            [-dx + gap, -dy_box + tilt * 0.5],
+            [dx, -dy_box - tilt * 0.5],
+            [dx, 1.32],
+        ], dtype=np.float64))
+        _emit_acc_stroke(canvas, s1, ink, base_w * 1.06, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, s2, ink, base_w * 1.06, local_style, cfg, sp, rng)
+    else:  # "broad_nib_heavy_bars"
+        tilt = 0.16 if not cfg["baroque_upright"] else 0.06
+        v1 = _xform(np.array([[-dx, -1.34], [-dx, dy_box + tilt * 0.4]], dtype=np.float64))
+        v2 = _xform(np.array([[dx, -dy_box - tilt * 0.5], [dx, 1.34]], dtype=np.float64))
+        h_top = _xform(np.array([[-dx, -dy_box + tilt * 0.5], [dx, -dy_box - tilt * 0.5]], dtype=np.float64))
+        h_bot = _xform(np.array([[-dx, dy_box + tilt * 0.4], [dx, dy_box - tilt * 0.6]], dtype=np.float64))
+        _emit_acc_stroke(canvas, v1, ink, base_w * 0.84, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, v2, ink, base_w * 0.84, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, h_top, ink, base_w * 1.72, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, h_bot, ink, base_w * 1.72, local_style, cfg, sp, rng)
 
 
 def _step_to_y(y_lines: Any, x: float, step: int, sp: float) -> float:
@@ -1377,16 +1564,19 @@ def _draw_single_bar_stroke(
             if len(seg) >= 2:
                 draw_calligraphic_polyline(canvas, seg, ink, width, local_style, kind="barline")
     elif cfg["tapered_quill"]:
-        # Heavy top half tapering to a fine bottom point (quill lift).
-        mid = n_pts // 2
-        st_top = dict(local_style)
-        st_top["taper_start"] = 0.04
-        st_top["taper_end"] = 0.35
-        st_bot = dict(local_style)
-        st_bot["taper_start"] = 0.10
-        st_bot["taper_end"] = 0.55
-        draw_calligraphic_polyline(canvas, pts[: mid + 2], ink, width * 1.45, st_top, kind="barline")
-        draw_calligraphic_polyline(canvas, pts[mid:], ink, max(0.55, width * 0.52), st_bot, kind="barline")
+        # Single-pass heavy top tapering smoothly to a fine bottom point (quill lift).
+        st_q = dict(local_style)
+        st_q["taper_start"] = 0.04
+        st_q["taper_end"] = 0.42
+        draw_calligraphic_polyline(
+            canvas,
+            pts,
+            ink,
+            width,
+            st_q,
+            kind="barline",
+            width_profile=lambda t_arr: 1.48 - 1.02 * (t_arr ** 0.90),
+        )
         r_top = max(1.2, width * 0.72)
         draw_filled_blob(canvas, pts[0, 0], pts[0, 1], r_top, r_top * 0.9, 0.0, ink, local_style, hollow=False)
     else:

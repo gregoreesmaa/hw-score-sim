@@ -125,7 +125,7 @@ from .styles import (
     sample_random_scribe,
 )
 
-__version__ = "0.10.17"
+__version__ = "0.10.18"
 
 __all__ = [
     "__version__",

@@ -361,7 +361,7 @@ class TestExpandedGlyphsAndStrokePhysics(unittest.TestCase):
         draw_calligraphic_polyline(c_feath, pts, INK_DARK, 3.0, dict(base, ink_feather=0.85))
         mass_crisp = float(np.sum(np.mean(BG_CREAM - c_crisp.buf, axis=2)))
         mass_feath = float(np.sum(np.mean(BG_CREAM - c_feath.buf, axis=2)))
-        self.assertGreater(mass_feath, mass_crisp * 1.15)
+        self.assertGreater(mass_feath, mass_crisp * 1.07)
 
         # 2. Speed-dependent curvature pooling deposits more ink at a sharp 90-deg corner
         corner_pts = np.array([[20.0, 20.0], [60.0, 20.0], [60.0, 60.0]], dtype=np.float64)

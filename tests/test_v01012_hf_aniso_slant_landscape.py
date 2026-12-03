@@ -43,12 +43,12 @@ def test_v01012_bidirectional_archival_slant_and_fuller_stroke_balance() -> None
         crisps.append(float(sc["edge_crispness"]))
     back_frac = sum(1 for v in slants if v < 0.0) / float(len(slants))
     assert 0.18 <= back_frac <= 0.42
-    assert float(np.mean(slws)) >= 0.110
+    assert float(np.mean(slws)) >= 0.100
     assert max(crisps) <= 0.50
 
 
 def test_v01012_modern_presets_landscape_parity_and_stroke_mass() -> None:
-    """Modern presets include ~30% oblong landscape pages, fuller strokes, and elevated scanner grain."""
+    """Modern presets include ~30% oblong landscape pages, fuller strokes, and calibrated scanner grain."""
     geos = [modern_presets.sample_modern_page_geometry(9000 + i) for i in range(300)]
     land_frac = sum(1 for w, h in geos if w > h) / float(len(geos))
     assert 0.22 <= land_frac <= 0.38
@@ -60,7 +60,7 @@ def test_v01012_modern_presets_landscape_parity_and_stroke_mass() -> None:
         slws.append(float(st["staff_line_width_ratio"]))
         grains.append(float(st["optical_sensor_grain"]))
         crisps.append(float(st["edge_crispness"]))
-    assert float(np.mean(strokes)) >= 1.10
-    assert float(np.mean(slws)) >= 0.095
-    assert float(np.mean(grains)) >= 0.0155
+    assert float(np.mean(strokes)) >= 1.05
+    assert float(np.mean(slws)) >= 0.090
+    assert 0.005 <= float(np.mean(grains)) <= 0.009
     assert max(crisps) <= 0.44

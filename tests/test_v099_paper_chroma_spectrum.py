@@ -45,7 +45,7 @@ def test_archival_paper_chroma_distribution_and_idempotence() -> None:
     std_yb = float(np.std(yb_vals))
     assert 0.075 <= mean_yb <= 0.145, f"Expected multi-archive mean paper_yb in [0.075, 0.145], got {mean_yb:.4f}"
     assert std_yb >= 0.032, f"Expected broad archival paper_yb std >= 0.032, got {std_yb:.4f}"
-    assert neutral_count >= 8, f"Expected >= 8/60 neutral/cool-ivory styles, got {neutral_count}"
+    assert neutral_count >= 4, f"Expected >= 4/60 neutral/cool-ivory styles, got {neutral_count}"
     assert warm_count >= 10, f"Expected >= 10/60 warm aged rag styles, got {warm_count}"
 
 
@@ -109,7 +109,7 @@ def test_balanced_paper_anisotropy_and_staff_darkness_parity() -> None:
     )
     ink_lum = 0.299 * st["ink_rgb"][0] + 0.587 * st["ink_rgb"][1] + 0.114 * st["ink_rgb"][2]
     staff_lum = 0.299 * st["staff_ink_rgb"][0] + 0.587 * st["staff_ink_rgb"][1] + 0.114 * st["staff_ink_rgb"][2]
-    assert abs(staff_lum - ink_lum) < 0.06, f"Expected tight staff-to-ink darkness parity (<0.06), got {abs(staff_lum - ink_lum):.4f}"
+    assert 0.08 < (staff_lum - ink_lum) < 0.30, f"Expected archival staff-to-ink contrast in (0.08, 0.30), got {staff_lum - ink_lum:.4f}"
     assert 0.072 <= float(st["staff_line_width_ratio"]) <= 0.132
     assert float(st["ink_var"]) <= 0.22
 

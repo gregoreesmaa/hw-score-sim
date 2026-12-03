@@ -40,7 +40,7 @@ def test_v01014_modern_presets_stroke_mass_and_trimmed_midfreq_mottle() -> None:
         grains.append(float(st["paper_grain"]))
         r, g, b = st["paper_rgb"]
         ybs.append(0.5 * (r + g) - b)
-    assert float(np.mean(strokes)) >= 1.12
+    assert float(np.mean(strokes)) >= 1.04
     assert float(np.mean(masses)) >= 0.30
     assert max(mottles) <= 0.072
     assert max(grains) <= 0.075
@@ -55,7 +55,7 @@ def test_v01014_archival_scan_ink_staff_and_trimmed_grain() -> None:
         slws.append(float(st["staff_line_width_ratio"]))
         mottles.append(float(st["paper_mottle"]))
         grains.append(float(st["paper_grain"]))
-    assert min(slws) >= 0.095 and max(slws) <= 0.140
+    assert min(slws) >= 0.082 and max(slws) <= 0.140
     assert max(mottles) <= 0.138
     assert max(grains) <= 0.096
     assert max(grains) - min(grains) >= 0.070

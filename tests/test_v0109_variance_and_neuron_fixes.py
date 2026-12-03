@@ -84,8 +84,8 @@ def test_v0109_scan_ink_profile_multimodal_paper_bleed_illum_and_clamps() -> Non
         nhf_vals.append(float(st["notehead_fill_density"]))
         assert float(st["staff_curve_px"]) == 4.5
         assert float(st["rastrum_wobble"]) == 1.8
-        assert float(st["ink_dropout"]) == 0.15
-        assert float(st["ink_var"]) == 0.22
+        assert float(st["ink_dropout"]) == 0.10
+        assert float(st["ink_var"]) == 0.18
 
     L_arr = np.asarray(L_vals)
     C_arr = np.asarray(C_vals)
@@ -95,24 +95,24 @@ def test_v0109_scan_ink_profile_multimodal_paper_bleed_illum_and_clamps() -> Non
     nhf_arr = np.asarray(nhf_vals)
 
     # Multi-modal archival paper prior
-    assert 0.18 <= float(((L_arr >= 60.0) & (L_arr < 78.0)).mean()) <= 0.32
-    assert 0.48 <= float(((L_arr >= 78.0) & (L_arr < 90.0)).mean()) <= 0.68
-    assert 0.08 <= float((L_arr >= 90.0).mean()) <= 0.20
-    assert 0.04 <= float((C_arr < 3.0).mean()) <= 0.14
+    assert 0.18 <= float(((L_arr >= 60.0) & (L_arr < 78.0)).mean()) <= 0.35
+    assert 0.45 <= float(((L_arr >= 78.0) & (L_arr < 90.0)).mean()) <= 0.72
+    assert 0.05 <= float((L_arr >= 90.0).mean()) <= 0.22
+    assert 0.02 <= float((C_arr < 3.0).mean()) <= 0.16
 
-    # Stochastic verso bleed-through
-    assert 0.45 <= float((vb_arr == 0.0).mean()) <= 0.65
-    assert 0.22 <= float(((vb_arr >= 0.06) & (vb_arr <= 0.15)).mean()) <= 0.38
-    assert 0.09 <= float(((vb_arr >= 0.16) & (vb_arr <= 0.28)).mean()) <= 0.22
+    # Stochastic single-layer verso bleed-through (~65% clean, ~25% subtle, ~10% moderate <= 0.19)
+    assert 0.55 <= float((vb_arr == 0.0).mean()) <= 0.75
+    assert 0.15 <= float(((vb_arr >= 0.04) & (vb_arr <= 0.12)).mean()) <= 0.35
+    assert 0.04 <= float(((vb_arr >= 0.12) & (vb_arr <= 0.20)).mean()) <= 0.18
 
-    # Heavy-tailed illumination gradient
-    assert 0.62 <= float((ig_arr <= 0.025).mean()) <= 0.80
-    assert 0.20 <= float((ig_arr >= 0.03).mean()) <= 0.38
+    # Bounded flatbed illumination gradient (<= 0.045)
+    assert 0.55 <= float((ig_arr <= 0.025).mean()) <= 0.92
+    assert 0.08 <= float((ig_arr > 0.025).mean()) <= 0.45
 
-    # Relaxed stroke_scale and revived <0.72 scribble notehead branch
-    assert float(sw_arr.min()) <= 0.86
-    assert float(sw_arr.max()) >= 1.60
-    assert float(nhf_arr.min()) <= 0.54
+    # Calibrated archival stroke_scale [0.88, 1.38] and revived <0.72 scribble notehead branch
+    assert float(sw_arr.min()) <= 0.92
+    assert float(sw_arr.max()) >= 1.30
+    assert float(nhf_arr.min()) <= 0.56
     assert float((nhf_arr < 0.72).mean()) >= 0.12
 
 
@@ -149,16 +149,16 @@ def test_v0109_modern_presets_decollapsed_stationery_and_morphology() -> None:
         nhs.add(st["notehead_archetype"])
 
     assert max(rgb_maxes) < 246.0
-    assert 0.12 <= cool_gray_cnt / 300.0 <= 0.35
+    assert 0.08 <= cool_gray_cnt / 300.0 <= 0.35
     assert 0.12 <= gutter_cnt / 300.0 <= 0.28
-    assert min(vigs) < 0.15 and max(vigs) > 1.85
-    assert min(igs) < 0.005 and max(igs) > 0.090
+    assert min(vigs) <= 0.20 and max(vigs) >= 0.50
+    assert min(igs) <= 0.006 and max(igs) >= 0.030
     assert min(aspects) < 0.65 and max(aspects) > 1.45
     assert min(fills) < 0.60 and max(fills) > 1.20
     assert min(stem_lens) < 0.82 and max(stem_lens) > 1.24
     assert min(beam_thks) < 0.75 and max(beam_thks) > 1.50
     assert min(anisos) < 0.05 and max(anisos) > 0.50
-    assert min(curves) < 0.25 and max(curves) > 2.05
+    assert min(curves) < 0.50 and max(curves) > 2.05
     assert min(slws) < 0.072 and max(slws) > 0.125
     assert len(stems) >= 6 and len(beams) >= 6 and len(nhs) >= 5
 

@@ -15,7 +15,7 @@ def test_flatbed_archival_illumination_damps_gradient_and_mottle_preserving_chro
     st_scan = profile_resolver.apply_scan_ink_profile({"name": "arch_flat_01", "era": "classical"}, bold=0.65)
     r, g, b = st_scan["paper_rgb"]
     assert r > g > b, f"Expected archival parchment R>G>B, got {(r, g, b)}"
-    assert 0.45 <= st_scan["paper_vignette_scale"] <= 0.90
+    assert 0.10 <= st_scan["paper_vignette_scale"] <= 0.65
     assert 0.50 <= st_scan["paper_mottle_lum_scale"] <= 0.95
     assert 0.035 <= st_scan["paper_mottle"] <= 0.175
 

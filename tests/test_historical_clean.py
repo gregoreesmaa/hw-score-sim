@@ -294,15 +294,18 @@ class TestHistoricalCleanMode(unittest.TestCase):
             sp1 = float(st1_d["sp"])
             x0 = int(max(0, st1_d["x_left"] + sp1 * 0.4))
             x1 = int(min(arr_drawn.shape[1], st1_d["x_left"] + sp1 * 3.0))
+            x1_clef = int(min(arr_drawn.shape[1], st1_d["x_left"] + sp1 * 1.6))
             y0 = int(max(0, st1_d["y_center"] - sp1 * 3.5))
             y1 = int(min(arr_drawn.shape[0], st1_d["y_center"] + sp1 * 3.5))
             patch_d = arr_drawn[y0:y1, x0:x1]
             patch_o = arr_omit[y0:y1, x0:x1]
-            # The two renders must differ in System 2's opening header region and have fewer dark ink pixels when omitted
+            clef_d = arr_drawn[y0:y1, x0:x1_clef]
+            clef_o = arr_omit[y0:y1, x0:x1_clef]
+            # The two renders must differ in System 2's opening header region and have fewer dark ink pixels in the clef slot when omitted
             self.assertGreater(float(np.abs(patch_d - patch_o).mean()), 2.0)
             self.assertLess(
-                int((patch_o.mean(axis=2) < 95.0).sum()),
-                int((patch_d.mean(axis=2) < 95.0).sum()),
+                int((clef_o.mean(axis=2) < 95.0).sum()),
+                int((clef_d.mean(axis=2) < 95.0).sum()),
             )
 
             # Verify CLI --omit-cont-header-prob flag

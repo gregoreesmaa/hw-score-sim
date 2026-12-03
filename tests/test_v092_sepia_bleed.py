@@ -221,7 +221,7 @@ def test_sampler_v092_faint_sepia_bleed_share_and_aliases() -> None:
             st, _ = smp.sample(f"piece_{i}", 0)
             if st.get("hairline_ink_mode") == "faint_sepia_bleed":
                 n_fsb += 1
-                assert 0.06 <= float(st["verso_bleed_alpha"]) <= 0.16
+                assert 0.04 <= float(st["verso_bleed_alpha"]) <= 0.19
         assert 30 <= n_fsb <= 75, f"{kw}: faint_sepia_bleed share={n_fsb}/{N} outside ~25% band [30, 75]"
 
     # Direct preset and ink_contrast_mode determinism
@@ -231,7 +231,7 @@ def test_sampler_v092_faint_sepia_bleed_share_and_aliases() -> None:
     assert st1 == st2 and seed1 == seed2
     assert st1["hairline_ink_mode"] == "faint_sepia_bleed"
     assert st1["archival_layout_profile"] == "faint_sepia_bleed"
-    assert 0.06 <= float(st1["verso_bleed_alpha"]) <= 0.16
+    assert 0.04 <= float(st1["verso_bleed_alpha"]) <= 0.19
 
 
 def test_cli_faint_sepia_bleed_flags(tmp_path: Path) -> None:

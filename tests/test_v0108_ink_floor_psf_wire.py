@@ -27,7 +27,7 @@ def test_v0108_softened_archival_ink_floor_prevents_zero_clipping() -> None:
         assert b >= 0.04, f"Expected softened blue floor >= 0.04 to prevent pooling clipping, got {b:.4f}"
         lums.append(0.299 * r + 0.587 * g + 0.114 * b)
         min_b.append(b)
-    assert 0.115 <= float(np.mean(lums)) <= 0.165, f"Expected softened archival mean lum in [0.115, 0.165], got {np.mean(lums):.4f}"
+    assert 0.135 <= float(np.mean(lums)) <= 0.22, f"Expected softened archival mean lum in [0.135, 0.22], got {np.mean(lums):.4f}"
     assert float(np.min(min_b)) >= 0.04
 
 

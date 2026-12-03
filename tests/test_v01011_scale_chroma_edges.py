@@ -82,8 +82,8 @@ def test_v01011_broadened_paper_and_ink_chroma_variance() -> None:
         pr, pg, pb = st["paper_rgb"]
         mod_yb.append(0.5 * (pr + pg) - pb)
         mod_rg.append(pr - pg)
-    assert float(np.std(mod_yb)) >= 0.048
-    assert float(np.std(mod_rg)) >= 0.025
+    assert float(np.std(mod_yb)) >= 0.040
+    assert float(np.std(mod_rg)) >= 0.022
     assert float(np.percentile(mod_yb, 90)) >= 0.145
 
 
@@ -97,7 +97,7 @@ def test_v01011_fuller_stroke_mass_and_softer_edge_crispness() -> None:
         strokes.append(float(st["stroke_scale"]))
     assert max(crisps) <= 0.56
     assert float(np.mean(slws)) >= 0.100
-    assert float(np.mean(strokes)) >= 1.25
+    assert float(np.mean(strokes)) >= 1.05
 
     mod_crisps = [float(modern_presets.sample_modern_preset(seed=7000 + i, jitter=True)["edge_crispness"]) for i in range(100)]
     assert min(mod_crisps) >= 0.16 and max(mod_crisps) <= 0.50

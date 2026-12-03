@@ -21,10 +21,10 @@ PAPER_TYPES: tuple[str, ...] = (
 )
 
 _PAPER_TYPE_TINTS: dict[str, tuple[float, float, float]] = {
-    "aged_rag": (0.88, 0.82, 0.70),
-    "bright_white": (0.98, 0.98, 0.98),
-    "cream_manuscript": (0.95, 0.92, 0.84),
-    "spiral_notebook": (0.97, 0.98, 0.99),
+    "aged_rag": (0.89, 0.80, 0.67),
+    "bright_white": (0.975, 0.968, 0.955),
+    "cream_manuscript": (0.95, 0.882, 0.785),
+    "spiral_notebook": (0.97, 0.972, 0.970),
     "ozalid_blue": (0.86, 0.90, 0.96),
     "soviet_green_tint": (0.86, 0.93, 0.86),
 }
@@ -84,7 +84,8 @@ def make_manuscript_paper(
         r_s = float(np.clip(page_rgb[0], 0.80, 0.96))
         b_s = float(np.clip(r_s - c_tgt, 0.56, 0.88))
         r_s = float(np.clip(b_s + c_tgt, 0.72, 0.96))
-        g_s = float(b_s + 0.62 * (r_s - b_s))
+        g_ratio = float(rng.uniform(0.53, 0.56))
+        g_s = float(b_s + g_ratio * (r_s - b_s))
         page_rgb = np.array([r_s, g_s, b_s], dtype=np.float32)
     img = np.empty((height, width, 3), dtype=np.float32)
     img[:, :, 0] = page_rgb[0]
@@ -188,7 +189,7 @@ def make_manuscript_paper(
         ) * np.float32(min(paper_mottle, 0.25) * 0.155)
         # Decompose warm parchment mottling (0.76, 0.95, 1.26) into luminance + zero-lum chroma
         # so flatbed archival scans control luminance mottling while keeping warm rag chroma variation.
-        lum_part = np.float32(0.92853 * mottle_lum_scale)
+        lum_part = np.float32(0.92853 * 0.55 * mottle_lum_scale)
         img[:, :, 0] += mottle * (lum_part + np.float32(-0.16853))
         img[:, :, 1] += mottle * (lum_part + np.float32(0.02147))
         img[:, :, 2] += mottle * (lum_part + np.float32(0.33147))
@@ -357,14 +358,21 @@ def make_manuscript_paper(
         ghost = np.asarray(pil_g.resize((int(width), int(height)), Image.BILINEAR), dtype=np.float32) * np.float32(1.0 / 255.0)
         verso_rgb = np.clip(ink_rgb * 0.65 + np.array([0.24, 0.20, 0.15], dtype=np.float32), 0.0, 1.0)
         if has_explicit_verso:
-            eff_alpha = float(np.clip(verso_alpha_cfg, 0.0, 0.30))
+            eff_alpha = float(np.clip(verso_alpha_cfg, 0.0, 0.22))
         elif bool(style.get("historical_era", False)):
-            eff_alpha = min(bleed_through, 0.28)
+            u_vb = float(rng.random())
+            if u_vb < 0.65:
+                eff_alpha = 0.0
+            elif u_vb < 0.90:
+                eff_alpha = float(rng.uniform(0.04, 0.11))
+            else:
+                eff_alpha = float(rng.uniform(0.12, 0.19))
         else:
-            eff_alpha = min(bleed_through, 0.25) * 0.28
-        alpha = (np.clip(ghost, 0.0, 1.0) * eff_alpha)[:, :, None]
-        # Subtractive Beer-Lambert absorption preserves recto paper mottle while adding verso bleed density
-        img = np.clip(img - alpha * np.maximum(np.float32(0.05), np.float32(0.92) - verso_rgb[None, None, :]), np.float32(0.0), np.float32(1.0))
+            eff_alpha = min(bleed_through, 0.20) * 0.28
+        if eff_alpha > 1e-4:
+            alpha = (np.clip(ghost, 0.0, 1.0) * eff_alpha)[:, :, None]
+            # Subtractive Beer-Lambert absorption preserves recto paper mottle while adding verso bleed density
+            img = np.clip(img - alpha * np.maximum(np.float32(0.05), np.float32(0.92) - verso_rgb[None, None, :]), np.float32(0.0), np.float32(1.0))
 
     # 5. Optional faint eraser smudges
     if eraser_smudge_prob > 0.0 and float(rng.random()) < eraser_smudge_prob:
@@ -386,7 +394,7 @@ def make_manuscript_paper(
             r2_s = dx * dx + dy * dy
             # Lightened abraded core + faint smudged graphite/ink halo
             core = np.exp(-1.4 * r2_s) * float(rng.uniform(0.025, 0.065))
-            halo = np.exp(-0.45 * r2_s) * float(rng.uniform(0.02, 0.055))
+            halo = np.exp(-0.45 * r2_s) * float(rng.uniform(0.015, 0.035))
             img[y0:y1, x0:x1, :] += core[:, :, None]
             img[y0:y1, x0:x1, :] -= halo[:, :, None] * (1.0 - ink_rgb[None, None, :]) * 0.55
 

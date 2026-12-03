@@ -92,6 +92,68 @@ NOTEHEAD_ARCHETYPES: Tuple[str, ...] = (
     "chevron_wedge",
 )
 
+# Visually coherent intra-page allograph families for natural scribe variation
+NOTEHEAD_FAMILY_NEIGHBORS: Dict[str, Tuple[str, ...]] = {
+    "oval": ("compact", "teardrop", "heavy_wedge"),
+    "compact": ("oval", "teardrop", "pinprick_dot"),
+    "teardrop": ("oval", "compact", "slash"),
+    "slash": ("teardrop", "heavy_wedge", "needle_slash"),
+    "heavy_wedge": ("oval", "slash", "broad_nib_lozenge"),
+    "hollow_diamond": ("slim_diamond", "broad_nib_lozenge", "oval"),
+    "slim_oval": ("oval", "needle_slash", "slim_diamond"),
+    "needle_slash": ("slash", "hairline_dash", "slim_oval"),
+    "hairline_dash": ("needle_slash", "slim_oval", "slash"),
+    "vertical_tick": ("slash", "compact", "needle_slash"),
+    "pinprick_dot": ("compact", "oval"),
+    "slim_diamond": ("hollow_diamond", "slim_oval", "broad_nib_lozenge"),
+    "boomerang_hook": ("chevron_wedge", "slash", "open_loop"),
+    "open_loop": ("oval", "teardrop", "compact"),
+    "zigzag_fill": ("heavy_wedge", "slash", "open_loop"),
+    "broad_nib_lozenge": ("heavy_wedge", "hollow_diamond", "oval"),
+    "ink_blot": ("heavy_wedge", "compact", "oval"),
+    "chevron_wedge": ("boomerang_hook", "heavy_wedge", "slash"),
+}
+
+# Era-matched legible pools for rest_variants.py default wiring
+_ERA_QUARTER_REST_POOLS: Dict[str, Tuple[str, ...]] = {
+    "baroque": ("baroque_reversed_r", "open_double_loop_r", "hairline_needle_s", "brahms_bold_chevron"),
+    "classical": ("beethoven_violent_zig", "schubert_vertical_drop", "chopin_gossamer_3", "brahms_bold_chevron", "liszt_sweeping_s_hook"),
+    "romantic": ("chopin_gossamer_3", "brahms_bold_chevron", "liszt_sweeping_s_hook", "debussy_floating_tilde", "schubert_vertical_drop"),
+    "jazz": ("realbook_chisel_bolt", "bebop_napkin_tick", "studio_copyist_clean_3", "stravinsky_geometric_z"),
+    "modern": ("stravinsky_geometric_z", "shostakovich_looped_2", "studio_copyist_clean_3", "debussy_floating_tilde", "student_awkward_e", "lefty_backslant_hook"),
+}
+
+_ERA_FLAGGED_REST_POOLS: Dict[str, Tuple[str, ...]] = {
+    "baroque": ("baroque_curved_flag", "classic_dot_slash", "open_loop_bulb"),
+    "classical": ("classic_dot_slash", "baroque_curved_flag", "open_loop_bulb", "hurried_7_stroke"),
+    "romantic": ("classic_dot_slash", "open_loop_bulb", "baroque_curved_flag", "hurried_7_stroke"),
+    "jazz": ("heavy_marker_7", "hurried_7_stroke", "classic_dot_slash"),
+    "modern": ("classic_dot_slash", "hurried_7_stroke", "open_loop_bulb", "detached_dot_tick"),
+}
+
+_ERA_BAR_REST_POOLS: Dict[str, Tuple[str, ...]] = {
+    "baroque": ("slanted_wedge_bar", "thick_ink_smudge_bar", "crisp_engraved_block"),
+    "classical": ("crisp_engraved_block", "thick_ink_smudge_bar", "slanted_wedge_bar"),
+    "romantic": ("crisp_engraved_block", "thick_ink_smudge_bar", "slanted_wedge_bar", "double_pass_scribble_bar"),
+    "jazz": ("thick_ink_smudge_bar", "hurried_horizontal_dash", "double_pass_scribble_bar"),
+    "modern": ("crisp_engraved_block", "hurried_horizontal_dash", "hollow_box_sketch", "slanted_wedge_bar"),
+}
+
+
+def _resolve_rest_era_bucket(style: dict) -> str:
+    era = str(style.get("era", "")).strip().lower()
+    name = str(style.get("name", "")).strip().lower()
+    blob = f"{era} {name}"
+    if "baroque" in blob or "renaissance" in blob or "bach" in blob or "handel" in blob or "vivaldi" in blob:
+        return "baroque"
+    if "jazz" in blob or "realbook" in blob or "bebop" in blob or "ellington" in blob:
+        return "jazz"
+    if "modern" in blob or "20c" in blob or "21c" in blob or "contemporary" in blob or "stravinsky" in blob or "shostakovich" in blob or "pencil" in blob or "ballpoint" in blob:
+        return "modern"
+    if "romantic" in blob or "chopin" in blob or "brahms" in blob or "liszt" in blob or "debussy" in blob or "schubert" in blob:
+        return "romantic"
+    return "classical"
+
 _LEGACY_CLEF_ARCHETYPE_MAP: Dict[str, str] = {
     "ornate": "baroque_ornate_scroll",
     "simplified": "classic_engraved",
@@ -474,6 +536,12 @@ def draw_rest(
         if bar_arch in BAR_REST_ARCHETYPES:
             draw_pause_variant(canvas, rt, cx, cy, sp, color_rgb, style, rng, archetype=str(bar_arch))
             return
+        if not bool(style.get("use_legacy_rests", False)):
+            era_key = _resolve_rest_era_bucket(style)
+            pool = _ERA_BAR_REST_POOLS[era_key]
+            picked = pool[int(rng.integers(0, len(pool)))]
+            draw_pause_variant(canvas, rt, cx, cy, sp, color_rgb, style, rng, archetype=picked)
+            return
         # Slightly uneven hand-drawn ink block hanging below (whole) or sitting above (half) the line.
         w = sp * float(rng.uniform(0.92, 1.18))
         h = sp * float(rng.uniform(0.38, 0.52))
@@ -513,6 +581,18 @@ def draw_rest(
             if pause_arch in NEW_QUARTER_REST_ARCHETYPES:
                 draw_pause_variant(canvas, "quarter", cx, cy, sp, color_rgb, style, rng, archetype=str(pause_arch))
                 return
+            use_new = not bool(style.get("use_legacy_rests", False))
+            if use_new:
+                has_legacy_w = bool(style.get("rest_archetype_weights"))
+                new_prob = 0.65 if has_legacy_w else 1.0
+                if rng.random() < new_prob:
+                    era_key = _resolve_rest_era_bucket(style)
+                    pool = list(_ERA_QUARTER_REST_POOLS[era_key])
+                    if float(style.get("tremor_px", 0.25)) >= 0.90:
+                        pool.append("arthritis_tremor_zig")
+                    picked = pool[int(rng.integers(0, len(pool)))]
+                    draw_pause_variant(canvas, "quarter", cx, cy, sp, color_rgb, style, rng, archetype=picked)
+                    return
             arch = _choose_weighted(QUARTER_REST_ARCHETYPES, style.get("rest_archetype_weights"), rng)
         _draw_quarter_rest_archetype(canvas, arch, cx, cy, sp, color_rgb, style, rng)
         return
@@ -521,6 +601,12 @@ def draw_rest(
         flagged_arch = style.get("flagged_rest_archetype")
         if flagged_arch in FLAGGED_REST_ARCHETYPES:
             draw_pause_variant(canvas, rt, cx, cy, sp, color_rgb, style, rng, archetype=str(flagged_arch))
+            return
+        if not bool(style.get("use_legacy_rests", False)):
+            era_key = _resolve_rest_era_bucket(style)
+            pool = _ERA_FLAGGED_REST_POOLS[era_key]
+            picked = pool[int(rng.integers(0, len(pool)))]
+            draw_pause_variant(canvas, rt, cx, cy, sp, color_rgb, style, rng, archetype=picked)
             return
         n_hooks = {"eighth": 1, "16th": 2, "32nd": 3}[rt]
         _draw_flagged_rest(canvas, n_hooks, cx, cy, sp, color_rgb, style, rng)
@@ -603,6 +689,7 @@ def _draw_blob_with_fill_density(
     rng: np.random.Generator,
     fill_density: float,
     sp: float,
+    arch: str = "oval",
 ) -> None:
     """Draw a filled blob notehead modulated by ``notehead_fill_density``."""
     fd = float(np.clip(fill_density, 0.25, 1.50))
@@ -635,6 +722,88 @@ def _draw_blob_with_fill_density(
     local_style = dict(style)
     base_op = float(style.get("stroke_opacity", style.get("opacity", 0.92)))
     local_style["stroke_opacity"] = float(np.clip(base_op * (0.82 + 0.18 * fd), 0.25, 1.0))
+
+    # Pen-gesture filled noteheads: stochastically (35-55% modulated by hurry/implement) draw
+    # filled oval/compact/teardrop heads as a true calligraphic 1.25-turn tight ink spiral
+    # or 2-stroke nib-dab + short entry/exit flick (centroid within +-0.025*sp, area >= 85%).
+    if arch in ("oval", "compact", "teardrop") and min(rx, ry) >= 2.2:
+        if "pen_gesture_notehead_prob" in style:
+            gesture_prob = float(np.clip(style["pen_gesture_notehead_prob"], 0.0, 1.0))
+        else:
+            wob = float(style.get("wobble_px", 0.7))
+            sj = float(style.get("spacing_jitter", 0.15))
+            hurry = float(np.clip((wob - 0.5) * 0.12 + (sj - 0.10) * 0.35, 0.0, 1.0))
+            name_l = str(style.get("name", "")).lower()
+            impl_l = str(style.get("implement", style.get("pen_type", ""))).lower()
+            impl_shift = -0.05 if ("marker" in name_l or "marker" in impl_l or "felt" in impl_l) else 0.03
+            gesture_prob = float(np.clip(0.38 + 0.14 * hurry + impl_shift, 0.35, 0.55))
+
+        if rng.random() < gesture_prob:
+            rad = math.radians(angle_deg)
+            g_style = dict(local_style)
+            g_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), min(rx, ry) * 0.18)
+            g_style["tremor_px"] = min(float(style.get("tremor_px", 0.25)), min(rx, ry) * 0.10)
+            g_style["taper_start"] = 0.06
+            g_style["taper_end"] = 0.08
+            g_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.72)
+            # Keep ink_dropout modest on filled gesture heads so interior stays solidly filled
+            g_style["ink_dropout"] = min(float(style.get("ink_dropout", 0.05)), 0.10)
+            fd_w = 0.92 + 0.14 * min(fd, 1.35)
+            gesture_mode = str(style.get("pen_gesture_mode", ""))
+            use_spiral = (gesture_mode == "spiral") or (gesture_mode != "dab" and rng.random() < 0.50)
+
+            if use_spiral:
+                # 1.25-turn tight inward calligraphic ink spiral (solidly fills >= 85% of oval area).
+                n_pts = 26
+                start_phi = float(rng.uniform(0.0, 2.0 * math.pi))
+                phis = np.linspace(start_phi, start_phi + 1.25 * 2.0 * math.pi, n_pts)
+                shrink = np.linspace(0.76, 0.05, n_pts)
+                spiral_local = np.column_stack((rx * shrink * np.cos(phis), ry * shrink * np.sin(phis)))
+                # Re-center spiral around (0, 0) so pitch centroid stays strictly within +-0.025*sp.
+                spiral_local -= np.mean(spiral_local, axis=0, keepdims=True)
+                stroke_w = max(1.3, min(rx, ry) * 1.24 * fd_w)
+                draw_calligraphic_polyline(
+                    canvas,
+                    _rot_pts(spiral_local, nx, ny, rad),
+                    color_rgb,
+                    stroke_w,
+                    g_style,
+                    kind="notehead",
+                )
+            else:
+                # 2-stroke broad nib-dab symmetric around centroid (solidly fills >= 85% of oval area).
+                off_y = ry * 0.30
+                seg1 = np.array([[-rx * 0.66, -off_y], [rx * 0.66, -off_y * 0.35]], dtype=np.float64)
+                seg2 = np.array([[-rx * 0.66, off_y * 0.35], [rx * 0.66, off_y]], dtype=np.float64)
+                stroke_w = max(1.3, ry * 1.34 * fd_w)
+                draw_calligraphic_polyline(
+                    canvas, _rot_pts(seg1, nx, ny, rad), color_rgb, stroke_w, g_style, kind="notehead"
+                )
+                draw_calligraphic_polyline(
+                    canvas, _rot_pts(seg2, nx, ny, rad), color_rgb, stroke_w * 0.96, g_style, kind="notehead"
+                )
+
+            # Optional short tapered entry/exit flick (subtle, keeps centroid within +-0.025*sp).
+            if rng.random() < 0.45:
+                sign_f = 1.0 if rng.random() < 0.5 else -1.0
+                flick_len = rx * float(rng.uniform(0.16, 0.28))
+                flick_local = np.array(
+                    [[sign_f * rx * 0.68, -sign_f * ry * 0.06], [sign_f * (rx * 0.68 + flick_len), -sign_f * ry * 0.16]],
+                    dtype=np.float64,
+                )
+                f_style = dict(g_style)
+                f_style["taper_start"] = 0.05
+                f_style["taper_end"] = 0.45
+                draw_calligraphic_polyline(
+                    canvas,
+                    _rot_pts(flick_local, nx, ny, rad),
+                    color_rgb,
+                    max(0.60, min(rx, ry) * 0.32),
+                    f_style,
+                    kind="notehead_flick",
+                )
+            return
+
     draw_filled_blob(canvas, nx, ny, rx, ry, angle_deg, color_rgb, local_style, hollow=False)
 
     nib_aniso = float(np.clip(style.get("nib_anisotropy", 0.0), 0.0, 1.0))
@@ -708,6 +877,21 @@ def draw_notehead(
             rng,
             default_weights=_DEFAULT_NOTEHEAD_WEIGHTS,
         )
+
+    # Intra-page coherent allograph mixing (0.18-0.32, +0.15 on 16th/32nd runs, 0.0 if exact_archetype=True).
+    if not bool(style.get("exact_archetype", False)):
+        if "allograph_mix_prob" in style:
+            base_mix = float(np.clip(style["allograph_mix_prob"], 0.0, 1.0))
+        else:
+            wob = float(style.get("wobble_px", 0.7))
+            base_mix = float(np.clip(0.18 + 0.07 * wob, 0.18, 0.32))
+        is_fast_run = raw_dk in ("16th", "32nd", "16", "32", "semiquaver", "demisemiquaver") or bool(
+            style.get("_in_fast_run", False)
+        )
+        mix_prob = float(np.clip(base_mix + (0.15 if is_fast_run else 0.0), 0.0, 0.75))
+        neighbors = NOTEHEAD_FAMILY_NEIGHBORS.get(arch)
+        if mix_prob > 0.0 and neighbors and rng.random() < mix_prob:
+            arch = neighbors[int(rng.integers(0, len(neighbors)))]
 
     from .styles import resolve_ductus_param
     _raw_dur_beats = {
@@ -1022,7 +1206,7 @@ def draw_notehead(
         rx = sp * 0.68 * size_j * rx_mult * float(rng.uniform(0.93, 1.08))
         ry = sp * 0.21 * size_j * ry_mult * float(rng.uniform(0.90, 1.10))
         angle = float(rng.normal(base_angle - 4.0, 6.0))
-        _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, style, rng, fill_density, sp)
+        _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, style, rng, fill_density, sp, arch="slim_oval")
         return
 
     if arch == "needle_slash":
@@ -1092,7 +1276,7 @@ def draw_notehead(
         rx = sp * 0.24 * size_j * rx_mult * float(rng.uniform(0.90, 1.10))
         ry = sp * 0.21 * size_j * ry_mult * float(rng.uniform(0.90, 1.10))
         angle = float(rng.normal(base_angle * 0.5, 10.0))
-        _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, style, rng, fill_density, sp)
+        _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, style, rng, fill_density, sp, arch="pinprick_dot")
         return
 
     if arch == "slim_diamond":
@@ -1209,7 +1393,7 @@ def draw_notehead(
         local_style = dict(style)
         local_style["wobble_px"] = float(style.get("wobble_px", 0.7)) + 0.8
         local_style["ink_pooling"] = min(0.85, float(style.get("ink_pooling", 0.2)) + 0.35)
-        _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, local_style, rng, fill_density, sp)
+        _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, local_style, rng, fill_density, sp, arch="ink_blot")
         if fill_density >= 0.60:
             lobe_ang = float(rng.uniform(0.0, 2.0 * math.pi))
             lx = nx + rx * 0.35 * math.cos(lobe_ang)
@@ -1256,7 +1440,7 @@ def draw_notehead(
         rx = sp * 0.60 * size_j * rx_mult
         ry = sp * 0.43 * size_j * ry_mult
         angle = float(rng.normal(base_angle - 3.0, 6.0))
-        _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, style, rng, fill_density, sp)
+        _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, style, rng, fill_density, sp, arch="teardrop")
         rad = math.radians(angle)
         sign = 1.0 if rng.random() < 0.5 else -1.0
         tip = np.array([nx + sign * rx * 1.18 * math.cos(rad), ny + sign * rx * 1.18 * math.sin(rad)])
@@ -1268,14 +1452,14 @@ def draw_notehead(
         rx = sp * 0.50 * size_j * rx_mult * float(rng.uniform(0.92, 1.08))
         ry = sp * 0.43 * size_j * ry_mult * float(rng.uniform(0.92, 1.08))
         angle = float(rng.normal(base_angle + 8.0, 9.0))
-        _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, style, rng, fill_density, sp)
+        _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, style, rng, fill_density, sp, arch="compact")
         return
 
     # Default "oval"
     rx = sp * 0.62 * size_j * rx_mult * float(rng.uniform(0.93, 1.08))
     ry = sp * 0.45 * size_j * ry_mult * float(rng.uniform(0.92, 1.08))
     angle = float(rng.normal(base_angle, 6.5))
-    _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, style, rng, fill_density, sp)
+    _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, style, rng, fill_density, sp, arch="oval")
 
 
 # ---------------------------------------------------------------------------
@@ -1623,14 +1807,21 @@ def draw_stem_and_flag(
         draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
 
     elif stem_arch == "tapered_quill":
-        # Thick at notehead base, tapering progressively to a needle-sharp tip.
+        # Thick at notehead base, tapering smoothly in a single pass to a needle-sharp tip.
         mid = np.array([0.5 * (ax + tip_x) + float(rng.normal(0.0, 0.04 * sp)), 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay]), mid, np.array([tip_x, tip_y]), n=18)
-        s_thin = dict(local_style)
-        s_thin["taper_end"] = 0.30
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, max(0.60, base_w * 0.45), s_thin, kind="stem")
-        draw_calligraphic_polyline(canvas, stem_pts[:13], color_rgb, base_w * 1.15, local_style, kind="stem")
-        draw_calligraphic_polyline(canvas, stem_pts[:7], color_rgb, base_w * 1.85, local_style, kind="stem")
+        s_taper = dict(local_style)
+        s_taper["taper_start"] = 0.04
+        s_taper["taper_end"] = 0.28
+        draw_calligraphic_polyline(
+            canvas,
+            stem_pts,
+            color_rgb,
+            base_w,
+            s_taper,
+            kind="stem",
+            width_profile=lambda t_arr: 1.85 - 1.40 * (t_arr ** 0.85),
+        )
 
     elif stem_arch == "bowed_right":
         mid = np.array([0.5 * (ax + tip_x) + 0.50 * sp, 0.5 * (ay + tip_y)])
@@ -1760,7 +1951,7 @@ def draw_stem_and_flag(
         draw_calligraphic_polyline(canvas, base_bar, color_rgb, stem_w * 1.15, local_style, kind="stem")
 
     else:  # "whip_taper"
-        # Firm lower stem that whips outward at the tip with a curved flick and razor taper.
+        # Firm lower stem that whips outward at the tip with a single-pass razor taper.
         whip_dx = (0.38 if not beamed else 0.16) * sp
         p0 = np.array([ax, ay])
         p1 = np.array([ax - 0.08 * sp, ay + 0.45 * (tip_y - ay)])
@@ -1768,9 +1959,17 @@ def draw_stem_and_flag(
         p3 = np.array([tip_x + whip_dx, tip_y])
         stem_pts = _eval_cubic(p0, p1, p2, p3, n=18)
         s_tip = dict(local_style)
-        s_tip["taper_end"] = 0.35
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, max(0.60, stem_w * 0.52), s_tip, kind="stem")
-        draw_calligraphic_polyline(canvas, stem_pts[:13], color_rgb, stem_w * 1.18, local_style, kind="stem")
+        s_tip["taper_start"] = 0.05
+        s_tip["taper_end"] = 0.32
+        draw_calligraphic_polyline(
+            canvas,
+            stem_pts,
+            color_rgb,
+            stem_w,
+            s_tip,
+            kind="stem",
+            width_profile=lambda t_arr: 1.22 - 0.72 * (t_arr ** 1.6),
+        )
 
     # ------------------------------------------------------------------
     # 20 Flag Archetypes (for unbeamed 8th / 16th / 32nd+ notes)
@@ -1939,6 +2138,7 @@ def draw_beam(
     style: dict,
     rng: np.random.Generator,
     extra_sag_px: float = 0.0,
+    junction_ts: Optional[Sequence[float]] = None,
 ) -> None:
     """Draw a polymorphic handwritten beam across 14 distinct morphological archetypes."""
     dx = x1 - x0
@@ -1987,7 +2187,7 @@ def draw_beam(
         bow = float(rng.normal(0.0, 0.03 * sp))
         p1 = 0.5 * (p0 + p2) + np.array([nx * bow, ny * bow]) + sag_ctrl
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.45)
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w, local_style, kind="beam")
+        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "thick_marker":
         over = 0.08 * sp
@@ -1997,7 +2197,7 @@ def draw_beam(
         local_style["taper_start"] = 0.01
         local_style["taper_end"] = 0.01
         local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.88)
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w * 1.95, local_style, kind="beam")
+        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w * 1.95, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "hairline_thin":
         over = 0.04 * sp
@@ -2005,7 +2205,7 @@ def draw_beam(
         p2 = np.array([x1 + ux * over, y1 + uy * over])
         p1 = 0.5 * (p0 + p2) + sag_ctrl
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.35)
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, max(0.85, base_w * 0.34), local_style, kind="beam")
+        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, max(0.85, base_w * 0.34), local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "arched_convex":
         # Pronounced upward rainbow arch (-y normal direction).
@@ -2014,7 +2214,7 @@ def draw_beam(
         p2 = np.array([x1 + ux * over, y1 + uy * over])
         arch_h = max(0.46 * sp, min(0.85 * sp, length * 0.14))
         p1 = 0.5 * (p0 + p2) - np.array([nx * arch_h, ny * arch_h]) + sag_ctrl
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.02, local_style, kind="beam")
+        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.02, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "sagged_concave":
         # Pronounced downward hammock sag (+y normal direction).
@@ -2023,22 +2223,25 @@ def draw_beam(
         p2 = np.array([x1 + ux * over, y1 + uy * over])
         sag_h = max(0.46 * sp, min(0.85 * sp, length * 0.14))
         p1 = 0.5 * (p0 + p2) + np.array([nx * sag_h, ny * sag_h]) + sag_ctrl
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.02, local_style, kind="beam")
+        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.02, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "tapered_wedge":
-        # Thick at left end, progressively tapering to a fine tip at right end.
+        # Single-pass smooth tapered wedge: thick at left end, progressively tapering to a fine tip at right.
         p0 = np.array([x0 - ux * 0.06 * sp, y0 - uy * 0.06 * sp])
         p2 = np.array([x1 + ux * 0.10 * sp, y1 + uy * 0.10 * sp])
-        n_segs = 6
+        p1 = 0.5 * (p0 + p2) + sag_ctrl
         local_style["taper_start"] = 0.02
         local_style["taper_end"] = 0.08
-        for s_i in range(n_segs):
-            t0 = s_i / n_segs
-            t1 = min(1.0, (s_i + 1.15) / n_segs)
-            pa = p0 * (1.0 - t0) + p2 * t0
-            pb = p0 * (1.0 - t1) + p2 * t1
-            w_seg = base_w * (1.70 - 1.32 * (s_i / max(1, n_segs - 1)))
-            draw_calligraphic_polyline(canvas, _apply_sag_pts(np.vstack((pa, pb))), color_rgb, max(0.85, w_seg), local_style, kind="beam")
+        draw_calligraphic_polyline(
+            canvas,
+            _eval_quad(p0, p1, p2, n=max(16, n_pts)),
+            color_rgb,
+            base_w,
+            local_style,
+            kind="beam",
+            junction_ts=junction_ts,
+            width_profile=lambda t_arr: 1.70 - 1.32 * t_arr,
+        )
 
     elif arch == "overhanging_ends":
         # Wild dramatic overshoots extending ~0.62 sp past both ends with tapered flicks.
@@ -2049,7 +2252,7 @@ def draw_beam(
         p1 = 0.5 * (p0 + p2) + np.array([nx * float(rng.normal(0.0, 0.06 * sp)), ny * float(rng.normal(0.0, 0.06 * sp))]) + sag_ctrl
         local_style["taper_start"] = 0.24
         local_style["taper_end"] = 0.24
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.05, local_style, kind="beam")
+        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.05, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "short_clipped":
         # Clipped/recessed beam stopping slightly short of outer stem edges.
@@ -2060,9 +2263,9 @@ def draw_beam(
         local_style["taper_end"] = 0.01
         if abs(extra_sag_px) > 1e-3:
             p1 = 0.5 * (p0 + p2) + sag_ctrl
-            draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w * 0.92, local_style, kind="beam")
+            draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w * 0.92, local_style, kind="beam", junction_ts=junction_ts)
         else:
-            draw_calligraphic_polyline(canvas, np.vstack((p0, p2)), color_rgb, base_w * 0.92, local_style, kind="beam")
+            draw_calligraphic_polyline(canvas, np.vstack((p0, p2)), color_rgb, base_w * 0.92, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "scribble_double_pass":
         # Hurried composer double-stroke beam: two slightly diverging/crossing passes.
@@ -2075,11 +2278,11 @@ def draw_beam(
         p2b = np.array([x1 + ux * 0.10 * sp - nx * sep * 0.8, y1 + uy * 0.10 * sp - ny * sep * 0.8])
         p1b = 0.5 * (p0b + p2b) + np.array([nx * 0.12 * sp, ny * 0.12 * sp]) + sag_ctrl
 
-        draw_calligraphic_polyline(canvas, _eval_quad(p0a, p1a, p2a, n=n_pts), color_rgb, max(1.0, base_w * 0.62), local_style, kind="beam")
-        draw_calligraphic_polyline(canvas, _eval_quad(p0b, p1b, p2b, n=n_pts), color_rgb, max(1.0, base_w * 0.58), local_style, kind="beam")
+        draw_calligraphic_polyline(canvas, _eval_quad(p0a, p1a, p2a, n=n_pts), color_rgb, max(1.0, base_w * 0.62), local_style, kind="beam", junction_ts=junction_ts)
+        draw_calligraphic_polyline(canvas, _eval_quad(p0b, p1b, p2b, n=n_pts), color_rgb, max(1.0, base_w * 0.58), local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "calligraphic_ribbon":
-        # S-curved calligraphic ribbon beam with dramatic central swell and nib contrast.
+        # S-curved calligraphic ribbon beam with single-pass smooth central swell and nib contrast.
         p0 = np.array([x0 - ux * 0.10 * sp, y0 - uy * 0.10 * sp])
         p3 = np.array([x1 + ux * 0.10 * sp, y1 + uy * 0.10 * sp])
         wave = 0.24 * sp
@@ -2088,12 +2291,18 @@ def draw_beam(
         curve = _apply_sag_pts(_eval_cubic(p0, p1, p2, p3, n=max(20, n_pts)))
         local_style["nib_angle_deg"] = 46.0
         local_style["nib_min_ratio"] = 0.20
-        local_style["taper_start"] = 0.22
-        local_style["taper_end"] = 0.22
-        draw_calligraphic_polyline(canvas, curve, color_rgb, base_w * 0.72, local_style, kind="beam")
-        m0 = max(1, len(curve) // 5)
-        m1 = max(m0 + 2, len(curve) - len(curve) // 5)
-        draw_calligraphic_polyline(canvas, curve[m0:m1], color_rgb, base_w * 1.48, local_style, kind="beam")
+        local_style["taper_start"] = 0.18
+        local_style["taper_end"] = 0.18
+        draw_calligraphic_polyline(
+            canvas,
+            curve,
+            color_rgb,
+            base_w,
+            local_style,
+            kind="beam",
+            junction_ts=junction_ts,
+            width_profile=lambda t_arr: 0.70 + 0.85 * np.sin(math.pi * t_arr),
+        )
 
     elif arch == "stepped_wobbly":
         # Uneven hand-drawn stepped/undulating beam with pronounced vertical steps.
@@ -2106,7 +2315,7 @@ def draw_beam(
         steps[-1] *= 0.2
         pts = _apply_sag_pts(np.column_stack((xs + nx * steps, ys + ny * steps)))
         local_style["wobble_px"] = max(2.2, float(style.get("wobble_px", 0.7)))
-        draw_calligraphic_polyline(canvas, pts, color_rgb, base_w * 0.96, local_style, kind="beam")
+        draw_calligraphic_polyline(canvas, pts, color_rgb, base_w * 0.96, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "gapped_broken":
         # Pen-skip broken beam with 1-2 crisp ink-lift gaps in the middle.
@@ -2122,9 +2331,14 @@ def draw_beam(
                 pa = p0 * (1.0 - ta) + p2 * ta
                 pb = p0 * (1.0 - tb) + p2 * tb
                 pm = 0.5 * (pa + pb)
-                draw_calligraphic_polyline(canvas, _apply_sag_pts(np.vstack((pa, pm, pb))), color_rgb, base_w, local_style, kind="beam")
+                span_jts = (
+                    [(jt - ta) / max(1e-6, tb - ta) for jt in junction_ts if ta <= jt <= tb]
+                    if junction_ts
+                    else None
+                )
+                draw_calligraphic_polyline(canvas, _apply_sag_pts(np.vstack((pa, pm, pb))), color_rgb, base_w, local_style, kind="beam", junction_ts=span_jts)
         else:
-            draw_calligraphic_polyline(canvas, _apply_sag_pts(np.vstack((p0, 0.5 * (p0 + p2), p2))), color_rgb, base_w, local_style, kind="beam")
+            draw_calligraphic_polyline(canvas, _apply_sag_pts(np.vstack((p0, 0.5 * (p0 + p2), p2))), color_rgb, base_w, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "wide_spaced_bars":
         # Lean crisp beam bar (paired with 0.92*sp wide inter-beam spacing in multi-beam groups).
@@ -2133,7 +2347,7 @@ def draw_beam(
         p2 = np.array([x1 + ux * over, y1 + uy * over])
         p1 = 0.5 * (p0 + p2) + sag_ctrl
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.50)
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, max(1.0, base_w * 0.76), local_style, kind="beam")
+        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, max(1.0, base_w * 0.76), local_style, kind="beam", junction_ts=junction_ts)
 
     else:  # "tight_crammed_bars"
         # Compact dense bar (paired with 0.42*sp tight inter-beam spacing in multi-beam groups).
@@ -2143,7 +2357,7 @@ def draw_beam(
         p1 = 0.5 * (p0 + p2) + np.array([nx * float(rng.normal(0.0, 0.04 * sp)), ny * float(rng.normal(0.0, 0.04 * sp))]) + sag_ctrl
         local_style["taper_start"] = 0.02
         local_style["taper_end"] = 0.02
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w * 1.12, local_style, kind="beam")
+        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w * 1.12, local_style, kind="beam", junction_ts=junction_ts)
 
 
 def draw_ledger_line(
@@ -2529,16 +2743,15 @@ def draw_slur_or_tie(
     local_style = dict(style)
     local_style["taper_start"] = 0.24
     local_style["taper_end"] = 0.24
-    draw_calligraphic_polyline(canvas, curve, color_rgb, thin_w, local_style, kind="slur")
-
-    # Subtle calligraphic thickening at the apex of the arch.
-    mid_p1 = p1 + np.array([0.0, sign * 0.12 * sp])
-    mid_p2 = p2 + np.array([0.0, sign * 0.12 * sp])
-    inner = _eval_cubic(p0, mid_p1, mid_p2, p3, n=n_pts)
-    s0 = max(1, n_pts // 6)
-    s1 = min(n_pts - 1, n_pts - n_pts // 6)
-    if s1 > s0 + 1:
-        draw_calligraphic_polyline(canvas, inner[s0:s1], color_rgb, thin_w * 1.15, local_style, kind="slur")
+    draw_calligraphic_polyline(
+        canvas,
+        curve,
+        color_rgb,
+        thin_w,
+        local_style,
+        kind="slur",
+        width_profile=lambda t_arr: 0.72 + 0.95 * np.sin(math.pi * t_arr),
+    )
 
 
 def draw_fermata(
