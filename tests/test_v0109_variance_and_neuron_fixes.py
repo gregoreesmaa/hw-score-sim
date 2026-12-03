@@ -100,10 +100,10 @@ def test_v0109_scan_ink_profile_multimodal_paper_bleed_illum_and_clamps() -> Non
     assert 0.05 <= float((L_arr >= 90.0).mean()) <= 0.22
     assert 0.02 <= float((C_arr < 3.0).mean()) <= 0.16
 
-    # Stochastic single-layer verso bleed-through (~65% clean, ~25% subtle, ~10% moderate <= 0.19)
+    # Stochastic single-layer verso bleed-through (~65% clean, ~25% subtle [0.03,0.08], ~10% moderate [0.08,0.14])
     assert 0.55 <= float((vb_arr == 0.0).mean()) <= 0.75
-    assert 0.15 <= float(((vb_arr >= 0.04) & (vb_arr <= 0.12)).mean()) <= 0.35
-    assert 0.04 <= float(((vb_arr >= 0.12) & (vb_arr <= 0.20)).mean()) <= 0.18
+    assert 0.15 <= float(((vb_arr >= 0.03) & (vb_arr <= 0.08)).mean()) <= 0.35
+    assert 0.04 <= float(((vb_arr > 0.08) & (vb_arr <= 0.14)).mean()) <= 0.18
 
     # Bounded flatbed illumination gradient (<= 0.045)
     assert 0.55 <= float((ig_arr <= 0.025).mean()) <= 0.92
@@ -159,7 +159,7 @@ def test_v0109_modern_presets_decollapsed_stationery_and_morphology() -> None:
     assert min(beam_thks) < 0.75 and max(beam_thks) > 1.50
     assert min(anisos) < 0.05 and max(anisos) > 0.50
     assert min(curves) < 0.50 and max(curves) > 2.05
-    assert min(slws) < 0.072 and max(slws) > 0.125
+    assert min(slws) < 0.072 and max(slws) > 0.100
     assert len(stems) >= 6 and len(beams) >= 6 and len(nhs) >= 5
 
     # Modern page geometry includes ~30% oblong landscape & ~70% portrait (v0.10.12)

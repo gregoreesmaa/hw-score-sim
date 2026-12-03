@@ -132,7 +132,7 @@ _ERA_FLAGGED_REST_POOLS: Dict[str, Tuple[str, ...]] = {
 }
 
 _ERA_BAR_REST_POOLS: Dict[str, Tuple[str, ...]] = {
-    "baroque": ("slanted_wedge_bar", "thick_ink_smudge_bar", "crisp_engraved_block"),
+    "baroque": ("crisp_engraved_block", "thick_ink_smudge_bar", "slanted_wedge_bar"),
     "classical": ("crisp_engraved_block", "thick_ink_smudge_bar", "slanted_wedge_bar"),
     "romantic": ("crisp_engraved_block", "thick_ink_smudge_bar", "slanted_wedge_bar", "double_pass_scribble_bar"),
     "jazz": ("thick_ink_smudge_bar", "hurried_horizontal_dash", "double_pass_scribble_bar"),
@@ -720,8 +720,12 @@ def _draw_blob_with_fill_density(
         return
 
     local_style = dict(style)
+    in_dense_chord = bool(style.get("_in_dense_chord", False))
     base_op = float(style.get("stroke_opacity", style.get("opacity", 0.92)))
     local_style["stroke_opacity"] = float(np.clip(base_op * (0.82 + 0.18 * fd), 0.25, 1.0))
+    if in_dense_chord:
+        local_style["ink_feather"] = min(float(style.get("ink_feather", 0.0)), 0.10)
+        local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), max(0.35, min(rx, ry) * 0.14))
 
     # Pen-gesture filled noteheads: stochastically (35-55% modulated by hurry/implement) draw
     # filled oval/compact/teardrop heads as a true calligraphic 1.25-turn tight ink spiral
@@ -828,7 +832,7 @@ def _draw_blob_with_fill_density(
             kind="notehead_quill_dab",
         )
 
-    if fd > 1.12:
+    if fd > 1.12 and not in_dense_chord:
         # Heavy/saturated ink pass across the body of the notehead.
         rad = math.radians(angle_deg)
         extra_scale = min(1.12, 0.85 + 0.18 * (fd - 1.0))
@@ -2169,6 +2173,10 @@ def draw_beam(
     local_style = dict(style)
     local_style["taper_start"] = 0.05
     local_style["taper_end"] = 0.05
+    # Prevent dense beams (especially 18c beamed 16ths) from breaking into splatter confetti
+    # while preserving continuous calligraphic nib swells and junction_ts pooling.
+    local_style["ink_dropout"] = min(float(style.get("ink_dropout", 0.05)), 0.06)
+    local_style["ink_feather"] = min(float(style.get("ink_feather", 0.0)), 0.25)
     n_pts = max(12, int(length / 7.0))
     sag_ctrl = np.array([0.0, 2.0 * float(extra_sag_px)], dtype=np.float64)
 
@@ -2318,12 +2326,12 @@ def draw_beam(
         draw_calligraphic_polyline(canvas, pts, color_rgb, base_w * 0.96, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "gapped_broken":
-        # Pen-skip broken beam with 1-2 crisp ink-lift gaps in the middle.
+        # Pen-skip broken beam with 1-2 crisp ink-lift gaps on long beams only (no short-beam confetti).
         p0 = np.array([x0 - ux * 0.06 * sp, y0 - uy * 0.06 * sp])
         p2 = np.array([x1 + ux * 0.06 * sp, y1 + uy * 0.06 * sp])
-        if length > 1.6 * sp:
-            gap_frac = min(0.24, max(0.10, (0.34 * sp) / length))
-            if length > 4.2 * sp:
+        if length > 2.8 * sp:
+            gap_frac = min(0.20, max(0.08, (0.30 * sp) / length))
+            if length > 5.5 * sp:
                 spans = [(0.0, 0.30), (0.30 + gap_frac, 0.64), (0.64 + gap_frac, 1.0)]
             else:
                 spans = [(0.0, 0.50 - 0.5 * gap_frac), (0.50 + 0.5 * gap_frac, 1.0)]

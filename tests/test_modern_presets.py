@@ -80,7 +80,7 @@ def test_preset_physical_invariants() -> None:
     assert b > g > r
     assert 0.10 <= r <= 0.17 and 0.20 <= g <= 0.31 and 0.46 <= b <= 0.63
     sr, sg, sb = blue["staff_ink_rgb"]
-    assert abs(sr - sb) < 0.03 and sr < 0.20  # crisp printed black staff lines
+    assert abs(sr - sb) < 0.03 and 0.38 <= sr <= 0.54  # softened mid-dark gray printed staff lines
     assert blue["nib_min_ratio"] >= 0.85
 
     black = mp.get_modern_preset("modern_ballpoint_black")

@@ -136,19 +136,20 @@ def layout_score_pages(
     sp_scale_mult = float(np.clip(style.get("sp_scale_mult", 1.0), 0.58, 1.55))
     sp = float(np.clip(sp * sp_scale_mult, 8.0, 26.0))
 
-    default_mx_frac = float(style.get("margin_x", page_w * 0.065)) / max(1.0, float(page_w))
+    default_mx_frac = float(style.get("margin_x", page_w * 0.048)) / max(1.0, float(page_w))
     ml_frac = float(np.clip(style.get("margin_left_frac", default_mx_frac), 0.015, 0.20))
     mr_frac = float(np.clip(style.get("margin_right_frac", default_mx_frac), 0.015, 0.22))
-    mt_frac = float(np.clip(style.get("margin_top_frac", float(style.get("margin_top", page_h * 0.075)) / max(1.0, float(page_h))), 0.020, 0.28))
-    mb_frac = float(np.clip(style.get("margin_bottom_frac", float(style.get("margin_bottom", page_h * 0.065)) / max(1.0, float(page_h))), 0.020, 0.22))
+    mt_frac = float(np.clip(style.get("margin_top_frac", float(style.get("margin_top", page_h * 0.055)) / max(1.0, float(page_h))), 0.020, 0.28))
+    mb_frac = float(np.clip(style.get("margin_bottom_frac", float(style.get("margin_bottom", page_h * 0.048)) / max(1.0, float(page_h))), 0.020, 0.22))
 
     # Reserve left clearance for binding hardware (3-hole punch / spiral / gutter)
     bind_mode = str(style.get("paper_binding_mode") or "none").strip().lower()
-    if bind_mode in ("three_hole_punch", "wire_spiral_left", "book_gutter_shadow_left"):
+    has_left_bind = bind_mode in ("three_hole_punch", "wire_spiral_left", "book_gutter_shadow_left")
+    if has_left_bind:
         ml_frac = max(ml_frac, 0.088)
     furn_mode = str(style.get("page_furniture_mode") or "none").strip().lower()
     if furn_mode != "none":
-        mt_frac = max(mt_frac, 0.135)
+        mt_frac = max(mt_frac, 0.112)
     # Reserve clearance for optional dark/parchment scanner-bed margins
     border_style = str(style.get("scanner_border_mode") or "none").strip().lower()
     scan_frac = float(np.clip(style.get("scanner_margin_frac", 0.0), 0.0, 0.08 if border_style != "none" else 0.05))
@@ -158,6 +159,17 @@ def layout_score_pages(
         mr_frac = max(mr_frac, pad_s + 0.034)
         mt_frac = max(mt_frac, pad_s + 0.040)
         mb_frac = max(mb_frac, pad_s + 0.036)
+    else:
+        # Gently tighten overly generous outer margins when safe so manuscript ink coverage
+        # matches real archival pages (~0.10-0.12) while keeping sp@1024 >= 4.5.
+        if not has_left_bind and ml_frac > 0.070:
+            ml_frac = max(0.050, ml_frac * 0.84)
+        if mr_frac > 0.070:
+            mr_frac = max(0.050, mr_frac * 0.84)
+        if furn_mode == "none" and mt_frac > 0.085:
+            mt_frac = max(0.055, mt_frac * 0.84)
+        if mb_frac > 0.075:
+            mb_frac = max(0.050, mb_frac * 0.84)
 
     x_left_base = page_w * ml_frac
     x_right_base = page_w * (1.0 - mr_frac)
@@ -181,8 +193,8 @@ def layout_score_pages(
     intra_gap_mult = float(np.clip(style.get("intra_gap_mult", 1.0), 0.52, 1.85))
     inter_gap_mult = float(np.clip(style.get("inter_system_gap_mult", 1.0), 0.42, 2.20))
     vr_mode = str(style.get("vertical_rhythm_mode") or "uniform").strip().lower()
-    intra_gap = ((7.2 if has_lyrics else 6.5) * sp * intra_gap_mult) if n_staves > 1 else 0.0
-    inter_system_gap = ((8.2 if has_lyrics else 7.5) * sp if n_staves == 1 else 6.2 * sp) * inter_gap_mult
+    intra_gap = ((6.6 if has_lyrics else 5.9) * sp * intra_gap_mult) if n_staves > 1 else 0.0
+    inter_system_gap = ((7.4 if has_lyrics else 6.6) * sp if n_staves == 1 else 5.6 * sp) * inter_gap_mult
 
     # Wire vertical_rhythm_mode into base inter/intra system vertical spacing
     if vr_mode == "crushed_collision_sketch":
@@ -235,7 +247,7 @@ def layout_score_pages(
         staff_step = avail_h / float(target_staves)
         sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 9.6), 4.8, 12.5))
         scale_1024 = float(max(page_w, page_h)) / 1024.0
-        sp_floor = max(4.2, 4.3 * scale_1024) if bool(style.get("dense_archival_fill_page", False)) else max(5.0, 4.8 * scale_1024)
+        sp_floor = max(4.6, 4.6 * scale_1024) if bool(style.get("dense_archival_fill_page", False)) else max(5.0, 4.8 * scale_1024)
         sp_ceil_1024 = float(np.clip(style.get("dense_archival_sp_ceil_1024", 13.5), 6.0, 16.0))
         sp_ceil = min(32.0, max(sp_ceil_1024, sp_ceil_1024 * scale_1024))
         sp = float(np.clip(staff_step / sp_div, sp_floor, sp_ceil))
@@ -1360,6 +1372,134 @@ def _resolve_l3_script_style(style: Dict[str, Any]) -> str:
     return "modern_mixed"
 
 
+_LATIN_HANDWRITTEN_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
+    "cursive_kurrent": (
+        # Windows cursive/script/italic handwritten faces
+        "segoesc.ttf", "gabriola.ttf", "segoepr.ttf", "pristina.ttf", "french.ttf",
+        "freestyle.ttf", "vivaldi.ttf", "kunstler.ttf", "mvboli.ttf", "palai.ttf",
+        "georgiai.ttf", "timesi.ttf",
+        # Linux / macOS cursive/italic faces
+        "urwchancery-mediumitalic.otf", "z003-mediumitalic.otf", "notoserif-italic.ttf",
+        "dejavuserif-italic.ttf", "liberationserif-italic.ttf", "freeserifitalic.ttf",
+        "snellroundhand.ttc", "bradley hand bold.ttf", "zapfino.ttf",
+    ),
+    "modern_mixed": (
+        # Windows handwritten print/script faces
+        "segoepr.ttf", "segoesc.ttf", "mvboli.ttf", "inkfree.ttf", "comic.ttf",
+        "comici.ttf", "gabriola.ttf", "calibrii.ttf", "georgiai.ttf",
+        # Linux / macOS handwritten/italic faces
+        "notoserif-italic.ttf", "dejavuserif-italic.ttf", "liberationserif-italic.ttf",
+        "freeserifitalic.ttf", "bradley hand bold.ttf", "noteworthy.ttc",
+    ),
+    "all_caps_copyist": (
+        "segoepr.ttf", "mvboli.ttf", "inkfree.ttf", "comic.ttf", "segoesc.ttf",
+        "dejavusans-oblique.ttf", "notosans-italic.ttf",
+    ),
+}
+
+
+def _resolve_latin_handwritten_font(
+    word: str,
+    script_mode: str,
+    *,
+    italic: bool = False,
+) -> Optional[Tuple[str, int]]:
+    """Find an installed cursive/handwritten TrueType font whose SFNT cmap covers every char in ``word``."""
+    from . import unicode_text
+
+    font_index_map = unicode_text._get_font_file_index()
+    if not font_index_map:
+        return None
+    mode_key = "cursive_kurrent" if (italic and script_mode != "all_caps_copyist") else script_mode
+    candidates = _LATIN_HANDWRITTEN_FONT_CANDIDATES.get(mode_key, _LATIN_HANDWRITTEN_FONT_CANDIDATES["modern_mixed"])
+    req_cps = [ord(c) for c in word if not c.isspace()]
+    if not req_cps:
+        return None
+    for fn in candidates:
+        path = font_index_map.get(fn)
+        if not path:
+            continue
+        cmap = unicode_text.read_sfnt_cmap(path, 0)
+        if cmap and all(cp in cmap for cp in req_cps):
+            return (path, 0)
+    return None
+
+
+def _draw_latin_ttf_word(
+    canvas: Any,
+    word: str,
+    x: float,
+    y_baseline: float,
+    size_px: float,
+    ink_rgb: Any,
+    style: Dict[str, Any],
+    np_rng: np.random.Generator,
+    *,
+    font_path: str,
+    font_idx: int,
+    slant_deg: float,
+    bold: bool = False,
+    adv_mult: float = 1.0,
+) -> Optional[float]:
+    """Render a Latin word using an installed cursive/handwritten font in exact active ``ink_rgb``."""
+    from PIL import ImageDraw
+    from . import unicode_text
+
+    ss = 2
+    px_sz = max(12, int(round(size_px * (1.16 if bold else 1.08) * ss)))
+    font = unicode_text._load_pil_font(font_path, font_idx, px_sz)
+    if font is None:
+        return None
+    pad = max(6, int(round(size_px * 0.45 * ss)))
+    dummy = Image.new("L", (4, 4), 0)
+    bbox = ImageDraw.Draw(dummy).textbbox((0, 0), word, font=font)
+    tw = int(bbox[2] - bbox[0])
+    th = int(bbox[3] - bbox[1])
+    if tw <= 0 or th <= 0:
+        return None
+
+    img = Image.new("L", (tw + 2 * pad, th + 2 * pad), 0)
+    draw = ImageDraw.Draw(img)
+    draw.text((pad - bbox[0], pad - bbox[1]), word, fill=255, font=font)
+    if bold:
+        # Subtle 1px horizontal double-strike for bold handwritten emphasis
+        draw.text((pad - bbox[0] + 1, pad - bbox[1]), word, fill=220, font=font)
+    mask_hi = np.asarray(img, dtype=np.float32) / 255.0
+
+    eff_slant = float(np.clip(slant_deg * 0.55 + np_rng.normal(0.0, 1.8), -20.0, 22.0))
+    wob_px = min(float(style.get("wobble_px", 0.7)), size_px * 0.055) * ss
+    warped_hi = unicode_text._warp_glyph_mask(mask_hi, eff_slant, max(0.35, wob_px), np_rng)
+    out_w = max(2, warped_hi.shape[1] // ss)
+    out_h = max(2, warped_hi.shape[0] // ss)
+    mask_lo = (
+        np.asarray(
+            Image.fromarray(np.clip(warped_hi * 255.0, 0, 255).astype(np.uint8), mode="L").resize(
+                (out_w, out_h), Image.Resampling.BILINEAR
+            ),
+            dtype=np.float32,
+        )
+        / 255.0
+    )
+
+    try:
+        ascent, _ = font.getmetrics()
+    except Exception:
+        ascent = int(px_sz * 0.80)
+    glyph_top_hi = bbox[1] - pad
+    warp_pad_y_lo = (warped_hi.shape[0] - mask_hi.shape[0]) * 0.5 / ss
+    warp_pad_x_lo = (warped_hi.shape[1] - mask_hi.shape[1]) * 0.5 / ss
+    y_off = int(round(y_baseline - (ascent - glyph_top_hi) / ss - warp_pad_y_lo))
+    x_off = int(round(x + (bbox[0] - pad) / ss - warp_pad_x_lo))
+    unicode_text._composite_warped_mask(canvas, mask_lo, x_off, y_off, ink_rgb, style, np_rng)
+
+    try:
+        adv_hi = float(font.getlength(word))
+    except Exception:
+        adv_hi = float(tw) * 1.05
+    adv_lo = max(size_px * 0.40 * len(word), adv_hi / ss) * adv_mult
+    return x + adv_lo
+
+
 def _draw_handwritten_text(
     canvas: Any,
     stroke_mod: Any,
@@ -1373,11 +1513,16 @@ def _draw_handwritten_text(
     italic: bool = False,
     bold: bool = False,
     preserve_case: bool = False,
+    sp: Optional[float] = None,
 ) -> float:
-    """Render handwritten text in matching ink, slant, and calligraphic stroke physics."""
+    """Render handwritten text in matching active pen ink, slant, baseline drift, and cursive/handwritten physics."""
     if not text:
         return x
     from . import unicode_text
+
+    # Always resolve active pen ink_rgb (never fall back to generic gray/black serif on colored pen)
+    active_ink = ink_rgb if ink_rgb is not None else style.get("ink_rgb", (0.12, 0.10, 0.08))
+    ref_sp = float(sp) if (sp is not None and sp > 0.0) else float(size_px)
 
     nfc_text = unicode_text.normalize_nfc(text)
     script_mode = _resolve_l3_script_style(style)
@@ -1391,31 +1536,36 @@ def _draw_handwritten_text(
         adv_mult = 1.12
         w_mult = 1.12
     else:
-        slant_deg = base_slant + (12.0 if italic else 0.0)
+        slant_deg = base_slant + (10.0 if italic else 4.0)
         adv_mult = 1.0
         w_mult = 1.0
 
     shear = math.tan(math.radians(float(np.clip(slant_deg, -24.0, 28.0))))
     w = max(0.85, size_px * (0.145 if bold else 0.105) * w_mult)
     cursor = x
+    base_op = float(style.get("stroke_opacity", style.get("opacity", 0.92)))
 
     local_style = dict(style)
     local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), size_px * 0.06)
     local_style["tremor_px"] = min(float(style.get("tremor_px", 0.2)), size_px * 0.03)
+    use_stroke_only = bool(style.get("use_stroke_font_only", False))
 
     for run_script, run_text in unicode_text.segment_text_runs(nfc_text):
         if run_script != "latin":
             run_draw = run_text.upper() if (script_mode == "all_caps_copyist" and not preserve_case) else run_text
+            word_dy = float(np_rng.uniform(-0.14, 0.14)) * ref_sp if len(run_draw.strip()) >= 2 else 0.0
+            word_style = dict(local_style)
+            word_style["stroke_opacity"] = float(np.clip(base_op * float(np_rng.uniform(0.90, 1.06)), 0.40, 1.0))
             cursor = unicode_text.draw_non_latin_run(
                 canvas,
                 stroke_mod,
                 run_draw,
                 run_script,
                 cursor,
-                y_baseline,
+                y_baseline + word_dy,
                 size_px,
-                ink_rgb,
-                style,
+                active_ink,
+                word_style,
                 np_rng,
                 slant_deg=slant_deg,
                 italic=italic,
@@ -1425,49 +1575,89 @@ def _draw_handwritten_text(
             )
             continue
 
-        norm_text = "".join(_TEXT_CHAR_NORMALIZE.get(c, c) for c in run_text)
-        if script_mode == "all_caps_copyist" and not preserve_case:
-            norm_text = norm_text.upper()
+        # Split Latin run into words and whitespace so each word gets natural baseline drift
+        # (±0.10-0.18 * sp) and subtle pressure/opacity variation in the active pen ink.
+        tokens = re.findall(r"\S+|\s+", run_text)
+        for tok in tokens:
+            if tok.isspace():
+                cursor += size_px * 0.42 * adv_mult * len(tok)
+                continue
 
-        prev_end: Optional[Tuple[float, float]] = None
-        for ch in norm_text:
-            if ch == " ":
-                cursor += size_px * 0.42 * adv_mult
-                prev_end = None
-                continue
-            strokes, key, is_upper = _resolve_stroke_glyph(ch)
-            if strokes is None:
-                cursor += size_px * 0.35 * adv_mult
-                prev_end = None
-                continue
-            scale_y = 1.32 if (is_upper and key.isalpha()) else 1.0
-            scale_x = 1.15 if (is_upper and key.isalpha()) else 1.0
-            if script_mode == "cursive_kurrent" and key.isalpha():
-                scale_y *= 1.08
-                scale_x *= 0.92
-            adv = size_px * (0.72 if key in ("m", "w") else 0.58) * scale_x * adv_mult
-            first_pt: Optional[Tuple[float, float]] = None
-            last_pt: Optional[Tuple[float, float]] = None
-            for st in strokes:
-                pts_list: List[List[float]] = []
-                for px, py in st:
-                    ly = py * size_px * scale_y
-                    lx = px * size_px * scale_x - ly * shear
-                    pts_list.append([cursor + lx, y_baseline + ly])
-                if pts_list:
-                    if first_pt is None:
-                        first_pt = (pts_list[0][0], pts_list[0][1])
-                    last_pt = (pts_list[-1][0], pts_list[-1][1])
-                pts = np.asarray(pts_list, dtype=np.float64)
-                stroke_mod.draw_calligraphic_polyline(canvas, pts, ink_rgb, w, local_style, kind="text")
-            # Subtle hairline ligature join in 18c-19c cursive/Kurrent mode
-            if script_mode == "cursive_kurrent" and prev_end is not None and first_pt is not None and key.isalpha():
-                dist = math.hypot(first_pt[0] - prev_end[0], first_pt[1] - prev_end[1])
-                if dist <= size_px * 1.15:
-                    join_pts = np.array([prev_end, first_pt], dtype=np.float64)
-                    stroke_mod.draw_calligraphic_polyline(canvas, join_pts, ink_rgb, max(0.65, w * 0.55), local_style, kind="text")
-            prev_end = last_pt if key.isalpha() else None
-            cursor += adv + float(np_rng.normal(0.0, size_px * 0.02))
+            tok_draw = tok.upper() if (script_mode == "all_caps_copyist" and not preserve_case) else tok
+            alpha_count = sum(1 for c in tok_draw if c.isalpha())
+            # Subtle per-word baseline drift (±0.10-0.18 * sp) on words; tiny jitter on single symbols
+            if len(tok_draw) >= 2:
+                drift_mag = float(np_rng.uniform(0.10, 0.18)) * ref_sp
+                word_dy = drift_mag if float(np_rng.random()) < 0.5 else -drift_mag
+            else:
+                word_dy = 0.0
+
+            word_style = dict(local_style)
+            word_op_mult = float(np_rng.uniform(0.90, 1.06))
+            word_style["stroke_opacity"] = float(np.clip(base_op * word_op_mult, 0.40, 1.0))
+            word_w = w * float(np_rng.uniform(0.94, 1.06))
+
+            # Prefer cursive/italic/handwritten system TrueType font for alphabetic words (>= 2 letters)
+            # when available and strictly covered by SFNT cmap (zero tofu).
+            if not use_stroke_only and alpha_count >= 2:
+                resolved_ttf = _resolve_latin_handwritten_font(tok_draw, script_mode, italic=italic)
+                if resolved_ttf is not None:
+                    ttf_end = _draw_latin_ttf_word(
+                        canvas,
+                        tok_draw,
+                        cursor,
+                        y_baseline + word_dy,
+                        size_px,
+                        active_ink,
+                        word_style,
+                        np_rng,
+                        font_path=resolved_ttf[0],
+                        font_idx=resolved_ttf[1],
+                        slant_deg=slant_deg,
+                        bold=bold,
+                        adv_mult=adv_mult,
+                    )
+                    if ttf_end is not None:
+                        cursor = ttf_end
+                        continue
+
+            norm_tok = "".join(_TEXT_CHAR_NORMALIZE.get(c, c) for c in tok_draw)
+            prev_end: Optional[Tuple[float, float]] = None
+            for ch in norm_tok:
+                strokes, key, is_upper = _resolve_stroke_glyph(ch)
+                if strokes is None:
+                    cursor += size_px * 0.35 * adv_mult
+                    prev_end = None
+                    continue
+                scale_y = 1.32 if (is_upper and key.isalpha()) else 1.0
+                scale_x = 1.15 if (is_upper and key.isalpha()) else 1.0
+                if script_mode == "cursive_kurrent" and key.isalpha():
+                    scale_y *= 1.08
+                    scale_x *= 0.92
+                adv = size_px * (0.72 if key in ("m", "w") else 0.58) * scale_x * adv_mult
+                ch_dy = float(np_rng.normal(0.0, size_px * 0.02)) if len(norm_tok) >= 2 else 0.0
+                first_pt: Optional[Tuple[float, float]] = None
+                last_pt: Optional[Tuple[float, float]] = None
+                for st in strokes:
+                    pts_list: List[List[float]] = []
+                    for px, py in st:
+                        ly = py * size_px * scale_y
+                        lx = px * size_px * scale_x - ly * shear
+                        pts_list.append([cursor + lx, y_baseline + word_dy + ch_dy + ly])
+                    if pts_list:
+                        if first_pt is None:
+                            first_pt = (pts_list[0][0], pts_list[0][1])
+                        last_pt = (pts_list[-1][0], pts_list[-1][1])
+                    pts = np.asarray(pts_list, dtype=np.float64)
+                    stroke_mod.draw_calligraphic_polyline(canvas, pts, active_ink, word_w, word_style, kind="text")
+                # Subtle hairline ligature join in 18c-19c cursive/Kurrent mode
+                if script_mode == "cursive_kurrent" and prev_end is not None and first_pt is not None and key.isalpha():
+                    dist = math.hypot(first_pt[0] - prev_end[0], first_pt[1] - prev_end[1])
+                    if dist <= size_px * 1.15:
+                        join_pts = np.array([prev_end, first_pt], dtype=np.float64)
+                        stroke_mod.draw_calligraphic_polyline(canvas, join_pts, active_ink, max(0.65, word_w * 0.55), word_style, kind="text")
+                prev_end = last_pt if key.isalpha() else None
+                cursor += adv + float(np_rng.normal(0.0, size_px * 0.02))
     return cursor
 
 
@@ -1839,12 +2029,14 @@ def _draw_page_furniture(
     systems: Sequence[SystemLayout],
     style: Dict[str, Any],
     np_rng: np.random.Generator,
+    ink_rgb: Optional[Any] = None,
 ) -> None:
     """Draw optional top-margin title header, composer/folio metadata, and part labels."""
     mode = str(style.get("page_furniture_mode") or "none").strip().lower()
     if mode == "none" or not systems or not systems[0].staves:
         return
-    ink_rgb = style.get("ink_rgb", (0.14, 0.12, 0.10))
+    if ink_rgb is None:
+        ink_rgb = style.get("ink_rgb", (0.12, 0.10, 0.08))
     page_w, page_h = canvas.width, canvas.height
     title = (score.title or "Etude in D Major").strip()
     if len(title) > 36:
@@ -1857,45 +2049,45 @@ def _draw_page_furniture(
         sz = sp0 * 2.1
         est_w = len(t_up) * sz * 0.56
         tx = max(page_w * 0.08, 0.5 * (page_w - est_w))
-        end_x = _draw_handwritten_text(canvas, stroke_engine, t_up, tx, top_y, sz, ink_rgb, style, np_rng, bold=True)
+        end_x = _draw_handwritten_text(canvas, stroke_engine, t_up, tx, top_y, sz, ink_rgb, style, np_rng, bold=True, sp=sp0)
         stroke_engine.draw_calligraphic_polyline(
             canvas, np.array([[tx, top_y + sp0 * 0.45], [end_x, top_y + sp0 * 0.40]], dtype=np.float64),
             ink_rgb, max(1.8, sp0 * 0.22), style, kind="annotation",
         )
-        _draw_handwritten_text(canvas, stroke_engine, "MEDIUM SWING", page_w * 0.74, top_y + sp0 * 1.4, sp0 * 0.95, ink_rgb, style, np_rng, bold=True)
+        _draw_handwritten_text(canvas, stroke_engine, "MEDIUM SWING", page_w * 0.74, top_y + sp0 * 1.4, sp0 * 0.95, ink_rgb, style, np_rng, bold=True, sp=sp0)
     elif mode == "baroque_archival_folio":
         sz = sp0 * float(np_rng.uniform(1.45, 1.85))
         est_w = len(title) * sz * 0.52
         tx = max(page_w * 0.10, 0.5 * (page_w - est_w) + float(np_rng.uniform(-0.04, 0.04)) * page_w)
         ty = top_y + float(np_rng.uniform(-0.35, 0.35)) * sp0
-        _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True)
+        _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True, sp=sp0)
         fol_num = int(np_rng.integers(1, 36))
         fol_side = "r" if float(np_rng.random()) < 0.5 else "v"
-        _draw_handwritten_text(canvas, stroke_engine, f"fol. {fol_num}{fol_side}", page_w * float(np_rng.uniform(0.83, 0.89)), ty - sp0 * 0.2, sp0 * 0.95, ink_rgb, style, np_rng, italic=True)
+        _draw_handwritten_text(canvas, stroke_engine, f"fol. {fol_num}{fol_side}", page_w * float(np_rng.uniform(0.83, 0.89)), ty - sp0 * 0.2, sp0 * 0.95, ink_rgb, style, np_rng, italic=True, sp=sp0)
     elif mode == "orchestral_conductor_part":
-        _draw_handwritten_text(canvas, stroke_engine, "FULL SCORE", page_w * 0.08, top_y, sp0 * 1.4, ink_rgb, style, np_rng, bold=True)
-        _draw_handwritten_text(canvas, stroke_engine, title, page_w * 0.36, top_y, sp0 * 1.5, ink_rgb, style, np_rng, bold=True)
-        _draw_handwritten_text(canvas, stroke_engine, str(int(np_rng.integers(1, 24))), page_w * 0.90, top_y, sp0 * 1.2, ink_rgb, style, np_rng, bold=True)
+        _draw_handwritten_text(canvas, stroke_engine, "FULL SCORE", page_w * 0.08, top_y, sp0 * 1.4, ink_rgb, style, np_rng, bold=True, sp=sp0)
+        _draw_handwritten_text(canvas, stroke_engine, title, page_w * 0.36, top_y, sp0 * 1.5, ink_rgb, style, np_rng, bold=True, sp=sp0)
+        _draw_handwritten_text(canvas, stroke_engine, str(int(np_rng.integers(1, 24))), page_w * 0.90, top_y, sp0 * 1.2, ink_rgb, style, np_rng, bold=True, sp=sp0)
     elif mode == "student_homework_sheet":
-        _draw_handwritten_text(canvas, stroke_engine, "Ex. 4", page_w * 0.11, top_y, sp0 * 1.35, ink_rgb, style, np_rng)
-        _draw_handwritten_text(canvas, stroke_engine, "10/14", page_w * 0.84, top_y, sp0 * 1.15, ink_rgb, style, np_rng)
+        _draw_handwritten_text(canvas, stroke_engine, "Ex. 4", page_w * 0.11, top_y, sp0 * 1.35, ink_rgb, style, np_rng, sp=sp0)
+        _draw_handwritten_text(canvas, stroke_engine, "10/14", page_w * 0.84, top_y, sp0 * 1.15, ink_rgb, style, np_rng, sp=sp0)
     elif mode == "classical_fair_copy_header":
         sz = sp0 * float(np_rng.uniform(1.55, 1.95))
         est_w = len(title) * sz * 0.52
         tx = max(page_w * 0.09, 0.5 * (page_w - est_w) + float(np_rng.uniform(-0.04, 0.04)) * page_w)
         ty = top_y + float(np_rng.uniform(-0.35, 0.35)) * sp0
-        end_x = _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True)
+        end_x = _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True, sp=sp0)
         for dy in (0.35 * sp0, 0.58 * sp0):
             stroke_engine.draw_calligraphic_polyline(
                 canvas, np.array([[tx, ty + dy], [end_x, ty + dy]], dtype=np.float64),
                 ink_rgb, max(0.85, sp0 * 0.09), style, kind="annotation",
             )
         op_lbl = f"Op. {int(np_rng.integers(1, 88))}" if float(np_rng.random()) < 0.6 else f"No. {int(np_rng.integers(1, 24))}"
-        _draw_handwritten_text(canvas, stroke_engine, op_lbl, page_w * float(np_rng.uniform(0.81, 0.87)), ty + sp0 * 1.1, sp0 * 1.0, ink_rgb, style, np_rng, italic=True)
+        _draw_handwritten_text(canvas, stroke_engine, op_lbl, page_w * float(np_rng.uniform(0.81, 0.87)), ty + sp0 * 1.1, sp0 * 1.0, ink_rgb, style, np_rng, italic=True, sp=sp0)
     elif mode == "minimal_running_folio":
         pg_num = int(np_rng.integers(1, 64))
         fx = float(np_rng.uniform(0.44, 0.52)) if float(np_rng.random()) < 0.65 else float(np_rng.uniform(0.84, 0.90))
-        _draw_handwritten_text(canvas, stroke_engine, f"- {pg_num} -", page_w * fx, top_y + float(np_rng.uniform(-0.3, 0.3)) * sp0, sp0 * 1.05, ink_rgb, style, np_rng)
+        _draw_handwritten_text(canvas, stroke_engine, f"- {pg_num} -", page_w * fx, top_y + float(np_rng.uniform(-0.3, 0.3)) * sp0, sp0 * 1.05, ink_rgb, style, np_rng, sp=sp0)
 
 
 # ---------------------------------------------------------------------------
@@ -2549,7 +2741,7 @@ def render_score_handwritten(
 
     # 3. Compute page systems & curved staff lines
     systems = layout_score_pages(score, page_w=page_w, page_h=page_h, style=style, rng=rng, max_parts=max_parts)
-    _draw_page_furniture(canvas, score, systems, style, np_rng)
+    _draw_page_furniture(canvas, score, systems, style, np_rng, ink_rgb=ink_rgb)
     gt_systems: List[Dict[str, Any]] = []
 
     # 18th/19th-century manuscript realism: optionally omit redundant opening clef & key signature
@@ -3162,10 +3354,13 @@ def render_score_handwritten(
                         yc = y_mid(ex)
 
                         if isinstance(ev, RestEvent):
-                            # Shift rests slightly up/down in polyphonic measures
+                            # Shift rests slightly up/down in polyphonic measures;
+                            # whole rest hangs cleanly from line 4 (yc - sp) in single-voice measures.
                             ry = yc
                             if len(meas.voices_present) >= 2:
                                 ry += -sp * 1.1 if (ev.voice % 2 == 1) else sp * 1.1
+                            elif str(ev.duration_kind).strip().lower() in ("whole", "1", "semibreve"):
+                                ry -= sp
                             glyph_variants.draw_rest(
                                 canvas=canvas,
                                 rest_type=ev.duration_kind,
@@ -3235,7 +3430,50 @@ def render_score_handwritten(
                         ys_note: List[float] = []
                         xs_note: List[float] = []
                         step_to_y: Dict[int, float] = {}
-                        roll_lean = float(np_rng.normal(0.0, chord_stag * 0.45)) if (chord_stag > 0.0 and len(ev.staff_steps) >= 2) else 0.0
+                        n_heads = len(ev.staff_steps)
+                        sorted_steps = sorted(ev.staff_steps) if n_heads >= 2 else ev.staff_steps
+                        min_step_gap = (
+                            min(abs(b - a) for a, b in zip(sorted_steps, sorted_steps[1:]))
+                            if n_heads >= 2
+                            else 99
+                        )
+                        is_thick_preset = (
+                            stroke_scale >= 1.05
+                            or float(ev_style.get("notehead_scale", 1.0)) >= 1.02
+                            or float(ev_style.get("notehead_fill_density", 1.0)) >= 1.05
+                            or "fineliner" in display_style_name.lower()
+                            or "rehearsal" in display_style_name.lower()
+                            or "marker" in display_style_name.lower()
+                        )
+                        is_dense_chord = n_heads >= 2 and (min_step_gap <= 2 or n_heads >= 3 or is_thick_preset)
+                        if is_dense_chord:
+                            chord_style = dict(ev_style)
+                            chord_scale_mult = 0.88 if (min_step_gap <= 1 or (n_heads >= 3 and is_thick_preset)) else 0.91
+                            chord_style["notehead_scale"] = float(ev_style.get("notehead_scale", 1.0)) * chord_scale_mult
+                            chord_style["notehead_fill_density"] = min(float(ev_style.get("notehead_fill_density", 1.0)), 1.02)
+                            chord_style["ink_feather"] = min(float(ev_style.get("ink_feather", 0.0)), 0.10)
+                            chord_style["_in_dense_chord"] = True
+                        else:
+                            chord_style = ev_style
+
+                        # Ensure adjacent seconds in a chord always get crisp horizontal separation
+                        # even when head_x_nudges_sp was not pre-populated by the parser.
+                        auto_second_nudges: Dict[int, float] = {}
+                        if n_heads >= 2 and min_step_gap == 1:
+                            has_parser_nudges = any(abs(v) > 1e-3 for v in ev.head_x_nudges_sp)
+                            if not has_parser_nudges:
+                                order_idx = sorted(range(n_heads), key=lambda i: ev.staff_steps[i])
+                                last_nudged = False
+                                for k_ord in range(1, len(order_idx)):
+                                    i_prev = order_idx[k_ord - 1]
+                                    i_cur = order_idx[k_ord]
+                                    if abs(ev.staff_steps[i_cur] - ev.staff_steps[i_prev]) == 1 and not last_nudged:
+                                        auto_second_nudges[i_cur] = 1.08 if stem_dir == 1 else -1.08
+                                        last_nudged = True
+                                    else:
+                                        last_nudged = False
+
+                        roll_lean = float(np_rng.normal(0.0, chord_stag * 0.45)) if (chord_stag > 0.0 and n_heads >= 2) else 0.0
                         for h_i, (st_step, acc_kind) in enumerate(zip(ev.staff_steps, ev.accidentals)):
                             # Hard-clamp renderer pitch-slop to ±0.145*sp (+ ±0.025*sp in draw_notehead => <= ±0.17*sp total!)
                             y_slop = float(np.clip(np_rng.normal(0.0, pitch_slop * sp), -0.145 * sp, 0.145 * sp)) if pitch_slop > 0.0 else 0.0
@@ -3247,10 +3485,16 @@ def render_score_handwritten(
                                 if h_i < len(ev.head_x_nudges_sp)
                                 else 0.0
                             )
+                            if abs(hx_off) < 1e-3 and h_i in auto_second_nudges:
+                                hx_off = auto_second_nudges[h_i] * eff_sp
+                            elif abs(hx_off) > 1e-3 and min_step_gap == 1:
+                                # Preserve crisp seconds offset (>= 1.02 * eff_sp)
+                                hx_off = math.copysign(max(abs(hx_off), 1.02 * eff_sp), hx_off)
                             c_off = 0.0
-                            if chord_stag > 0.0 and len(ev.staff_steps) >= 2 and abs(hx_off) < 1e-3:
-                                rank = (h_i - 0.5 * (len(ev.staff_steps) - 1))
-                                c_off = float(np.clip(rank * roll_lean + np_rng.normal(0.0, chord_stag * 0.45), -0.32, 0.32)) * sp
+                            if chord_stag > 0.0 and n_heads >= 2 and abs(hx_off) < 1e-3:
+                                rank = (h_i - 0.5 * (n_heads - 1))
+                                stag_cap = 0.22 if min_step_gap <= 2 else 0.32
+                                c_off = float(np.clip(rank * roll_lean + np_rng.normal(0.0, chord_stag * 0.45), -stag_cap, stag_cap)) * sp
                             hx = ex + hx_off + c_off
                             xs_note.append(hx)
 
@@ -3283,7 +3527,7 @@ def render_score_handwritten(
                                 cy=ny,
                                 sp=eff_sp,
                                 color_rgb=ink_rgb,
-                                style=ev_style,
+                                style=chord_style,
                                 rng=np_rng,
                             )
 
@@ -3379,7 +3623,8 @@ def render_score_handwritten(
                             v_id = int(getattr(ev, "voice", 1))
                             prev_n = prev_note_by_voice.get(v_id)
                             cur_y_head = ys_note[0]
-                            if prev_n is not None and lig_prob > 0.0 and float(np_rng.random()) < lig_prob:
+                            eff_lig_prob = lig_prob * (0.35 if (eff_bg is not None and prev_n is not None and abs(ex - prev_n["x"]) < 1.8 * sp) else 1.0)
+                            if prev_n is not None and eff_lig_prob > 0.0 and float(np_rng.random()) < eff_lig_prob:
                                 u_lig = float(np_rng.random())
                                 if u_lig < 0.45:
                                     glyph_variants.draw_cursive_ligature(
@@ -3395,7 +3640,7 @@ def render_score_handwritten(
                                         (stem_x, far_y),
                                         sp, ink_rgb, ev_style, np_rng, stem_dir=stem_dir,
                                     )
-                                elif prev_n["n_flags"] > 0 or prev_n["beamed"]:
+                                elif prev_n["n_flags"] > 0 and not prev_n["beamed"] and eff_bg is None:
                                     glyph_variants.draw_cursive_ligature(
                                         canvas, "flag_to_flag_return_loop",
                                         (prev_n["stem_x"] + 0.50 * sp, prev_n["tip_y"]),
@@ -3448,21 +3693,29 @@ def render_score_handwritten(
                                     )
                                     cur_y_below += sp * 0.85
 
-                        # Under-staff Lyrics
+                        # Under-staff Lyrics (with vertical stem/beam/chord collision clearance)
                         if ev.lyrics:
+                            lowest_music_y = max(yc + sp * 2.35, max(ys_note) + sp * 0.85)
+                            if stem_dir == -1 and ev.duration_kind != "whole":
+                                beam_pad = sp * 1.25 if eff_bg is not None else sp * 0.75
+                                lowest_music_y = max(lowest_music_y, tip_y + beam_pad)
+                            if ev.articulations:
+                                lowest_music_y = max(lowest_music_y, cur_y_below + sp * 0.35)
+                            ly_base_y = max(yc + sp * 4.25, lowest_music_y + sp * 1.15)
                             for verse_num, syll_txt in ev.lyrics:
-                                ly_y = yc + sp * (4.25 + (verse_num - 1) * 1.35)
+                                ly_y = ly_base_y + (verse_num - 1) * sp * 1.35
                                 _draw_handwritten_text(
                                     canvas,
                                     stroke_engine,
                                     syll_txt,
                                     ex - sp * 0.45,
                                     ly_y,
-                                    sp * 0.92,
+                                    sp * 0.94,
                                     ink_rgb,
                                     style,
                                     np_rng,
                                     italic=False,
+                                    sp=sp,
                                 )
 
                         # Track for tuplet brackets
@@ -3577,41 +3830,48 @@ def render_score_handwritten(
                                 req = b_i + 1
                                 if beam_grouping_mode == "french_broken_secondary":
                                     # Break 16th/32nd sub-beams into alternating short left/right hooks
-                                    # under the continuous primary beam.
-                                    for idx_g, lv in enumerate(beam_levels):
-                                        if lv < req:
-                                            continue
-                                        sx_i = grp_items[idx_g][0]
-                                        if idx_g == 0:
-                                            point_right = True
-                                        elif idx_g == len(grp_items) - 1:
-                                            point_right = False
-                                        else:
-                                            point_right = (idx_g % 2 == 0)
-                                        if point_right and idx_g + 1 < len(grp_items):
-                                            local_dx = max(sp * 0.6, grp_items[idx_g + 1][0] - sx_i)
-                                            stub = min(sp * 0.92, local_dx * 0.45)
-                                            bx_a, bx_b = sx_i, sx_i + stub
-                                        else:
-                                            local_dx = max(sp * 0.6, sx_i - grp_items[max(0, idx_g - 1)][0])
-                                            stub = min(sp * 0.92, local_dx * 0.45)
-                                            bx_a, bx_b = sx_i - stub, sx_i
-                                        ta = (bx_a - x0) / dx_span
-                                        tb = (bx_b - x0) / dx_span
-                                        tilt_a = (ta - 0.5) * secondary_tilt_px * b_i
-                                        tilt_b = (tb - 0.5) * secondary_tilt_px * b_i
-                                        glyph_variants.draw_beam(
-                                            canvas=canvas,
-                                            x0=bx_a + sub_dx,
-                                            y0=_beam_y(ta) + b_off + tilt_a,
-                                            x1=bx_b + sub_dx,
-                                            y1=_beam_y(tb) + b_off + tilt_b,
-                                            sp=sp,
-                                            color_rgb=ink_rgb,
-                                            style=style,
-                                            rng=np_rng,
-                                        )
-                                    continue
+                                    # ONLY when spacing is generous; on dense 16th runs keep clean continuous
+                                    # sub-beams so tiny stubs don't create ink-splatter confetti.
+                                    min_dx_g = min(
+                                        (grp_items[k + 1][0] - grp_items[k][0] for k in range(len(grp_items) - 1)),
+                                        default=sp * 2.0,
+                                    )
+                                    all_req_dense = len(grp_items) >= 4 and all(lv >= req for lv in beam_levels)
+                                    if min_dx_g >= sp * 1.60 and not all_req_dense:
+                                        for idx_g, lv in enumerate(beam_levels):
+                                            if lv < req:
+                                                continue
+                                            sx_i = grp_items[idx_g][0]
+                                            if idx_g == 0:
+                                                point_right = True
+                                            elif idx_g == len(grp_items) - 1:
+                                                point_right = False
+                                            else:
+                                                point_right = (idx_g % 2 == 0)
+                                            if point_right and idx_g + 1 < len(grp_items):
+                                                local_dx = max(sp * 0.6, grp_items[idx_g + 1][0] - sx_i)
+                                                stub = min(sp * 0.92, local_dx * 0.45)
+                                                bx_a, bx_b = sx_i, sx_i + stub
+                                            else:
+                                                local_dx = max(sp * 0.6, sx_i - grp_items[max(0, idx_g - 1)][0])
+                                                stub = min(sp * 0.92, local_dx * 0.45)
+                                                bx_a, bx_b = sx_i - stub, sx_i
+                                            ta = (bx_a - x0) / dx_span
+                                            tb = (bx_b - x0) / dx_span
+                                            tilt_a = (ta - 0.5) * secondary_tilt_px * b_i
+                                            tilt_b = (tb - 0.5) * secondary_tilt_px * b_i
+                                            glyph_variants.draw_beam(
+                                                canvas=canvas,
+                                                x0=bx_a + sub_dx,
+                                                y0=_beam_y(ta) + b_off + tilt_a,
+                                                x1=bx_b + sub_dx,
+                                                y1=_beam_y(tb) + b_off + tilt_b,
+                                                sp=sp,
+                                                color_rgb=ink_rgb,
+                                                style=style,
+                                                rng=np_rng,
+                                            )
+                                        continue
 
                                 # Draw contiguous secondary/partial beams for notes needing level >= b_i + 1
                                 run_start: Optional[int] = None
@@ -3967,10 +4227,21 @@ def render_score_handwritten(
                         )
 
     # Post-notation living-manuscript overlays, corrections, chords, measure numbers, smears & wear
+    # Dial back stray ink-blot splatter confetti on dense 18c fair-copy / archival pages.
+    post_marks_style = style
+    name_low = display_style_name.lower()
+    if (
+        bool(style.get("dense_archival", False))
+        or "18c" in name_low
+        or "fair_copy" in name_low
+    ) and float(style.get("ink_blot_prob", 0.0)) > 0.015:
+        post_marks_style = dict(style)
+        post_marks_style["ink_blot_prob"] = 0.0 if "fair_copy" in name_low else min(float(style.get("ink_blot_prob", 0.0)), 0.015)
+
     manuscript_summary = manuscript_marks.apply_post_notation_manuscript_marks(
         canvas=canvas,
         systems=systems,
-        style=style,
+        style=post_marks_style,
         rng=np_rng,
         marks_out=manuscript_marks_log,
         clean_paper=clean_paper,

@@ -58,6 +58,7 @@ _MODERN_STATIONERY_BASE: Dict[str, Any] = {
     "staff_slope_deg": 0.32,
     "sp_jitter_frac": 0.008,
     "staff_line_width_ratio": 0.072,
+    "staff_opacity": 0.74,
     "beam_junction_overshoot_sp": 0.09,
     "beam_edge_overhang_sp": 0.13,
     "stem_len_jitter_frac": 0.07,
@@ -75,9 +76,9 @@ _MODERN_STATIONERY_BASE: Dict[str, Any] = {
     "paper_background_grid": "none",
     "paper_border_mode": "none",
     "omit_cont_header_prob": 0.0,
-    "optical_psf_sigma": 0.48,
+    "optical_psf_sigma": 0.38,
     "optical_sensor_grain": 0.0070,
-    "optical_capillary_bleed": 0.14,
+    "optical_capillary_bleed": 0.09,
     "blank_prerule_prob": 0.12,
     "bottom_blank_staves_prob": 0.25,
     "barline_overshoot_sp": 0.14,
@@ -131,12 +132,13 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
             "manuscript paper with grainy graphite strokes and subtle eraser smudge."
         ),
         "implement": "graphite_pencil_hb_2b",
-        "ink_rgb": (0.26, 0.255, 0.25),
-        "staff_ink_rgb": (0.44, 0.43, 0.42),
+        "ink_rgb": (0.275, 0.270, 0.265),
+        "staff_ink_rgb": (0.48, 0.47, 0.45),
+        "staff_opacity": 0.72,
         "nib_angle_deg": 24.0,
         "nib_min_ratio": 0.78,
         "stroke_scale": 0.98,
-        "stroke_opacity": 0.84,
+        "stroke_opacity": 0.80,
         "wobble_px": 0.78,
         "tremor_px": 0.16,
         "ink_dropout": 0.10,
@@ -152,11 +154,11 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "beam_archetype": "straight_classic",
         "rest_archetype_weights": dict(_REST_MODERN_CLEAN),
         "paper_type": "cream_manuscript",
-        "paper_rgb": (0.945, 0.892, 0.810),
+        "paper_rgb": (0.942, 0.882, 0.790),
         "paper_grain": 0.032,
         "paper_mottle": 0.024,
-        "eraser_smudge_prob": 0.45,
-        "palm_smear_prob": 0.24,
+        "eraser_smudge_prob": 0.34,
+        "palm_smear_prob": 0.20,
         "annotation_persona": "string_section_pencil",
         "overlay_density": 0.0,
         "margin_annotations_prob": 0.0,
@@ -173,12 +175,13 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
             "printed black staff lines."
         ),
         "implement": "ballpoint_pen_blue",
-        "ink_rgb": (0.125, 0.205, 0.465),
-        "staff_ink_rgb": (0.18, 0.18, 0.19),
+        "ink_rgb": (0.155, 0.265, 0.465),
+        "staff_ink_rgb": (0.44, 0.435, 0.425),
+        "staff_opacity": 0.74,
         "nib_angle_deg": 28.0,
         "nib_min_ratio": 0.90,
         "stroke_scale": 0.86,
-        "stroke_opacity": 0.86,
+        "stroke_opacity": 0.81,
         "wobble_px": 0.72,
         "tremor_px": 0.12,
         "ink_dropout": 0.08,
@@ -194,7 +197,7 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "beam_archetype": "straight_classic",
         "rest_archetype_weights": dict(_REST_MODERN_CLEAN),
         "paper_type": "cream_manuscript",
-        "paper_rgb": (0.942, 0.896, 0.822),
+        "paper_rgb": (0.940, 0.884, 0.796),
         "paper_grain": 0.021,
         "paper_mottle": 0.020,
         "eraser_smudge_prob": 0.0,
@@ -214,12 +217,13 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
             "manuscript paper with left-margin spiral or binder punch rings."
         ),
         "implement": "ballpoint_gel_black",
-        "ink_rgb": (0.155, 0.155, 0.165),
-        "staff_ink_rgb": (0.34, 0.34, 0.35),
+        "ink_rgb": (0.235, 0.235, 0.242),
+        "staff_ink_rgb": (0.44, 0.435, 0.425),
+        "staff_opacity": 0.74,
         "nib_angle_deg": 25.0,
         "nib_min_ratio": 0.92,
         "stroke_scale": 0.90,
-        "stroke_opacity": 0.88,
+        "stroke_opacity": 0.80,
         "wobble_px": 0.68,
         "tremor_px": 0.10,
         "ink_dropout": 0.05,
@@ -236,7 +240,7 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "rest_archetype_weights": dict(_REST_MODERN_CLEAN),
         "paper_type": "spiral_notebook",
         "paper_binding_mode": "wire_spiral_left",
-        "paper_rgb": (0.948, 0.936, 0.916),
+        "paper_rgb": (0.952, 0.928, 0.901),
         "paper_grain": 0.017,
         "paper_mottle": 0.015,
         "eraser_smudge_prob": 0.0,
@@ -257,12 +261,13 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
             "or manila manuscript pad paper."
         ),
         "implement": "fineliner_felt_tip_black",
-        "ink_rgb": (0.142, 0.140, 0.146),
-        "staff_ink_rgb": (0.34, 0.33, 0.31),
+        "ink_rgb": (0.215, 0.212, 0.218),
+        "staff_ink_rgb": (0.43, 0.415, 0.395),
+        "staff_opacity": 0.76,
         "nib_angle_deg": 32.0,
         "nib_min_ratio": 0.64,
         "stroke_scale": 1.28,
-        "stroke_opacity": 0.90,
+        "stroke_opacity": 0.82,
         "wobble_px": 0.85,
         "tremor_px": 0.10,
         "ink_dropout": 0.04,
@@ -278,7 +283,7 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "beam_archetype": "thick_marker",
         "rest_archetype_weights": dict(_REST_JAZZ_CHARTS),
         "paper_type": "cream_manuscript",
-        "paper_rgb": (0.925, 0.858, 0.762),
+        "paper_rgb": (0.924, 0.852, 0.752),
         "paper_grain": 0.027,
         "paper_mottle": 0.032,
         "eraser_smudge_prob": 0.0,
@@ -301,12 +306,13 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
             "teacher rehearsal accents and margin markings on modern cream/white paper."
         ),
         "implement": "ink_with_rehearsal_crayon",
-        "ink_rgb": (0.175, 0.172, 0.178),
-        "staff_ink_rgb": (0.35, 0.34, 0.33),
+        "ink_rgb": (0.245, 0.242, 0.246),
+        "staff_ink_rgb": (0.45, 0.44, 0.425),
+        "staff_opacity": 0.74,
         "nib_angle_deg": 26.0,
         "nib_min_ratio": 0.84,
         "stroke_scale": 0.98,
-        "stroke_opacity": 0.86,
+        "stroke_opacity": 0.80,
         "wobble_px": 0.76,
         "tremor_px": 0.14,
         "ink_dropout": 0.08,
@@ -322,11 +328,11 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "beam_archetype": "straight_classic",
         "rest_archetype_weights": dict(_REST_MODERN_CLEAN),
         "paper_type": "cream_manuscript",
-        "paper_rgb": (0.942, 0.888, 0.806),
+        "paper_rgb": (0.940, 0.878, 0.788),
         "paper_grain": 0.025,
         "paper_mottle": 0.026,
-        "eraser_smudge_prob": 0.18,
-        "palm_smear_prob": 0.10,
+        "eraser_smudge_prob": 0.12,
+        "palm_smear_prob": 0.08,
         "annotation_persona": "orchestral_conductor",
         "overlay_density": 0.0,
         "margin_annotations_prob": 0.0,
@@ -384,8 +390,10 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
     out["slant_deg"] = round(float(np.clip(out["slant_deg"] + rng.uniform(-6.0, 4.5), -9.5, 12.5)), 2)
     out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(0.95, 1.24), 0.88, 1.48)), 3)
     out["wobble_px"] = round(float(np.clip(out["wobble_px"] * rng.uniform(0.85, 1.32), 0.40, 1.65)), 3)
-    out["optical_psf_sigma"] = round(float(rng.uniform(0.42, 0.72)), 4)
+    out["optical_psf_sigma"] = round(float(rng.uniform(0.32, 0.56)), 4)
     out["optical_sensor_grain"] = round(float(rng.uniform(0.0050, 0.0090)), 4)
+    out["optical_capillary_bleed"] = round(float(rng.uniform(0.06, 0.12)), 4)
+    out["staff_opacity"] = round(float(rng.uniform(0.65, 0.78)), 3)
     out["paper_grain"] = round(float(np.clip(out.get("paper_grain", 0.026) * rng.uniform(0.45, 1.05), 0.008, 0.036)), 4)
     out["paper_mottle"] = round(float(np.clip(out.get("paper_mottle", 0.032) * rng.uniform(0.30, 0.90), 0.008, 0.044)), 4)
     out["inter_system_gap_jitter"] = round(float(rng.uniform(0.04, 0.12)), 4)
@@ -400,7 +408,7 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
     out["nib_anisotropy"] = round(float(rng.uniform(0.0, 0.55)), 3)
     out["staff_curve_px"] = round(float(rng.uniform(0.35, 2.40)), 3)
     out["staff_slope_deg"] = round(float(rng.uniform(-0.45, 0.45)), 3)
-    out["staff_line_width_ratio"] = round(float(rng.uniform(0.070, 0.142)), 4)
+    out["staff_line_width_ratio"] = round(float(rng.uniform(0.068, 0.105)), 4)
     out["beam_junction_overshoot_sp"] = round(float(rng.uniform(0.04, 0.18)), 3)
     out["beam_edge_overhang_sp"] = round(float(rng.uniform(0.06, 0.24)), 3)
     out["stem_len_jitter_frac"] = round(float(rng.uniform(0.04, 0.11)), 3)
@@ -410,28 +418,30 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
     out["notehead_archetype"] = str(_MODERN_NOTEHEAD_ARCHETYPES[int(rng.integers(0, len(_MODERN_NOTEHEAD_ARCHETYPES)))])
 
     if name == "modern_pencil_hb":
-        # Vary between crisp HB and dark 2B graphite without washing out into ghost ink; keep ink >> staff darkness
-        g = float(rng.uniform(0.20, 0.28))
-        warm_t = float(rng.uniform(-0.010, 0.024))
+        # Vary between crisp HB and dark 2B graphite with realistic 40-52 L* ink contrast
+        g = float(rng.uniform(0.230, 0.285))
+        warm_t = float(rng.uniform(-0.008, 0.022))
         out["ink_rgb"] = (
-            round(float(np.clip(g + warm_t, 0.18, 0.30)), 4),
-            round(float(np.clip(g + 0.35 * warm_t, 0.18, 0.29)), 4),
-            round(float(np.clip(g - 0.85 * warm_t - 0.006, 0.16, 0.28)), 4),
+            round(float(np.clip(g + warm_t, 0.21, 0.30)), 4),
+            round(float(np.clip(g + 0.35 * warm_t, 0.21, 0.295)), 4),
+            round(float(np.clip(g - 0.85 * warm_t - 0.006, 0.19, 0.285)), 4),
         )
-        sg = float(np.clip(g + rng.uniform(0.16, 0.22), 0.38, 0.52))
+        sg = float(np.clip(g + rng.uniform(0.16, 0.24), 0.42, 0.54))
         out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.008, 4), round(sg - 0.016, 4))
-        out["grain_strength"] = round(float(rng.uniform(0.45, 0.58)), 3)
-        out["stroke_opacity"] = round(float(rng.uniform(0.78, 0.90)), 3)
+        out["grain_strength"] = round(float(rng.uniform(0.45, 0.56)), 3)
+        out["stroke_opacity"] = round(float(rng.uniform(0.76, 0.83)), 3)
         out["ink_dropout"] = round(float(rng.uniform(0.06, 0.12)), 3)
     elif name == "modern_ballpoint_blue":
-        # Desaturated authentic navy/indigo ballpoint ink (never neon cyan-blue)
+        # Desaturated authentic navy/indigo ballpoint ink (never neon cyan-blue) on soft mid-gray staves
         t = float(rng.uniform(0.0, 1.0))
-        r = 0.110 + t * (0.155 - 0.110)
-        g = 0.165 + t * (0.235 - 0.165)
-        b = 0.340 + t * (0.455 - 0.340)
+        r = 0.140 + t * (0.185 - 0.140)
+        g = 0.220 + t * (0.285 - 0.220)
+        b = 0.380 + t * (0.465 - 0.380)
         out["ink_rgb"] = (round(r, 4), round(g, 4), round(b, 4))
-        out["stroke_opacity"] = round(float(rng.uniform(0.80, 0.92)), 3)
-        out["ink_pooling"] = round(float(rng.uniform(0.10, 0.22)), 3)
+        sg = float(rng.uniform(0.40, 0.52))
+        out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.005, 4), round(sg - 0.012, 4))
+        out["stroke_opacity"] = round(float(rng.uniform(0.76, 0.84)), 3)
+        out["ink_pooling"] = round(float(rng.uniform(0.10, 0.20)), 3)
         out["paper_binding_mode"] = str(rng.choice(["none", "none", "none", "none", "three_hole_punch"]))
     elif name == "modern_ballpoint_black":
         out["paper_binding_mode"] = str(
@@ -443,38 +453,44 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
                 ]
             )
         )
-        v = float(rng.uniform(0.145, 0.220))
-        warm_t = float(rng.uniform(-0.012, 0.032))
+        v = float(rng.uniform(0.215, 0.275))
+        warm_t = float(rng.uniform(-0.010, 0.026))
         out["ink_rgb"] = (
-            round(float(np.clip(v + warm_t, 0.14, 0.26)), 4),
-            round(float(np.clip(v + 0.25 * warm_t + 0.002, 0.14, 0.25)), 4),
-            round(float(np.clip(v - 0.65 * warm_t + 0.008, 0.13, 0.24)), 4),
+            round(float(np.clip(v + warm_t, 0.20, 0.295)), 4),
+            round(float(np.clip(v + 0.25 * warm_t + 0.002, 0.20, 0.290)), 4),
+            round(float(np.clip(v - 0.65 * warm_t + 0.006, 0.19, 0.285)), 4),
         )
-        out["stroke_opacity"] = round(float(rng.uniform(0.80, 0.92)), 3)
+        sg = float(np.clip(v + rng.uniform(0.16, 0.24), 0.40, 0.53))
+        out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.006, 4), round(sg - 0.014, 4))
+        out["stroke_opacity"] = round(float(rng.uniform(0.76, 0.84)), 3)
     elif name == "modern_fineliner_jazz":
         out["notehead_archetype"] = str(rng.choice(["slash", "slash", "heavy_wedge", "oval", "compact"]))
         out["l3_script_style"] = "all_caps_copyist"
-        v = float(rng.uniform(0.142, 0.210))
-        warm_t = float(rng.uniform(-0.010, 0.030))
+        v = float(rng.uniform(0.200, 0.260))
+        warm_t = float(rng.uniform(-0.010, 0.026))
         out["ink_rgb"] = (
-            round(float(np.clip(v + warm_t, 0.14, 0.25)), 4),
-            round(float(np.clip(v + 0.30 * warm_t, 0.14, 0.24)), 4),
-            round(float(np.clip(v - 0.55 * warm_t + 0.006, 0.13, 0.23)), 4),
+            round(float(np.clip(v + warm_t, 0.19, 0.285)), 4),
+            round(float(np.clip(v + 0.30 * warm_t, 0.19, 0.280)), 4),
+            round(float(np.clip(v - 0.55 * warm_t + 0.006, 0.18, 0.275)), 4),
         )
-        out["stroke_opacity"] = round(float(rng.uniform(0.82, 0.92)), 3)
+        sg = float(np.clip(v + rng.uniform(0.17, 0.25), 0.40, 0.52))
+        out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.010, 4), round(sg - 0.022, 4))
+        out["stroke_opacity"] = round(float(rng.uniform(0.77, 0.85)), 3)
     elif name == "modern_rehearsal_annotated":
         out["annotation_persona"] = str(
             rng.choice(["orchestral_conductor", "orchestral_conductor", "choral_rehearsal", "piano_conservatory"])
         )
-        # Blend between dark charcoal ink, warm sepia-black, and dark rehearsal pencil for base notation
-        v = float(rng.uniform(0.150, 0.260))
-        warm_t = float(rng.uniform(-0.012, 0.036))
+        # Blend between charcoal ink, warm sepia-black, and rehearsal pencil with realistic 40-52 L* contrast
+        v = float(rng.uniform(0.220, 0.280))
+        warm_t = float(rng.uniform(-0.010, 0.030))
         out["ink_rgb"] = (
-            round(float(np.clip(v + warm_t, 0.14, 0.30)), 4),
-            round(float(np.clip(v + 0.30 * warm_t, 0.14, 0.29)), 4),
-            round(float(np.clip(v - 0.65 * warm_t + 0.006, 0.13, 0.28)), 4),
+            round(float(np.clip(v + warm_t, 0.20, 0.295)), 4),
+            round(float(np.clip(v + 0.30 * warm_t, 0.20, 0.290)), 4),
+            round(float(np.clip(v - 0.65 * warm_t + 0.006, 0.19, 0.285)), 4),
         )
-        out["stroke_opacity"] = round(float(rng.uniform(0.78, 0.90)), 3)
+        sg = float(np.clip(v + rng.uniform(0.16, 0.24), 0.41, 0.53))
+        out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.008, 4), round(sg - 0.018, 4))
+        out["stroke_opacity"] = round(float(rng.uniform(0.76, 0.83)), 3)
 
     # Zero decorative non-GT text overlays by default (§5.2)
     out["overlay_density"] = 0.0
@@ -508,24 +524,24 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
             out["staff_curve_px"] = round(float(rng.uniform(1.0, 2.8)), 3)
             out["rastrum_wobble"] = round(float(rng.uniform(0.6, 1.8)), 3)
 
-    # Broadened 20c-21c multi-modal stationery prior with warm rosy-amber CIE a* (+1.5..+2.5) & b* (11..15):
-    #   ~38% warm ivory/cream manuscript stock, ~38% aged 20c manila/wood-pulp notebook,
-    #   ~12% cool-gray photocopy, ~12% clean off-white modern stock (no bleached-white shortcut).
+    # Broadened 20c-21c multi-modal stationery prior with warm rosy-amber CIE a* (+1.2..+2.4) & b* (10.5..14.5):
+    #   ~42% warm ivory/cream manuscript stock, ~40% aged 20c manila/wood-pulp notebook,
+    #   ~6% cool-gray photocopy, ~12% clean off-white modern stock (keeps realistic modern spread).
     u_st = float(rng.random())
-    g_ratio = float(rng.uniform(0.53, 0.56))
-    if u_st < 0.38:
-        # Warm ivory / cream manuscript stock (b* ~ 11-14, a* ~ +1.5..+2.4)
+    g_ratio = float(rng.uniform(0.58, 0.61))
+    if u_st < 0.42:
+        # Warm ivory / cream manuscript stock (b* ~ 12.5-15.5, a* ~ +1.4..+2.3)
         r_p = float(rng.uniform(0.905, 0.955))
-        c_rb = float(rng.uniform(0.115, 0.155))
-        b_p = max(0.72, r_p - c_rb)
+        c_rb = float(rng.uniform(0.135, 0.180))
+        b_p = max(0.70, r_p - c_rb)
         g_p = b_p + g_ratio * (r_p - b_p)
         out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
         out["paper_type"] = "cream_manuscript"
         out["paper_mottle"] = round(float(rng.uniform(0.008, 0.032)), 4)
-    elif u_st < 0.76:
-        # Aged 20c wood-pulp buff / manila / warm notebook sheet (b* ~ 13-17, a* ~ +1.8..+2.8)
-        r_p = float(rng.uniform(0.835, 0.925))
-        c_rb = float(rng.uniform(0.145, 0.215))
+    elif u_st < 0.82:
+        # Aged 20c wood-pulp buff / manila / warm notebook sheet (b* ~ 14.5-19.5, a* ~ +1.7..+2.7)
+        r_p = float(rng.uniform(0.840, 0.925))
+        c_rb = float(rng.uniform(0.165, 0.230))
         b_p = max(0.58, r_p - c_rb)
         g_p = b_p + g_ratio * (r_p - b_p)
         out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
@@ -533,18 +549,18 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         out["paper_mottle"] = round(float(rng.uniform(0.012, 0.042)), 4)
     elif u_st < 0.88:
         # Cool-gray photocopy / library scan
-        g0 = float(rng.uniform(0.810, 0.905))
+        g0 = float(rng.uniform(0.815, 0.905))
         r_p = g0 - float(rng.uniform(0.0, 0.005))
-        b_p = g0 + float(rng.uniform(0.0, 0.007))
+        b_p = g0 + float(rng.uniform(0.0, 0.006))
         out["paper_rgb"] = (round(r_p, 4), round(g0, 4), round(min(0.92, b_p), 4))
         out["paper_type"] = "bright_white"
         out["paper_mottle"] = round(float(rng.uniform(0.006, 0.020)), 4)
     else:
         # Clean off-white modern stock (subtle warm-neutral tint, never stark bleached white)
         r_p = float(rng.uniform(0.925, 0.958))
-        c_rb = float(rng.uniform(0.042, 0.075))
-        b_p = max(0.83, r_p - c_rb)
-        g_p = b_p + float(rng.uniform(0.54, 0.58)) * (r_p - b_p)
+        c_rb = float(rng.uniform(0.055, 0.095))
+        b_p = max(0.82, r_p - c_rb)
+        g_p = b_p + float(rng.uniform(0.55, 0.59)) * (r_p - b_p)
         out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
         out["paper_type"] = "bright_white"
         out["paper_mottle"] = round(float(rng.uniform(0.006, 0.018)), 4)

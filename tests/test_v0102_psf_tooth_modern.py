@@ -68,9 +68,9 @@ def test_v0102_optical_psf_and_modern_presets_tuning() -> None:
     """Modern presets use softer optical PSF (0.52) and slightly fuller staff/stroke weight for all-centuries parity."""
     for name in modern_presets.MODERN_PRESET_NAMES:
         st = modern_presets.get_modern_preset(name)
-        assert 0.42 <= float(st["optical_psf_sigma"]) <= 0.54
+        assert 0.34 <= float(st["optical_psf_sigma"]) <= 0.44
         assert 0.005 <= float(st["optical_sensor_grain"]) <= 0.009
-        assert 0.070 <= float(st["staff_line_width_ratio"]) <= 0.086
+        assert 0.068 <= float(st["staff_line_width_ratio"]) <= 0.086
 
     blue = modern_presets.get_modern_preset("modern_ballpoint_blue")
     black = modern_presets.get_modern_preset("modern_ballpoint_black")

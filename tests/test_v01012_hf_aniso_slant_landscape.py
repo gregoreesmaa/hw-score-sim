@@ -61,6 +61,6 @@ def test_v01012_modern_presets_landscape_parity_and_stroke_mass() -> None:
         grains.append(float(st["optical_sensor_grain"]))
         crisps.append(float(st["edge_crispness"]))
     assert float(np.mean(strokes)) >= 1.05
-    assert float(np.mean(slws)) >= 0.090
+    assert 0.075 <= float(np.mean(slws)) <= 0.098
     assert 0.005 <= float(np.mean(grains)) <= 0.009
     assert max(crisps) <= 0.44

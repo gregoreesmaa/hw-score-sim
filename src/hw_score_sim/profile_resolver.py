@@ -371,7 +371,8 @@ def apply_historical_era_profile(
     out["scratch_out_prob"] = float(np.clip(max(float(out.get("scratch_out_prob", 0.0)), 0.25), 0.25, 1.0))
     out["in_bar_crossout_prob"] = float(np.clip(max(float(out.get("in_bar_crossout_prob", 0.0)), 0.25), 0.25, 1.0))
 
-    # 4. Single-layer calibrated mirrored verso bleed-through (65% none, 25% subtle 0.04-0.11, 10% moderate 0.12-0.19)
+    # 4. Single-layer calibrated mirrored verso bleed-through (trimmed ~0.5x to cut midgray ghosting:
+    #    74% none, 19% subtle 0.04-0.08, 7% moderate 0.12-0.14).
     # Always keep verso_bleed_strength = 0.0 so manuscript_marks never double-stamps verso bleed.
     out["verso_bleed_strength"] = 0.0
     if clean_paper:
@@ -380,12 +381,12 @@ def apply_historical_era_profile(
     else:
         u_vb_mode = _u01("he_verso_mode", name, era)
         u_vb_amt = _u01("he_verso_amt", name, era)
-        if u_vb_mode < 0.65:
+        if u_vb_mode < 0.74:
             vb_val = 0.0
-        elif u_vb_mode < 0.90:
-            vb_val = round(float(0.04 + 0.07 * u_vb_amt), 4)
+        elif u_vb_mode < 0.93:
+            vb_val = round(float(0.04 + 0.04 * u_vb_amt), 4)
         else:
-            vb_val = round(float(0.12 + 0.07 * u_vb_amt), 4)
+            vb_val = round(float(0.12 + 0.02 * u_vb_amt), 4)
         out["bleed_through"] = vb_val
         if vb_val > 0.0:
             out["verso_bleed_alpha"] = vb_val
@@ -476,15 +477,17 @@ def apply_sepia_archival_profile(
         out["ink_var"] = round(float(0.16 + 0.10 * _u01("sepia_thin_var", name, era)), 4)
         out["staff_line_width_ratio"] = round(float(0.056 + 0.016 * _u01("sepia_thin_slw", name, era)), 4)
     else:
-        # Warm dark-to-medium iron-gall brown ink (R > G > B, min lum >= 0.14)
-        ink_r = float(0.18 + 0.12 * u_ink)
-        ink_g = float(0.14 + 0.09 * u_ink)
-        ink_b = float(0.10 + 0.06 * u_ink)
+        # Warm dark-to-medium iron-gall brown ink (R > G > B, strong archival density floor, no ghost ink)
+        ink_r = float(0.17 + 0.08 * u_ink)
+        ink_g = float(0.13 + 0.065 * u_ink)
+        ink_b = float(0.095 + 0.045 * u_ink)
         out["ink_rgb"] = (round(ink_r, 4), round(ink_g, 4), round(ink_b, 4))
-        out["stroke_opacity"] = round(float(np.clip(out.get("stroke_opacity", 0.86), 0.76, 0.92)), 4)
-        staff_r = float(np.clip(0.28 * ink_r + 0.72 * 0.58, 0.42, 0.66))
-        staff_g = float(np.clip(0.28 * ink_g + 0.72 * 0.49, 0.35, 0.56))
-        staff_b = float(np.clip(0.28 * ink_b + 0.72 * 0.38, 0.27, 0.46))
+        out["stroke_opacity"] = round(float(np.clip(out.get("stroke_opacity", 0.87), 0.83, 0.91)), 4)
+        out["stroke_scale"] = round(float(max(float(out.get("stroke_scale") or 0.98), 0.98)), 4)
+        out["ink_dropout"] = round(float(min(float(out.get("ink_dropout") or 0.06), 0.08)), 4)
+        staff_r = float(np.clip(0.32 * ink_r + 0.68 * 0.54, 0.38, 0.58))
+        staff_g = float(np.clip(0.32 * ink_g + 0.68 * 0.45, 0.32, 0.50))
+        staff_b = float(np.clip(0.32 * ink_b + 0.68 * 0.35, 0.25, 0.42))
         out["staff_ink_rgb"] = (round(staff_r, 4), round(staff_g, 4), round(staff_b, 4))
 
     return out
@@ -1170,15 +1173,15 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     out["beam_edge_overhang_sp"] = round(float(np.clip(out.get("beam_edge_overhang_sp", 0.06 + 0.18 * _u01("sc_beo", name, era)), 0.06, 0.24)), 4)
     out["stem_len_jitter_frac"] = round(float(np.clip(out.get("stem_len_jitter_frac", 0.04 + 0.07 * _u01("sc_slj", name, era)), 0.04, 0.11)), 4)
 
-    # Single-layer stochastic verso bleed-through: 65% clean (0.0), 25% subtle (0.04-0.11), 10% moderate (0.12-0.19)
+    # Single-layer stochastic verso bleed-through (~0.5x trimmed): 75% clean (0.0), 18% subtle (0.03-0.08), 7% moderate (0.08-0.14)
     u_vb_mode = _u01("sc_verso_mode", name, era)
     u_vb_amt = _u01("sc_verso_amt", name, era)
-    if u_vb_mode < 0.65:
+    if u_vb_mode < 0.75:
         vb_val = 0.0
-    elif u_vb_mode < 0.90:
-        vb_val = round(float(0.04 + 0.07 * u_vb_amt), 4)
+    elif u_vb_mode < 0.93:
+        vb_val = round(float(0.03 + 0.05 * u_vb_amt), 4)
     else:
-        vb_val = round(float(0.12 + 0.07 * u_vb_amt), 4)
+        vb_val = round(float(0.08 + 0.06 * u_vb_amt), 4)
     out["bleed_through"] = vb_val
     out["verso_bleed_strength"] = 0.0
     if vb_val > 0.0:

@@ -138,7 +138,7 @@ def to_canonical_row(
     ]
 
     repro = meta.get("reproducibility") or {}
-    pkg_ver = str(repro.get("hw_score_sim_version") or "0.10.18")
+    pkg_ver = str(repro.get("hw_score_sim_version") or "0.10.19")
     style_meta = meta.get("style_metadata") or {}
     era_val = normalize_canonical_era(meta.get("era") or style_meta.get("era"), style_meta)
 
@@ -573,7 +573,7 @@ def render_sample(
     try:
         from . import __version__ as pkg_version
     except Exception:
-        pkg_version = "0.10.18"
+        pkg_version = "0.10.19"
 
     meta: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,

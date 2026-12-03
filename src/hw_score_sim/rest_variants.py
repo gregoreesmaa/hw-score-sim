@@ -944,13 +944,13 @@ def _draw_bar_rest_variant(
     is_whole = bar_kind == "whole"
     # Whole rest hangs below the line (+y); half rest sits above the line (-y).
     sign = 1.0 if is_whole else -1.0
-    xc = cx + float(rng.normal(0.0, 0.04 * sp))
-    yc = cy + sign * 0.26 * sp + float(rng.normal(0.0, 0.03 * sp))
+    xc = cx + float(rng.normal(0.0, 0.035 * sp))
+    yc = cy + sign * 0.24 * sp + float(rng.normal(0.0, 0.025 * sp))
 
     if archetype == "crisp_engraved_block":
-        # Tidy rectangular hanging/sitting bar with crisp squared ends (3 parallel passes).
-        w = sp * float(rng.uniform(1.02, 1.14))
-        h = sp * float(rng.uniform(0.42, 0.48))
+        # Tidy compact rectangular hanging/sitting bar with crisp squared ends (3 parallel passes).
+        w = sp * float(rng.uniform(0.90, 1.06))
+        h = sp * float(rng.uniform(0.38, 0.45))
         st = _local_style(
             style,
             nib_min_ratio=0.92,
@@ -968,39 +968,40 @@ def _draw_bar_rest_variant(
         return
 
     if archetype == "thick_ink_smudge_bar":
-        # Heavy rounded ink-blotted bar with wet ink feathering and swollen belly.
-        rx = sp * float(rng.uniform(0.62, 0.74))
-        ry = sp * float(rng.uniform(0.32, 0.40))
+        # Compact rounded ink-blotted hanging/sitting bar with wet ink feathering.
+        rx = sp * float(rng.uniform(0.46, 0.56))
+        ry = sp * float(rng.uniform(0.21, 0.27))
         st = _local_style(
             style,
-            ink_pooling=0.80,
-            ink_feather=max(float(style.get("ink_feather", 0.0)), 0.38),
-            stroke_opacity=min(1.0, float(style.get("stroke_opacity", 0.92)) * 1.06),
+            ink_pooling=0.72,
+            ink_feather=max(float(style.get("ink_feather", 0.0)), 0.28),
+            stroke_opacity=min(1.0, float(style.get("stroke_opacity", 0.92)) * 1.05),
         )
-        draw_filled_blob(canvas, xc, yc + sign * 0.04 * sp, rx, ry, float(rng.normal(0.0, 3.0)), color_rgb, st, hollow=False)
-        pts = np.array([[xc - rx * 0.85, yc], [xc + rx * 0.85, yc]], dtype=np.float64)
-        draw_calligraphic_polyline(canvas, pts, color_rgb, ry * 1.55, st, kind="beam")
+        blob_tilt = float(np.clip(rng.normal(0.0, 2.0), -3.5, 3.5))
+        draw_filled_blob(canvas, xc, yc + sign * 0.02 * sp, rx, ry, blob_tilt, color_rgb, st, hollow=False)
+        pts = np.array([[xc - rx * 0.86, yc], [xc + rx * 0.86, yc]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, pts, color_rgb, ry * 1.48, st, kind="beam")
         return
 
     if archetype == "hurried_horizontal_dash":
-        # Quick thin horizontal pen-slash (longer, slender, tapered ends).
-        w = sp * float(rng.uniform(1.18, 1.48))
-        tilt = math.radians(float(rng.normal(-2.5, 3.5)))
+        # Quick compact horizontal pen-bar (slender, gently tapered ends, never a steep slash).
+        w = sp * float(rng.uniform(0.94, 1.18))
+        tilt = math.radians(float(np.clip(rng.normal(-1.5, 2.0), -4.5, 3.5)))
         dx = 0.5 * w * math.cos(tilt)
         dy = 0.5 * w * math.sin(tilt)
         pts = np.array([
             [xc - dx, yc - dy],
-            [xc + float(rng.normal(0.0, 0.06 * sp)), yc + float(rng.normal(0.0, 0.04 * sp))],
+            [xc + float(rng.normal(0.0, 0.05 * sp)), yc + float(rng.normal(0.0, 0.03 * sp))],
             [xc + dx, yc + dy],
         ], dtype=np.float64)
-        st = _local_style(style, nib_min_ratio=0.72, taper_start=0.22, taper_end=0.26)
-        draw_calligraphic_polyline(canvas, pts, color_rgb, max(0.85, sp * 0.16), st, kind="rest")
+        st = _local_style(style, nib_min_ratio=0.74, taper_start=0.18, taper_end=0.22)
+        draw_calligraphic_polyline(canvas, pts, color_rgb, max(1.0, sp * 0.24), st, kind="rest")
         return
 
     if archetype == "hollow_box_sketch":
         # Outlined hollow/half-filled sketch rectangle with clear white interior + light hatch.
-        w = sp * float(rng.uniform(1.04, 1.24))
-        h = sp * float(rng.uniform(0.48, 0.58))
+        w = sp * float(rng.uniform(0.92, 1.12))
+        h = sp * float(rng.uniform(0.42, 0.50))
         x0, x1 = xc - 0.5 * w, xc + 0.5 * w
         y0, y1 = yc - 0.5 * h, yc + 0.5 * h
         box = np.array([
@@ -1010,47 +1011,59 @@ def _draw_bar_rest_variant(
             [x0, y1],
             [x0, y0],
         ], dtype=np.float64)
-        box += rng.normal(0.0, 0.03 * sp, size=box.shape)
+        box += rng.normal(0.0, 0.025 * sp, size=box.shape)
         st = _local_style(style, nib_min_ratio=0.75, taper_start=0.06, taper_end=0.06)
         draw_calligraphic_polyline(canvas, box, color_rgb, max(0.85, sp * 0.13), st, kind="rest")
         # Single quick diagonal sketch hatch inside so it reads unmistakably as hand-sketched.
         hatch = np.array([
             [x0 + 0.22 * w, y1 - 0.14 * h],
             [x1 - 0.22 * w, y0 + 0.14 * h],
-        ], dtype=np.float64) + rng.normal(0.0, 0.025 * sp, size=(2, 2))
+        ], dtype=np.float64) + rng.normal(0.0, 0.02 * sp, size=(2, 2))
         draw_calligraphic_polyline(canvas, hatch, color_rgb, max(0.70, sp * 0.09), st, kind="rest")
         return
 
     if archetype == "slanted_wedge_bar":
-        # Angled calligraphic wedge bar: tilted ~13 deg, thicker on one side tapering to a chisel point.
-        w = sp * float(rng.uniform(1.05, 1.26))
-        tilt = math.radians(float(rng.normal(-13.0, 3.0)))
+        # Compact calligraphic wedge bar-rest: gentle ~3.5 deg chisel tilt (never a giant '/' slash!),
+        # thicker on the left side tapering slightly toward a crisp chisel right edge.
+        w = sp * float(rng.uniform(0.88, 1.06))
+        tilt = math.radians(float(np.clip(rng.normal(-3.5, 1.8), -6.5, 2.5)))
         dx = 0.5 * w * math.cos(tilt)
         dy = 0.5 * w * math.sin(tilt)
-        st = _local_style(style, nib_angle_deg=26.0, nib_min_ratio=0.30, taper_start=0.04, taper_end=0.38)
-        # Main wedge stroke + upper flared chisel edge
+        st = _local_style(
+            style,
+            nib_angle_deg=24.0,
+            nib_min_ratio=0.45,
+            taper_start=0.04,
+            taper_end=0.22,
+        )
         p_left = np.array([xc - dx, yc - dy])
         p_right = np.array([xc + dx, yc + dy])
-        draw_calligraphic_polyline(canvas, np.vstack((p_left, p_right)), color_rgb, sp * 0.44, st, kind="beam")
-        p_flare = p_left + np.array([0.08 * sp, -sign * 0.16 * sp])
-        draw_calligraphic_polyline(canvas, np.vstack((p_flare, p_right)), color_rgb, sp * 0.24, st, kind="rest")
+        draw_calligraphic_polyline(
+            canvas,
+            np.vstack((p_left, p_right)),
+            color_rgb,
+            sp * 0.40,
+            st,
+            kind="beam",
+            width_profile=lambda t_arr: 1.14 - 0.34 * t_arr,
+        )
         return
 
     if archetype == "double_pass_scribble_bar":
-        # Back-and-forth scribbled bar rest with visible turnaround loops.
-        w = sp * float(rng.uniform(1.04, 1.26))
-        h = sp * float(rng.uniform(0.38, 0.48))
+        # Compact back-and-forth scribbled bar rest with subtle turnaround loops.
+        w = sp * float(rng.uniform(0.92, 1.10))
+        h = sp * float(rng.uniform(0.36, 0.44))
         ctrl = np.array([
-            [xc - 0.54 * w, yc - 0.34 * h],
-            [xc + 0.52 * w, yc - 0.26 * h],
-            [xc - 0.50 * w, yc + 0.02 * h],
-            [xc + 0.54 * w, yc + 0.08 * h],
-            [xc - 0.48 * w, yc + 0.34 * h],
-            [xc + 0.50 * w, yc + 0.32 * h],
+            [xc - 0.50 * w, yc - 0.34 * h],
+            [xc + 0.48 * w, yc - 0.26 * h],
+            [xc - 0.46 * w, yc + 0.02 * h],
+            [xc + 0.50 * w, yc + 0.08 * h],
+            [xc - 0.44 * w, yc + 0.34 * h],
+            [xc + 0.46 * w, yc + 0.32 * h],
         ], dtype=np.float64)
-        ctrl += rng.normal(0.0, 0.04 * sp, size=ctrl.shape)
+        ctrl += rng.normal(0.0, 0.03 * sp, size=ctrl.shape)
         st = _local_style(style, nib_min_ratio=0.68, taper_start=0.08, taper_end=0.14)
-        draw_calligraphic_polyline(canvas, ctrl, color_rgb, max(0.95, sp * 0.17), st, kind="rest")
+        draw_calligraphic_polyline(canvas, ctrl, color_rgb, max(0.95, sp * 0.16), st, kind="rest")
         return
 
     raise ValueError(f"Unknown bar rest archetype: {archetype!r}")
