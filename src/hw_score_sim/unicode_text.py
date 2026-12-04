@@ -180,6 +180,8 @@ _PROPRIETARY_OS_FONT_NAMES: FrozenSet[str] = frozenset({
 
 _OPEN_FONT_NAME_HINTS: Tuple[str, ...] = (
     "caveat", "kalam", "patrickhand", "dancingscript", "indieflower", "reeniebeanie",
+    "marckscript", "neucha", "gfsdidot", "gentiumplus", "zenkurenaido", "mashanzheng",
+    "nanumpenscript", "amaticsc", "davidlibre", "arefruqaa",
     "noto", "dejavu", "liberation", "free", "edwin", "libertinus", "urw", "z003",
     "amiri", "nanum", "ipa", "takao", "wqy", "droid", "unbatang",
 )
@@ -426,7 +428,8 @@ def _get_font_file_index(*, strict_open_fonts: Optional[bool] = None) -> Dict[st
 _SCRIPT_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
     "cyrillic": (
         # Bundled SIL OFL 1.1 & open-license fonts first
-        "caveat-regular.ttf",
+        "caveat-regular.ttf", "marckscript-regular.ttf", "neucha-regular.ttf",
+        "gentiumplus-regular.ttf",
         "notoserif-italic.ttf", "notoserif-regular.ttf", "dejavuserif-italic.ttf",
         "dejavuserif.ttf", "freeserifitalic.ttf", "freeserif.ttf",
         "liberationserif-italic.ttf", "liberationserif-regular.ttf",
@@ -439,6 +442,7 @@ _SCRIPT_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
     "greek": (
         # Bundled SIL OFL 1.1 & open-license fonts first
         "patrickhand-regular.ttf", "reeniebeanie-regular.ttf",
+        "gfsdidot-regular.ttf", "gentiumplus-regular.ttf",
         "notoserif-italic.ttf", "notoserif-regular.ttf", "dejavuserif-italic.ttf",
         "dejavuserif.ttf", "freeserifitalic.ttf", "freeserif.ttf",
         "notosans-regular.ttf", "dejavusans.ttf", "freesans.ttf",
@@ -448,7 +452,8 @@ _SCRIPT_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
         "tahoma.ttf", "times.ttc",
     ),
     "cjk_jp": (
-        # Open-license CJK fonts first
+        # Bundled SIL OFL 1.1 & open-license CJK fonts first
+        "zenkurenaido-regular.ttf",
         "notoserifcjk-regular.ttc", "notosanscjk-regular.ttc",
         "notoserifcjkjp-regular.otf", "notosanscjkjp-regular.otf",
         "ipam.ttf", "ipag.ttf", "takao-mincho.ttf", "wqy-zenhei.ttc",
@@ -458,7 +463,8 @@ _SCRIPT_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
         "msyh.ttc", "simsun.ttc", "hiragino mincho pron.ttc", "songti.ttc",
     ),
     "cjk_kr": (
-        # Open-license Korean fonts first
+        # Bundled SIL OFL 1.1 & open-license Korean fonts first
+        "nanumpenscript-regular.ttf",
         "notoserifcjk-regular.ttc", "notosanscjk-regular.ttc",
         "notoserifcjkr-regular.otf", "notosanscjkkr-regular.otf",
         "nanummyungjo.ttf", "nanumgothic.ttf", "unbatang.ttf",
@@ -467,7 +473,8 @@ _SCRIPT_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
         "malgunsl.ttf", "malgun.ttf", "batang.ttc", "gulim.ttc", "applesdgothicneo.ttc",
     ),
     "cjk_zh": (
-        # Open-license Chinese fonts first
+        # Bundled SIL OFL 1.1 & open-license Chinese fonts first
+        "mashanzheng-regular.ttf",
         "notoserifcjk-regular.ttc", "notosanscjk-regular.ttc",
         "notoserifcjksc-regular.otf", "notosanscjksc-regular.otf",
         "wqy-zenhei.ttc", "wqy-microhei.ttc", "droidsansfallbackfull.ttf",
@@ -476,15 +483,17 @@ _SCRIPT_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
         "songti.ttc",
     ),
     "arabic": (
-        # Open-license Arabic fonts first
+        # Bundled SIL OFL 1.1 & open-license Arabic fonts first
+        "arefruqaa-regular.ttf", "amiri-regular.ttf",
         "notonaskharabic-regular.ttf", "notosansarabic-regular.ttf",
-        "amiri-regular.ttf", "dejavusans.ttf", "freeserif.ttf", "freesans.ttf",
+        "dejavusans.ttf", "freeserif.ttf", "freesans.ttf",
         # OS fallbacks (refused under strict_open_fonts)
         "segoeui.ttf", "tahoma.ttf", "arial.ttf", "times.ttf", "trado.ttf",
         "geezapro.ttc",
     ),
     "hebrew": (
-        # Open-license Hebrew fonts first
+        # Bundled SIL OFL 1.1 & open-license Hebrew fonts first
+        "amaticsc-regular.ttf", "davidlibre-regular.ttf",
         "notoserifhebrew-regular.ttf", "notosanshebrew-regular.ttf",
         "dejavusans.ttf", "freeserif.ttf", "freesans.ttf",
         # OS fallbacks (refused under strict_open_fonts)

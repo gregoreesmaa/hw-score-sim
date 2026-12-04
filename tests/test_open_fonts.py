@@ -18,6 +18,17 @@ EXPECTED_OFL_TTFS = {
     "Kalam-Regular.ttf",
     "PatrickHand-Regular.ttf",
     "ReenieBeanie-Regular.ttf",
+    "MarckScript-Regular.ttf",
+    "Neucha-Regular.ttf",
+    "GFSDidot-Regular.ttf",
+    "GentiumPlus-Regular.ttf",
+    "ZenKurenaido-Regular.ttf",
+    "MaShanZheng-Regular.ttf",
+    "NanumPenScript-Regular.ttf",
+    "AmaticSC-Regular.ttf",
+    "DavidLibre-Regular.ttf",
+    "ArefRuqaa-Regular.ttf",
+    "Amiri-Regular.ttf",
 }
 
 
@@ -99,3 +110,32 @@ def test_strict_open_fonts_refuses_proprietary_windows_fonts() -> None:
                 is None
             )
             assert unicode_text.resolve_font_for_char("Ж", "cyrillic") is None
+
+
+@pytest.mark.parametrize(
+    "script,sample_text",
+    [
+        ("cyrillic", "АллегроЧайковскийпесняЖ"),
+        ("greek", "ΑλλέγκροΜουσικήΤραγούδι"),
+        ("cjk_jp", "あいうえおアイウエオ音楽歌曲"),
+        ("cjk_zh", "音乐歌曲春夏秋冬明月"),
+        ("cjk_kr", "음악노래사랑마음피아노"),
+        ("hebrew", "שיראהבהמוזיקהשלום"),
+        ("arabic", "موسيقىأغنيةحبسلام"),
+    ],
+)
+def test_multilingual_scripts_zero_tofu_under_strict_open_fonts(
+    script: str,
+    sample_text: str,
+) -> None:
+    """Every non-Latin script resolves 100% from bundled SIL-OFL-1.1 fonts with 0 tofu."""
+    fonts_dir = (Path(renderer.__file__).resolve().parent / "fonts_ofl").resolve()
+    for ch in sample_text:
+        res = unicode_text.resolve_font_for_char(ch, script, strict_open_fonts=True)
+        assert res is not None, f"Tofu fallback for script={script!r} char={ch!r} (U+{ord(ch):04X})"
+        font_path, _ = res
+        assert unicode_text.is_open_font_path(font_path)
+        assert Path(font_path).resolve().is_relative_to(fonts_dir), (
+            f"Expected bundled fonts_ofl font for {script!r} {ch!r}, got {font_path}"
+        )
+
