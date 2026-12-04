@@ -150,6 +150,74 @@ def _generate_capillary_pool_tile(rng: np.random.Generator, tile_size: int = 256
     return np.clip(field, np.float32(-1.0), np.float32(1.0)).astype(np.float32)
 
 
+def _build_non_periodic_tiled_field(
+    pool: np.ndarray,
+    height: int,
+    width: int,
+    tile_size: int,
+    rng: np.random.Generator,
+    overlap: int = 16,
+) -> np.ndarray:
+    """Tile a 2D texture pool over (height, width) with random offsets, orientation-preserving flips,
+    and raised-cosine overlap feathering — eliminating 256-px periodic autocorrelation peaks and seams.
+    """
+    pool_h, pool_w = pool.shape
+    eff_tile = min(tile_size, pool_h, pool_w)
+    ov = min(overlap, max(0, eff_tile // 4))
+    stride = max(1, eff_tile - ov)
+
+    acc = np.zeros((height, width), dtype=np.float32)
+    wsum = np.zeros((height, width), dtype=np.float32)
+
+    if ov > 0:
+        ramp = (0.5 * (1.0 - np.cos(np.linspace(0.0, math.pi, ov + 2, dtype=np.float32)[1:-1]))).astype(np.float32)
+    else:
+        ramp = np.empty(0, dtype=np.float32)
+
+    for y0 in range(0, height, stride):
+        y1 = min(height, y0 + eff_tile)
+        ph = y1 - y0
+        wy = np.ones(ph, dtype=np.float32)
+        if ov > 0:
+            if y0 > 0:
+                n_top = min(ov, ph)
+                wy[:n_top] = ramp[:n_top]
+            if y1 < height:
+                n_bot = min(ov, ph)
+                wy[ph - n_bot :] *= ramp[:n_bot][::-1]
+
+        max_oy = max(0, pool_h - ph)
+        for x0 in range(0, width, stride):
+            x1 = min(width, x0 + eff_tile)
+            pw = x1 - x0
+            wx = np.ones(pw, dtype=np.float32)
+            if ov > 0:
+                if x0 > 0:
+                    n_left = min(ov, pw)
+                    wx[:n_left] = ramp[:n_left]
+                if x1 < width:
+                    n_right = min(ov, pw)
+                    wx[pw - n_right :] *= ramp[:n_right][::-1]
+
+            oy = int(rng.integers(0, max_oy + 1)) if max_oy > 0 else 0
+            max_ox = max(0, pool_w - pw)
+            ox = int(rng.integers(0, max_ox + 1)) if max_ox > 0 else 0
+            patch = pool[oy : oy + ph, ox : ox + pw]
+            flip_code = int(rng.integers(0, 4))
+            if flip_code == 1:
+                patch = patch[:, ::-1]
+            elif flip_code == 2:
+                patch = patch[::-1, :]
+            elif flip_code == 3:
+                patch = patch[::-1, ::-1]
+
+            w2d = wy[:, None] * wx[None, :]
+            acc[y0:y1, x0:x1] += patch * w2d
+            wsum[y0:y1, x0:x1] += w2d
+
+    return np.ascontiguousarray(acc / np.maximum(wsum, np.float32(1e-6)))
+
+
 class StrokeCanvas:
     """Float32 RGB canvas (0..1) with coherent paper-tooth texture and ink blending."""
 
@@ -160,11 +228,13 @@ class StrokeCanvas:
         bg_rgb: RGBLike,
         rng: Optional[np.random.Generator] = None,
         init_buf: Optional[np.ndarray] = None,
+        non_periodic_tile: bool = False,
     ) -> None:
         self.width = int(width)
         self.height = int(height)
         self.bg_rgb = _normalize_rgb(bg_rgb)
         self.rng = rng if rng is not None else np.random.default_rng()
+        self.non_periodic_tile = bool(non_periodic_tile)
         if (
             init_buf is not None
             and isinstance(init_buf, np.ndarray)
@@ -205,35 +275,48 @@ class StrokeCanvas:
 
     def get_tooth_patch(self, x0: int, y0: int, x1: int, y1: int) -> np.ndarray:
         """Return paper-tooth texture values in [0, 1] for [y0:y1, x0:x1]."""
-        # TODO(next-release): replace periodic 256x256 np.tile with non-periodic offset/flip tiling
-        # (deferred to next minor release to preserve v0.10.19 determinism golden hashes).
         if self._tooth_full is None:
-            if self._tooth_tile is None:
-                self._tooth_tile = _generate_paper_tooth(self.rng, tile_size=256)
-            tile = self._tooth_tile
-            th, tw = tile.shape
-            reps_y = (self.height + th - 1) // th
-            reps_x = (self.width + tw - 1) // tw
-            self._tooth_full = np.ascontiguousarray(
-                np.tile(tile, (reps_y, reps_x))[: self.height, : self.width]
-            )
+            if self.non_periodic_tile:
+                if self._tooth_tile is None:
+                    self._tooth_tile = _generate_paper_tooth(self.rng, tile_size=384)
+                self._tooth_full = _build_non_periodic_tiled_field(
+                    self._tooth_tile, self.height, self.width, tile_size=256, rng=self.rng
+                )
+            else:
+                # Default False preserves v0.10.19 determinism golden hashes; set non_periodic_tile=True for v0.11+.
+                if self._tooth_tile is None:
+                    self._tooth_tile = _generate_paper_tooth(self.rng, tile_size=256)
+                tile = self._tooth_tile
+                th, tw = tile.shape
+                reps_y = (self.height + th - 1) // th
+                reps_x = (self.width + tw - 1) // tw
+                self._tooth_full = np.ascontiguousarray(
+                    np.tile(tile, (reps_y, reps_x))[: self.height, : self.width]
+                )
         return self._tooth_full[y0:y1, x0:x1]
 
     def get_pooling_patch(self, x0: int, y0: int, x1: int, y1: int) -> np.ndarray:
         """Return multi-scale 2-4 px capillary ink-pooling values in [-1, 1] for [y0:y1, x0:x1]."""
         if self._pool_full is None:
-            if self._pool_tile is None:
-                # Derive a deterministic child RNG from canvas dimensions/bg without perturbing self.rng.
-                bg_tag = int(round(float(self.bg_rgb.sum()) * 10000.0))
-                seed_val = (self.width * 73856093 ^ self.height * 19349663 ^ bg_tag ^ 0x5F3759DF) & 0x7FFFFFFF
-                self._pool_tile = _generate_capillary_pool_tile(np.random.default_rng(seed_val), tile_size=256)
-            tile = self._pool_tile
-            th, tw = tile.shape
-            reps_y = (self.height + th - 1) // th
-            reps_x = (self.width + tw - 1) // tw
-            self._pool_full = np.ascontiguousarray(
-                np.tile(tile, (reps_y, reps_x))[: self.height, : self.width]
-            )
+            bg_tag = int(round(float(self.bg_rgb.sum()) * 10000.0))
+            seed_val = (self.width * 73856093 ^ self.height * 19349663 ^ bg_tag ^ 0x5F3759DF) & 0x7FFFFFFF
+            if self.non_periodic_tile:
+                child_rng = np.random.default_rng(seed_val)
+                if self._pool_tile is None:
+                    self._pool_tile = _generate_capillary_pool_tile(child_rng, tile_size=384)
+                self._pool_full = _build_non_periodic_tiled_field(
+                    self._pool_tile, self.height, self.width, tile_size=256, rng=child_rng
+                )
+            else:
+                if self._pool_tile is None:
+                    self._pool_tile = _generate_capillary_pool_tile(np.random.default_rng(seed_val), tile_size=256)
+                tile = self._pool_tile
+                th, tw = tile.shape
+                reps_y = (self.height + th - 1) // th
+                reps_x = (self.width + tw - 1) // tw
+                self._pool_full = np.ascontiguousarray(
+                    np.tile(tile, (reps_y, reps_x))[: self.height, : self.width]
+                )
         return self._pool_full[y0:y1, x0:x1]
 
     def composite_patch(
