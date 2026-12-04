@@ -205,6 +205,8 @@ class StrokeCanvas:
 
     def get_tooth_patch(self, x0: int, y0: int, x1: int, y1: int) -> np.ndarray:
         """Return paper-tooth texture values in [0, 1] for [y0:y1, x0:x1]."""
+        # TODO(next-release): replace periodic 256x256 np.tile with non-periodic offset/flip tiling
+        # (deferred to next minor release to preserve v0.10.19 determinism golden hashes).
         if self._tooth_full is None:
             if self._tooth_tile is None:
                 self._tooth_tile = _generate_paper_tooth(self.rng, tile_size=256)
