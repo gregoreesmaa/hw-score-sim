@@ -1374,26 +1374,38 @@ def _resolve_l3_script_style(style: Dict[str, Any]) -> str:
 
 _LATIN_HANDWRITTEN_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
     "cursive_kurrent": (
-        # Windows cursive/script/italic handwritten faces
+        # Bundled SIL OFL 1.1 open handwriting/cursive fonts (preferred first)
+        "dancingscript-regular.ttf", "caveat-regular.ttf", "reeniebeanie-regular.ttf",
+        "kalam-regular.ttf", "patrickhand-regular.ttf", "indieflower-regular.ttf",
+        # Open-license Linux/system cursive/italic faces
+        "urwchancery-mediumitalic.otf", "z003-mediumitalic.otf", "notoserif-italic.ttf",
+        "dejavuserif-italic.ttf", "liberationserif-italic.ttf", "freeserifitalic.ttf",
+        # OS system fallbacks (disabled when strict_open_fonts=True / HWSIM_STRICT_OPEN_FONTS=1)
         "segoesc.ttf", "gabriola.ttf", "segoepr.ttf", "pristina.ttf", "french.ttf",
         "freestyle.ttf", "vivaldi.ttf", "kunstler.ttf", "mvboli.ttf", "palai.ttf",
         "georgiai.ttf", "timesi.ttf",
-        # Linux / macOS cursive/italic faces
-        "urwchancery-mediumitalic.otf", "z003-mediumitalic.otf", "notoserif-italic.ttf",
-        "dejavuserif-italic.ttf", "liberationserif-italic.ttf", "freeserifitalic.ttf",
         "snellroundhand.ttc", "bradley hand bold.ttf", "zapfino.ttf",
     ),
     "modern_mixed": (
-        # Windows handwritten print/script faces
+        # Bundled SIL OFL 1.1 open handwriting fonts (preferred first)
+        "caveat-regular.ttf", "kalam-regular.ttf", "patrickhand-regular.ttf",
+        "indieflower-regular.ttf", "reeniebeanie-regular.ttf", "dancingscript-regular.ttf",
+        # Open-license Linux/system italic faces
+        "notoserif-italic.ttf", "dejavuserif-italic.ttf", "liberationserif-italic.ttf",
+        "freeserifitalic.ttf",
+        # OS system fallbacks (disabled when strict_open_fonts=True / HWSIM_STRICT_OPEN_FONTS=1)
         "segoepr.ttf", "segoesc.ttf", "mvboli.ttf", "inkfree.ttf", "comic.ttf",
         "comici.ttf", "gabriola.ttf", "calibrii.ttf", "georgiai.ttf",
-        # Linux / macOS handwritten/italic faces
-        "notoserif-italic.ttf", "dejavuserif-italic.ttf", "liberationserif-italic.ttf",
-        "freeserifitalic.ttf", "bradley hand bold.ttf", "noteworthy.ttc",
+        "bradley hand bold.ttf", "noteworthy.ttc",
     ),
     "all_caps_copyist": (
-        "segoepr.ttf", "mvboli.ttf", "inkfree.ttf", "comic.ttf", "segoesc.ttf",
+        # Bundled SIL OFL 1.1 open handwriting/copyist fonts (preferred first)
+        "patrickhand-regular.ttf", "kalam-regular.ttf", "indieflower-regular.ttf",
+        "caveat-regular.ttf", "reeniebeanie-regular.ttf",
+        # Open-license Linux/system faces
         "dejavusans-oblique.ttf", "notosans-italic.ttf",
+        # OS system fallbacks (disabled when strict_open_fonts=True / HWSIM_STRICT_OPEN_FONTS=1)
+        "segoepr.ttf", "mvboli.ttf", "inkfree.ttf", "comic.ttf", "segoesc.ttf",
     ),
 }
 
@@ -1403,11 +1415,18 @@ def _resolve_latin_handwritten_font(
     script_mode: str,
     *,
     italic: bool = False,
+    strict_open_fonts: Optional[bool] = None,
 ) -> Optional[Tuple[str, int]]:
-    """Find an installed cursive/handwritten TrueType font whose SFNT cmap covers every char in ``word``."""
+    """Find a cursive/handwritten TrueType font whose SFNT cmap covers every char in ``word``.
+
+    Bundled SIL OFL 1.1 handwriting fonts are always preferred over OS system fonts.
+    When ``strict_open_fonts=True`` (or ``HWSIM_STRICT_OPEN_FONTS=1``), proprietary
+    Windows/macOS fonts are refused and the caller falls back to the procedural stroke font.
+    """
     from . import unicode_text
 
-    font_index_map = unicode_text._get_font_file_index()
+    strict = unicode_text.is_strict_open_fonts(strict_open_fonts)
+    font_index_map = unicode_text._get_font_file_index(strict_open_fonts=strict)
     if not font_index_map:
         return None
     mode_key = "cursive_kurrent" if (italic and script_mode != "all_caps_copyist") else script_mode
@@ -1418,6 +1437,8 @@ def _resolve_latin_handwritten_font(
     for fn in candidates:
         path = font_index_map.get(fn)
         if not path:
+            continue
+        if strict and not unicode_text.is_open_font_path(path):
             continue
         cmap = unicode_text.read_sfnt_cmap(path, 0)
         if cmap and all(cp in cmap for cp in req_cps):
@@ -1597,10 +1618,15 @@ def _draw_handwritten_text(
             word_style["stroke_opacity"] = float(np.clip(base_op * word_op_mult, 0.40, 1.0))
             word_w = w * float(np_rng.uniform(0.94, 1.06))
 
-            # Prefer cursive/italic/handwritten system TrueType font for alphabetic words (>= 2 letters)
+            # Prefer bundled SIL OFL 1.1 handwriting TrueType fonts for alphabetic words (>= 2 letters)
             # when available and strictly covered by SFNT cmap (zero tofu).
             if not use_stroke_only and alpha_count >= 2:
-                resolved_ttf = _resolve_latin_handwritten_font(tok_draw, script_mode, italic=italic)
+                resolved_ttf = _resolve_latin_handwritten_font(
+                    tok_draw,
+                    script_mode,
+                    italic=italic,
+                    strict_open_fonts=word_style.get("strict_open_fonts"),
+                )
                 if resolved_ttf is not None:
                     ttf_end = _draw_latin_ttf_word(
                         canvas,

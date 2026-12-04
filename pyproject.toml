@@ -60,4 +60,4 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-hw_score_sim = ["style_packs/*.json"]
+hw_score_sim = ["style_packs/*.json", "fonts_ofl/*.ttf", "fonts_ofl/*.txt"]

@@ -158,8 +158,74 @@ def segment_text_runs(text: str) -> List[Tuple[str, str]]:
 
 _CMAP_CACHE: Dict[Tuple[str, int], FrozenSet[int]] = {}
 _FONT_INDEX_CACHE: Optional[Dict[str, str]] = None
+_OPEN_FONT_INDEX_CACHE: Optional[Dict[str, str]] = None
 _PIL_FONT_CACHE: Dict[Tuple[str, int, int], ImageFont.FreeTypeFont] = {}
 _HAS_RAQM: Optional[bool] = None
+
+# Known proprietary Windows / macOS system font filenames refused under strict_open_fonts.
+_PROPRIETARY_OS_FONT_NAMES: FrozenSet[str] = frozenset({
+    "segoesc.ttf", "segoepr.ttf", "gabriola.ttf", "pristina.ttf", "french.ttf",
+    "freestyle.ttf", "vivaldi.ttf", "kunstler.ttf", "mvboli.ttf", "inkfree.ttf",
+    "comic.ttf", "comici.ttf", "palai.ttf", "georgia.ttf", "georgiai.ttf",
+    "times.ttf", "timesi.ttf", "calibrii.ttf", "segoeui.ttf", "segoeuii.ttf",
+    "arial.ttf", "tahoma.ttf",
+    "yugothm.ttc", "yugothr.ttc", "meiryo.ttc", "msgothic.ttc", "msmincho.ttc",
+    "msyh.ttc", "simsun.ttc", "simsunb.ttf", "mingliub.ttc",
+    "malgun.ttf", "malgunsl.ttf", "batang.ttc", "gulim.ttc",
+    "trado.ttf", "david.ttf", "nirmala.ttc", "leelawui.ttf", "ebrima.ttf",
+    "snellroundhand.ttc", "bradley hand bold.ttf", "zapfino.ttf",
+    "noteworthy.ttc", "times.ttc", "hiragino mincho pron.ttc", "songti.ttc",
+    "applesdgothicneo.ttc", "geezapro.ttc", "arialhb.ttc",
+})
+
+_OPEN_FONT_NAME_HINTS: Tuple[str, ...] = (
+    "caveat", "kalam", "patrickhand", "dancingscript", "indieflower", "reeniebeanie",
+    "noto", "dejavu", "liberation", "free", "edwin", "libertinus", "urw", "z003",
+    "amiri", "nanum", "ipa", "takao", "wqy", "droid", "unbatang",
+)
+
+
+def is_strict_open_fonts(strict_open_fonts: Optional[bool] = None) -> bool:
+    """Return True if proprietary OS fonts must be refused."""
+    if strict_open_fonts is not None:
+        return bool(strict_open_fonts)
+    val = os.environ.get("HWSIM_STRICT_OPEN_FONTS", "").strip().lower()
+    return val in ("1", "true", "yes", "on")
+
+
+def _bundled_open_font_dirs() -> List[Path]:
+    """Return bundled SIL OFL 1.1 font directory and optional user override dir."""
+    dirs: List[Path] = []
+    env_dir = os.environ.get("HWSIM_OPEN_FONTS_DIR", "").strip()
+    if env_dir:
+        p = Path(env_dir)
+        if p.is_dir():
+            dirs.append(p)
+    bundled = Path(__file__).resolve().parent / "fonts_ofl"
+    if bundled.is_dir():
+        dirs.append(bundled)
+    return dirs
+
+
+def is_open_font_path(font_path: str | Path) -> bool:
+    """Return True iff ``font_path`` is a bundled SIL OFL font or recognized open-license font."""
+    p = Path(font_path)
+    low_name = p.name.lower()
+    if low_name in _PROPRIETARY_OS_FONT_NAMES:
+        return False
+    try:
+        resolved = p.resolve()
+        for open_dir in _bundled_open_font_dirs():
+            if resolved.is_relative_to(open_dir.resolve()):
+                return True
+    except Exception:
+        pass
+    if any(hint in low_name for hint in _OPEN_FONT_NAME_HINTS):
+        return True
+    norm = str(p).replace("\\", "/").lower()
+    if "/windows/fonts/" in norm or "/system/library/fonts/" in norm or "/library/fonts/" in norm:
+        return False
+    return False
 
 
 def _has_raqm() -> bool:
@@ -307,13 +373,25 @@ def _system_font_dirs() -> List[Path]:
     return [d for d in dirs if d.is_dir()]
 
 
-def _get_font_file_index() -> Dict[str, str]:
-    """Build a lowercase basename -> full path index of installed system fonts."""
-    global _FONT_INDEX_CACHE
-    if _FONT_INDEX_CACHE is not None:
-        return _FONT_INDEX_CACHE
+def _get_font_file_index(*, strict_open_fonts: Optional[bool] = None) -> Dict[str, str]:
+    """Build a lowercase basename -> full path index of bundled SIL OFL and system fonts.
+
+    Bundled SIL OFL 1.1 fonts (``fonts_ofl/``) are indexed first so they always take
+    precedence over OS system fonts. When ``strict_open_fonts`` is active (argument or
+    ``HWSIM_STRICT_OPEN_FONTS=1``), proprietary Windows/macOS fonts are excluded.
+    """
+    global _FONT_INDEX_CACHE, _OPEN_FONT_INDEX_CACHE
+    strict = is_strict_open_fonts(strict_open_fonts)
+    if strict:
+        if _OPEN_FONT_INDEX_CACHE is not None:
+            return _OPEN_FONT_INDEX_CACHE
+    else:
+        if _FONT_INDEX_CACHE is not None:
+            return _FONT_INDEX_CACHE
+
     idx: Dict[str, str] = {}
-    for root_dir in _system_font_dirs():
+    # 1. Bundled SIL OFL 1.1 fonts (always first)
+    for root_dir in _bundled_open_font_dirs():
         try:
             for dirpath, _, filenames in os.walk(root_dir):
                 for fn in filenames:
@@ -322,78 +400,101 @@ def _get_font_file_index() -> Dict[str, str]:
                         idx[low] = os.path.join(dirpath, fn)
         except Exception:
             continue
-    _FONT_INDEX_CACHE = idx
+
+    # 2. System fonts (filtered to open-licensed fonts only when strict=True)
+    for root_dir in _system_font_dirs():
+        try:
+            for dirpath, _, filenames in os.walk(root_dir):
+                for fn in filenames:
+                    low = fn.lower()
+                    if low.endswith((".ttf", ".ttc", ".otf")) and low not in idx:
+                        full = os.path.join(dirpath, fn)
+                        if strict and not is_open_font_path(full):
+                            continue
+                        idx[low] = full
+        except Exception:
+            continue
+
+    if strict:
+        _OPEN_FONT_INDEX_CACHE = idx
+    else:
+        _FONT_INDEX_CACHE = idx
     return idx
 
 
-# Script-prioritized candidate font lists (handwriting/cursive/serif first)
+# Script-prioritized candidate font lists (open SIL OFL / permissive fonts FIRST)
 _SCRIPT_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
     "cyrillic": (
-        # Windows handwriting & serif italic/regular
-        "segoesc.ttf", "segoepr.ttf", "gabriola.ttf", "georgiai.ttf", "timesi.ttf",
-        "georgia.ttf", "times.ttf", "calibrii.ttf", "segoeuii.ttf", "segoeui.ttf",
-        "arial.ttf", "tahoma.ttf",
-        # Linux / macOS
+        # Bundled SIL OFL 1.1 & open-license fonts first
+        "caveat-regular.ttf",
         "notoserif-italic.ttf", "notoserif-regular.ttf", "dejavuserif-italic.ttf",
         "dejavuserif.ttf", "freeserifitalic.ttf", "freeserif.ttf",
         "liberationserif-italic.ttf", "liberationserif-regular.ttf",
-        "notosans-regular.ttf", "dejavusans.ttf", "freesans.ttf", "times.ttc",
+        "notosans-regular.ttf", "dejavusans.ttf", "freesans.ttf",
+        # OS fallbacks (refused under strict_open_fonts)
+        "segoesc.ttf", "segoepr.ttf", "gabriola.ttf", "georgiai.ttf", "timesi.ttf",
+        "georgia.ttf", "times.ttf", "calibrii.ttf", "segoeuii.ttf", "segoeui.ttf",
+        "arial.ttf", "tahoma.ttf", "times.ttc",
     ),
     "greek": (
-        "segoesc.ttf", "segoepr.ttf", "gabriola.ttf", "georgiai.ttf", "timesi.ttf",
-        "georgia.ttf", "times.ttf", "segoeuii.ttf", "segoeui.ttf", "arial.ttf",
-        "tahoma.ttf",
+        # Bundled SIL OFL 1.1 & open-license fonts first
+        "patrickhand-regular.ttf", "reeniebeanie-regular.ttf",
         "notoserif-italic.ttf", "notoserif-regular.ttf", "dejavuserif-italic.ttf",
         "dejavuserif.ttf", "freeserifitalic.ttf", "freeserif.ttf",
-        "notosans-regular.ttf", "dejavusans.ttf", "freesans.ttf", "times.ttc",
+        "notosans-regular.ttf", "dejavusans.ttf", "freesans.ttf",
+        # OS fallbacks (refused under strict_open_fonts)
+        "segoesc.ttf", "segoepr.ttf", "gabriola.ttf", "georgiai.ttf", "timesi.ttf",
+        "georgia.ttf", "times.ttf", "segoeuii.ttf", "segoeui.ttf", "arial.ttf",
+        "tahoma.ttf", "times.ttc",
     ),
     "cjk_jp": (
-        # Windows Japanese
-        "yugothm.ttc", "yugothr.ttc", "meiryo.ttc", "msgothic.ttc", "msmincho.ttc",
-        "msyh.ttc", "simsun.ttc",
-        # Linux / macOS Japanese / CJK
+        # Open-license CJK fonts first
         "notoserifcjk-regular.ttc", "notosanscjk-regular.ttc",
         "notoserifcjkjp-regular.otf", "notosanscjkjp-regular.otf",
         "ipam.ttf", "ipag.ttf", "takao-mincho.ttf", "wqy-zenhei.ttc",
-        "droidsansfallbackfull.ttf", "hiragino mincho pron.ttc", "songti.ttc",
+        "droidsansfallbackfull.ttf",
+        # OS fallbacks (refused under strict_open_fonts)
+        "yugothm.ttc", "yugothr.ttc", "meiryo.ttc", "msgothic.ttc", "msmincho.ttc",
+        "msyh.ttc", "simsun.ttc", "hiragino mincho pron.ttc", "songti.ttc",
     ),
     "cjk_kr": (
-        # Windows Korean
-        "malgunsl.ttf", "malgun.ttf", "batang.ttc", "gulim.ttc",
-        # Linux / macOS Korean
+        # Open-license Korean fonts first
         "notoserifcjk-regular.ttc", "notosanscjk-regular.ttc",
         "notoserifcjkr-regular.otf", "notosanscjkkr-regular.otf",
         "nanummyungjo.ttf", "nanumgothic.ttf", "unbatang.ttf",
-        "droidsansfallbackfull.ttf", "applesdgothicneo.ttc",
+        "droidsansfallbackfull.ttf",
+        # OS fallbacks (refused under strict_open_fonts)
+        "malgunsl.ttf", "malgun.ttf", "batang.ttc", "gulim.ttc", "applesdgothicneo.ttc",
     ),
     "cjk_zh": (
-        # Windows Chinese
-        "simsun.ttc", "msyh.ttc", "mingliub.ttc", "simsunb.ttf", "yugothr.ttc",
-        # Linux / macOS Chinese
+        # Open-license Chinese fonts first
         "notoserifcjk-regular.ttc", "notosanscjk-regular.ttc",
         "notoserifcjksc-regular.otf", "notosanscjksc-regular.otf",
         "wqy-zenhei.ttc", "wqy-microhei.ttc", "droidsansfallbackfull.ttf",
+        # OS fallbacks (refused under strict_open_fonts)
+        "simsun.ttc", "msyh.ttc", "mingliub.ttc", "simsunb.ttf", "yugothr.ttc",
         "songti.ttc",
     ),
     "arabic": (
-        # Windows Arabic
-        "segoeui.ttf", "tahoma.ttf", "arial.ttf", "times.ttf", "trado.ttf",
-        # Linux / macOS Arabic
+        # Open-license Arabic fonts first
         "notonaskharabic-regular.ttf", "notosansarabic-regular.ttf",
         "amiri-regular.ttf", "dejavusans.ttf", "freeserif.ttf", "freesans.ttf",
+        # OS fallbacks (refused under strict_open_fonts)
+        "segoeui.ttf", "tahoma.ttf", "arial.ttf", "times.ttf", "trado.ttf",
         "geezapro.ttc",
     ),
     "hebrew": (
-        # Windows Hebrew
-        "segoeui.ttf", "tahoma.ttf", "arial.ttf", "times.ttf", "david.ttf",
-        # Linux / macOS Hebrew
+        # Open-license Hebrew fonts first
         "notoserifhebrew-regular.ttf", "notosanshebrew-regular.ttf",
-        "dejavusans.ttf", "freeserif.ttf", "freesans.ttf", "arialhb.ttc",
+        "dejavusans.ttf", "freeserif.ttf", "freesans.ttf",
+        # OS fallbacks (refused under strict_open_fonts)
+        "segoeui.ttf", "tahoma.ttf", "arial.ttf", "times.ttf", "david.ttf",
+        "arialhb.ttc",
     ),
     "other_non_latin": (
-        "nirmala.ttc", "leelawui.ttf", "ebrima.ttf", "segoeui.ttf", "arial.ttf",
         "notosans-regular.ttf", "notoserif-regular.ttf", "dejavusans.ttf",
         "freesans.ttf", "droidsansfallbackfull.ttf",
+        "nirmala.ttc", "leelawui.ttf", "ebrima.ttf", "segoeui.ttf", "arial.ttf",
     ),
 }
 
@@ -404,10 +505,12 @@ def resolve_font_for_char(
     *,
     bold: bool = False,
     italic: bool = False,
+    strict_open_fonts: Optional[bool] = None,
 ) -> Optional[Tuple[str, int]]:
-    """Find an installed TrueType/OpenType font whose ``cmap`` strictly covers ``ch``."""
+    """Find a TrueType/OpenType font whose ``cmap`` strictly covers ``ch``."""
     cp = ord(ch)
-    font_index_map = _get_font_file_index()
+    strict = is_strict_open_fonts(strict_open_fonts)
+    font_index_map = _get_font_file_index(strict_open_fonts=strict)
     if not font_index_map:
         return None
     candidates = list(_SCRIPT_FONT_CANDIDATES.get(script, ()))
@@ -421,12 +524,16 @@ def resolve_font_for_char(
         path = font_index_map.get(fn.lower())
         if not path:
             continue
+        if strict and not is_open_font_path(path):
+            continue
         cmap = read_sfnt_cmap(path, 0)
         if cp in cmap:
             return (path, 0)
 
     # Second pass: scan any Noto/CJK/DejaVu/Free font installed under Linux subdirs
     for low_name, path in font_index_map.items():
+        if strict and not is_open_font_path(path):
+            continue
         if any(k in low_name for k in ("noto", "dejavu", "free", "cjk", "arabic", "hebrew", "han", "nanum", "ipa")):
             cmap = read_sfnt_cmap(path, 0)
             if cp in cmap:
@@ -735,12 +842,16 @@ def draw_non_latin_run(
     if not text:
         return x
 
+    strict_open = style.get("strict_open_fonts") if isinstance(style, dict) else None
+
     # For Arabic/Hebrew, keep RTL visual ordering intact by rendering the shaped run
     if is_rtl_script(script):
         vis_text, use_raqm_rtl = prepare_rtl_visual(text, script)
         # Pick a font that covers the first non-space character in the run
         probe_ch = next((c for c in vis_text if not c.isspace()), vis_text[0])
-        resolved = resolve_font_for_char(probe_ch, script, bold=bold, italic=italic)
+        resolved = resolve_font_for_char(
+            probe_ch, script, bold=bold, italic=italic, strict_open_fonts=strict_open
+        )
         if resolved is None:
             cursor = x
             for ch in vis_text:
@@ -807,7 +918,9 @@ def draw_non_latin_run(
         if base_ch.isspace():
             cursor += size_px * 0.42 * adv_mult
             continue
-        resolved = resolve_font_for_char(base_ch, script, bold=bold, italic=italic)
+        resolved = resolve_font_for_char(
+            base_ch, script, bold=bold, italic=italic, strict_open_fonts=strict_open
+        )
         if resolved is None:
             cursor = _draw_fallback_cursive_char(
                 canvas, stroke_mod, base_ch, cursor, y_baseline, size_px, ink_rgb, style, np_rng, stroke_w
