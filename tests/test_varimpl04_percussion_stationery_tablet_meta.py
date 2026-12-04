@@ -1,0 +1,269 @@
+"""Unit tests for VarImpl-04:
+(a) Percussion clef (clef-p-2) without G-2 fallback, 1..4-line staves, nh-x/nh-circle-x, mrep-1/mrep-2.
+(b) Modern stationery bright-white >= 40% (cream/manila <= 45%), spiral/3-hole >= 18%, wire_spiral_top, no gutter overwrite.
+(c) modern_tablet_stylus preset (~10% sampling, white/e-ink/dark-mode rendering, zero grain/vignette).
+(d) Safe non-text graphical rehearsal marks (zero non-GT text) & structured hw_meta provenance in ml_export.py.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from hw_score_sim import (
+    glyph_variants,
+    layout_quirks,
+    ml_export,
+    modern_presets,
+    musescore_compat,
+    renderer,
+    stroke_engine,
+    structural_glyphs,
+)
+
+
+def _make_percussion_musicxml(staff_lines: int = 5, with_mrep: bool = True) -> str:
+    m2_body = (
+        """
+      <attributes>
+        <measure-style>
+          <measure-repeat type="start">1</measure-repeat>
+        </measure-style>
+      </attributes>"""
+        if with_mrep
+        else ""
+    )
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <work><work-title>Drumset Test</work-title></work>
+  <part-list>
+    <score-part id="P1"><part-name>Drumset</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions>
+        <key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>percussion</sign><line>2</line></clef>
+        <staff-details><staff-lines>{staff_lines}</staff-lines></staff-details>
+      </attributes>
+      <note>
+        <unpitched><display-step>G</display-step><display-octave>5</display-octave></unpitched>
+        <duration>4</duration><voice>1</voice><type>quarter</type>
+        <notehead>x</notehead>
+      </note>
+      <note>
+        <unpitched><display-step>A</display-step><display-octave>5</display-octave></unpitched>
+        <duration>4</duration><voice>1</voice><type>quarter</type>
+        <notehead>circle-x</notehead>
+      </note>
+      <note>
+        <unpitched><display-step>C</display-step><display-octave>5</display-octave></unpitched>
+        <duration>4</duration><voice>1</voice><type>quarter</type>
+      </note>
+      <note>
+        <unpitched><display-step>F</display-step><display-octave>4</display-octave></unpitched>
+        <duration>4</duration><voice>1</voice><type>quarter</type>
+      </note>
+    </measure>
+    <measure number="2">{m2_body}
+      <note><rest measure="yes"/><duration>16</duration><voice>1</voice></note>
+    </measure>
+  </part>
+</score-partwise>
+"""
+
+
+def test_percussion_clef_no_g2_fallback_and_lines_1_to_4(tmp_path: Path) -> None:
+    # 1. Parsing MusicXML & MSCX percussion clefs never falls back to G-2
+    for n_lines in (1, 2, 3, 4, 5):
+        xml_path = tmp_path / f"perc_{n_lines}line.musicxml"
+        xml_path.write_text(_make_percussion_musicxml(staff_lines=n_lines, with_mrep=True), encoding="utf-8")
+        parsed = musescore_compat.parse_score(xml_path)
+        assert len(parsed.parts) == 1
+        part = parsed.parts[0]
+        assert part.staff_lines == n_lines
+        assert part.measures[0].clef == "percussion-2"
+        assert part.measures[0].staff_lines == n_lines
+        assert part.measures[1].measure_repeat == 1
+
+        # Verify unpitched notes & x / circle-x noteheads parsed cleanly
+        evs = [e for e in part.measures[0].events if isinstance(e, musescore_compat.NoteEvent)]
+        assert len(evs) == 4
+        assert evs[0].unpitched is True and evs[0].noteheads == ["x"]
+        assert evs[1].unpitched is True and evs[1].noteheads == ["circle-x"]
+
+        # End-to-end render succeeds and records exact staff_lines
+        out_png = tmp_path / f"perc_{n_lines}line.png"
+        gt = renderer.render_score_handwritten(
+            score_path=xml_path,
+            style_name=modern_presets.get_modern_preset("modern_ballpoint_black", jitter=False),
+            out_png=out_png,
+            seed=42 + n_lines,
+            page_w=1000,
+            page_h=900,
+            clean_paper=True,
+        )
+        assert out_png.is_file()
+        assert gt["systems"][0]["staves"][0]["staff_lines"] == n_lines
+        assert gt["layer3_counts"]["ditto_repeats"] >= 1
+
+    # MSCX percussion clef mapping never falls back to G-2
+    assert musescore_compat._mscx_clef_code("PERC") == "percussion-2"
+    assert musescore_compat._mscx_clef_code("PERC2") == "percussion-2"
+
+    # 2. Visual check: clef-p-2 draws two vertical bars and differs distinctly from G-2
+    style = modern_presets.get_modern_preset("modern_tablet_stylus", jitter=False)
+    c_perc = stroke_engine.StrokeCanvas(160, 160, (1.0, 1.0, 1.0), np.random.default_rng(7))
+    c_g2 = stroke_engine.StrokeCanvas(160, 160, (1.0, 1.0, 1.0), np.random.default_rng(7))
+    structural_glyphs.draw_clef_variant(c_perc, 80.0, 80.0, 18.0, "clef-p-2", "classic_engraved", style, np.random.default_rng(7))
+    structural_glyphs.draw_clef_variant(c_g2, 80.0, 80.0, 18.0, "G-2", "classic_engraved", style, np.random.default_rng(7))
+    perc_ink = (c_perc.buf.mean(axis=2) < 0.7).sum()
+    assert perc_ink > 120
+    diff_px = (np.abs(c_perc.buf - c_g2.buf).mean(axis=2) > 0.15).sum()
+    assert diff_px > 200
+
+    # 3. Direct glyph checks for nh-x, nh-circle-x, mrep-1, mrep-2
+    for shape in ("nh-x", "nh-circle-x"):
+        c_nh = stroke_engine.StrokeCanvas(120, 120, (1.0, 1.0, 1.0), np.random.default_rng(11))
+        glyph_variants.draw_notehead(c_nh, "quarter", 60.0, 60.0, 18.0, (0.1, 0.1, 0.1), style, np.random.default_rng(11), notehead_shape=shape)
+        assert (c_nh.buf.mean(axis=2) < 0.7).sum() > 40
+
+    for bars in (1, 2):
+        c_mr = stroke_engine.StrokeCanvas(140, 140, (1.0, 1.0, 1.0), np.random.default_rng(13))
+        glyph_variants.draw_measure_repeat(c_mr, 70.0, 70.0, 18.0, bars, (0.1, 0.1, 0.1), style, np.random.default_rng(13))
+        assert (c_mr.buf.mean(axis=2) < 0.7).sum() > 60
+
+
+def test_modern_stationery_bright_white_and_spiral_no_gutter_overwrite() -> None:
+    n = 500
+    bright_or_white = 0
+    cream_or_manila = 0
+    spiral_or_hole = 0
+    wire_top_n = 0
+    tablet_n = 0
+
+    for i in range(n):
+        st = modern_presets.sample_modern_preset(seed=20260 + i, jitter=True)
+        if st.get("is_tablet_stylus", False):
+            tablet_n += 1
+        sub = str(st.get("substrate") or "")
+        if st.get("paper_type") == "bright_white" and sub != "tablet_dark":
+            bright_or_white += 1
+        if st.get("paper_type") == "cream_manuscript":
+            cream_or_manila += 1
+        bm = str(st.get("paper_binding_mode") or "none")
+        if bm in ("wire_spiral_left", "wire_spiral_top", "three_hole_punch"):
+            spiral_or_hole += 1
+        if bm == "wire_spiral_top":
+            wire_top_n += 1
+
+    assert bright_or_white / n >= 0.40, f"bright/off-white={bright_or_white / n:.3f} < 0.40"
+    assert cream_or_manila / n <= 0.45, f"cream/manila={cream_or_manila / n:.3f} > 0.45"
+    assert spiral_or_hole / n >= 0.18, f"spiral/3-hole={spiral_or_hole / n:.3f} < 0.18"
+    assert wire_top_n >= 10, f"expected wire_spiral_top occurrences, got {wire_top_n}"
+    assert 0.05 <= tablet_n / n <= 0.16, f"tablet sampling={tablet_n / n:.3f} outside ~10%"
+
+    # Verify wire_spiral_top renders dark holes/wire along the top edge
+    paper_top = layout_quirks.make_manuscript_paper(
+        600,
+        400,
+        {"paper_type": "bright_white", "paper_rgb": (0.97, 0.97, 0.96), "paper_binding_mode": "wire_spiral_top"},
+        np.random.default_rng(7),
+    )
+    top_strip = paper_top[:22, :, :].mean(axis=2)
+    assert int((top_strip < 0.50).sum()) > 100
+
+
+def test_modern_tablet_stylus_modes_and_clean_rendering(tmp_path: Path) -> None:
+    # Distribution across pure white (#FFFFFF, 65%), e-ink (#F2F2EE, 25%), dark-mode (#121212, 10%)
+    counts = {"tablet_white": 0, "eink_gray": 0, "tablet_dark": 0}
+    sample_by_mode = {}
+    for i in range(400):
+        st = modern_presets.get_modern_preset("modern_tablet_stylus", seed=5000 + i, jitter=True)
+        assert st["is_tablet_stylus"] is True
+        assert st["paper_grain"] == 0.0
+        assert st["paper_mottle"] == 0.0
+        assert st["paper_vignette_scale"] == 0.0
+        assert st["foxing_cluster_prob"] == 0.0
+        assert st["optical_psf_sigma"] == 0.0
+        assert st["optical_sensor_grain"] == 0.0
+        sub = st["substrate"]
+        counts[sub] += 1
+        sample_by_mode.setdefault(sub, st)
+
+    assert 0.55 <= counts["tablet_white"] / 400.0 <= 0.75
+    assert 0.17 <= counts["eink_gray"] / 400.0 <= 0.33
+    assert 0.05 <= counts["tablet_dark"] / 400.0 <= 0.16
+
+    xml_path = tmp_path / "tab.musicxml"
+    xml_path.write_text(_make_percussion_musicxml(staff_lines=5, with_mrep=False), encoding="utf-8")
+
+    # Render pure white and dark-mode end-to-end and verify crisp contrast
+    out_w = tmp_path / "tablet_white.png"
+    renderer.render_score_handwritten(xml_path, sample_by_mode["tablet_white"], out_w, seed=1, page_w=900, page_h=900)
+    arr_w = np.asarray(Image.open(out_w).convert("RGB"), dtype=np.float32) / 255.0
+    assert float(np.percentile(arr_w, 90)) > 0.98
+    assert int((arr_w.mean(axis=2) < 0.40).sum()) > 400
+
+    out_d = tmp_path / "tablet_dark.png"
+    renderer.render_score_handwritten(xml_path, sample_by_mode["tablet_dark"], out_d, seed=2, page_w=900, page_h=900)
+    arr_d = np.asarray(Image.open(out_d).convert("RGB"), dtype=np.float32) / 255.0
+    # Dark-mode background near #121212 (~0.07) with bright light strokes (> 0.65)
+    assert float(np.percentile(arr_d, 20)) < 0.12
+    assert int((arr_d.mean(axis=2) > 0.65).sum()) > 400
+
+
+def test_safe_non_text_rehearsal_marks_and_hw_meta_export(tmp_path: Path) -> None:
+    xml_path = tmp_path / "reh.musicxml"
+    xml_path.write_text(_make_percussion_musicxml(staff_lines=5, with_mrep=True), encoding="utf-8")
+
+    # 1. modern_rehearsal_annotated emits strictly non-text graphical rehearsal marks & hw_meta
+    reh_style = modern_presets.get_modern_preset("modern_rehearsal_annotated", seed=19, jitter=True)
+    assert reh_style["overlay_density"] == 0.0
+    assert reh_style["rehearsal_graphics_density"] >= 0.45
+
+    sample_reh = ml_export.render_sample(xml_path, reh_style, seed=19, page_w=1000, page_h=1200, tmp_dir=tmp_path)
+    marks = sample_reh.meta.get("manuscript_marks", [])
+    gfx_marks = [m for m in marks if m.get("layer") == "rehearsal_graphics"]
+    assert len(gfx_marks) >= 1
+    # ZERO non-GT text in rehearsal_graphics marks!
+    assert all(m.get("text") is None for m in gfx_marks)
+    assert not any(m.get("layer") in ("overlay_persona", "caret_callout", "chord_symbols") for m in marks)
+
+    # 2. Structured hw_meta present on meta, canonical_row, and exported disk canonical JSON
+    required_hw_meta_keys = {
+        "subera",
+        "preset",
+        "implement",
+        "substrate",
+        "binding",
+        "has_rehearsal_marks",
+        "is_tablet_stylus",
+    }
+    hw_meta = sample_reh.meta["canonical_row"]["hw_meta"]
+    assert set(hw_meta.keys()) == required_hw_meta_keys
+    assert hw_meta["subera"] in ml_export.HW_META_SUBERAS
+    assert hw_meta["preset"] == "modern_rehearsal_annotated"
+    assert hw_meta["implement"] == "ink_with_rehearsal_crayon"
+    assert hw_meta["has_rehearsal_marks"] is True
+    assert hw_meta["is_tablet_stylus"] is False
+
+    written = ml_export.export_dataset_sample(sample_reh, tmp_path / "out_reh", "reh0", formats=("json", "canonical"))
+    canon_disk = json.loads(Path(written["canonical"]).read_text(encoding="utf-8"))
+    assert "hw_meta" in canon_disk
+    assert canon_disk["hw_meta"]["preset"] == "modern_rehearsal_annotated"
+    assert canon_disk["hw_meta"]["has_rehearsal_marks"] is True
+
+    # 3. Tablet preset sets is_tablet_stylus=True and subera='contemporary_1960_2026'
+    tab_style = modern_presets.get_modern_preset("modern_tablet_stylus", seed=33, jitter=True)
+    sample_tab = ml_export.render_sample(xml_path, tab_style, seed=33, page_w=900, page_h=900, tmp_dir=tmp_path)
+    tab_hw_meta = sample_tab.meta["canonical_row"]["hw_meta"]
+    assert tab_hw_meta["is_tablet_stylus"] is True
+    assert tab_hw_meta["preset"] == "modern_tablet_stylus"
+    assert tab_hw_meta["subera"] == "contemporary_1960_2026"
+    assert tab_hw_meta["implement"] == "tablet_stylus"

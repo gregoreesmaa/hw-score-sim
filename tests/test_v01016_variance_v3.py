@@ -140,8 +140,11 @@ def test_p0_zero_decorative_overlays_by_default(tmp_path: Path) -> None:
             assert st["margin_annotations_prob"] == 0.0, name
             assert st["chord_symbols_prob"] == 0.0, name
             assert st["whiteout_pasteover_prob"] <= 0.05, name
-        # Single-roll check (not 0.04 * 0.04)
-        assert jit["whiteout_pasteover_prob"] == pytest.approx(0.04)
+        # Single-roll check (not 0.04 * 0.04); digital tablet preset has 0.0 whiteout
+        if name == "modern_tablet_stylus":
+            assert jit["whiteout_pasteover_prob"] == 0.0
+        else:
+            assert jit["whiteout_pasteover_prob"] == pytest.approx(0.04)
 
     # 2. Historical-clean & scan-ink & default profile resolver zero decorative text overlays
     hc = profile_resolver.sanitize_historical_clean_style({"name": "hc_test", "era": "classical"})
@@ -216,7 +219,8 @@ def test_p0_14_field_canonical_row_schema_and_max_parts_parity(tmp_path: Path) -
     )
     row = sample.meta["canonical_row"]
     assert tuple(row.keys()) == CANONICAL_ROW_FIELDS
-    assert len(row) == 14
+    assert len(row) == len(CANONICAL_ROW_FIELDS)
+    assert isinstance(row["hw_meta"], dict)
     assert row["domain"] == "hw_sim"
     assert row["license"] == "CC0-1.0"
     assert row["generator"] == f"hw-score-sim@{__version__}"

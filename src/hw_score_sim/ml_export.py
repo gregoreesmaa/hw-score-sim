@@ -45,7 +45,63 @@ CANONICAL_ROW_FIELDS: Tuple[str, ...] = (
     "purpose",
     "tier",
     "orientation",
+    "hw_meta",
 )
+
+HW_META_SUBERAS: Tuple[str, ...] = (
+    "historical_le18c",
+    "historical_19c",
+    "early_20c_1900_1959",
+    "contemporary_1960_2026",
+)
+
+
+def build_hw_meta(
+    meta: Dict[str, Any],
+    style_dict: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build structured `hw_meta` provenance dict for every exported manifest row."""
+    st = style_dict if isinstance(style_dict, dict) else (meta.get("style_metadata") or {})
+    preset = str(st.get("modern_preset") or st.get("name") or meta.get("style") or "unknown")
+    is_tablet = bool(st.get("is_tablet_stylus", False) or preset == "modern_tablet_stylus")
+    substrate = str(st.get("substrate") or st.get("paper_type") or ("tablet_white" if is_tablet else "unknown"))
+    binding = str(st.get("paper_binding_mode") or "none")
+    implement = str(st.get("implement") or ("tablet_stylus" if is_tablet else "quill_or_nib"))
+
+    raw_subera = str(st.get("subera") or "").strip()
+    if raw_subera in HW_META_SUBERAS:
+        subera = raw_subera
+    else:
+        era_val = normalize_canonical_era(meta.get("era") or st.get("era"), st)
+        if era_val == "<=18c":
+            subera = "historical_le18c"
+        elif era_val == "19c":
+            subera = "historical_19c"
+        elif era_val == "20c_21c":
+            if is_tablet or substrate in ("bright_white", "tablet_white", "eink_gray", "tablet_dark", "photocopy_gray", "spiral_notebook"):
+                subera = "contemporary_1960_2026"
+            elif preset in ("modern_pencil_hb", "modern_fineliner_jazz") and substrate in ("cream_manuscript", "aged_manila"):
+                subera = "early_20c_1900_1959"
+            else:
+                subera = "contemporary_1960_2026"
+        else:
+            subera = "historical_19c" if bool(meta.get("historical_era", False)) else "contemporary_1960_2026"
+
+    marks = meta.get("manuscript_marks") or []
+    has_rehearsal_marks = bool(
+        any(isinstance(m, dict) and m.get("layer") == "rehearsal_graphics" for m in marks)
+        or float(st.get("rehearsal_graphics_density", 0.0) or 0.0) > 0.0
+    )
+
+    return {
+        "subera": subera,
+        "preset": preset,
+        "implement": implement,
+        "substrate": substrate,
+        "binding": binding,
+        "has_rehearsal_marks": has_rehearsal_marks,
+        "is_tablet_stylus": is_tablet,
+    }
 
 
 def normalize_canonical_era(
@@ -161,6 +217,8 @@ def to_canonical_row(
     eff_license = str(license_id) if license_id is not None else str(existing.get("license") or "CC0-1.0")
     eff_capture = str(capture) if capture is not None else str(existing.get("capture") or "clean")
 
+    hw_meta = existing.get("hw_meta") if isinstance(existing.get("hw_meta"), dict) else build_hw_meta(meta, style_meta)
+
     return {
         "image": str(image_path if image_path is not None else existing.get("image") or meta.get("file_name") or ""),
         "bekerns": list(bekerns) if bekerns is not None else list(existing.get("bekerns", [])),
@@ -176,6 +234,7 @@ def to_canonical_row(
         "purpose": str(purpose if purpose is not None else existing.get("purpose") or "solo_piano"),
         "tier": str(existing.get("tier") or infer_instrumentation_tier(num_staves)),
         "orientation": orientation,
+        "hw_meta": dict(hw_meta),
     }
 
 COORD_SYSTEM: Dict[str, str] = {
@@ -317,6 +376,13 @@ def _style_hash(style_dict: Dict[str, Any]) -> str:
 def _extract_style_metadata(style_dict: Dict[str, Any], display_name: str) -> Dict[str, Any]:
     keys = (
         "era",
+        "subera",
+        "modern_preset",
+        "implement",
+        "substrate",
+        "paper_binding_mode",
+        "rehearsal_graphics_density",
+        "is_tablet_stylus",
         "description",
         "notehead_archetype",
         "stem_archetype",
@@ -614,16 +680,17 @@ def render_sample(
         "verso_bleed_alpha": raw_gt.get("verso_bleed_alpha"),
         "systems": enriched_systems,
     }
+    if "manuscript_marks" in raw_gt:
+        meta["manuscript_marks"] = raw_gt["manuscript_marks"]
+    if "manuscript_summary" in raw_gt:
+        meta["manuscript_summary"] = raw_gt["manuscript_summary"]
+    meta["hw_meta"] = build_hw_meta(meta, resolved_style)
     meta["canonical_row"] = to_canonical_row(
         meta,
         license_id=license_id,
         capture=capture,
         purpose=inferred_purpose,
     )
-    if "manuscript_marks" in raw_gt:
-        meta["manuscript_marks"] = raw_gt["manuscript_marks"]
-    if "manuscript_summary" in raw_gt:
-        meta["manuscript_summary"] = raw_gt["manuscript_summary"]
 
     # Release transient float buffers from rendering promptly
     del raw_gt, parsed_score

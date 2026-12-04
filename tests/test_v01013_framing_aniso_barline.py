@@ -40,20 +40,23 @@ def test_v01013_archival_border_none_has_zero_margin_and_organic_edges() -> None
 
 
 def test_v01013_modern_presets_scanner_framing_and_tamed_spiral() -> None:
-    """Jittered modern 20c/21c presets include realistic scanner-bed framing (~72%) and restrained spiral binding."""
+    """Jittered modern 20c/21c presets include scanner-bed framing on paper presets and >=18% spiral/3-hole binding."""
     border_n = 0
-    spiral_n = 0
+    paper_n = 0
+    spiral_or_hole_n = 0
     mottles = []
     for i in range(200):
         st = modern_presets.sample_modern_preset(seed=13000 + i, jitter=True)
-        if st.get("scanner_border_mode", "none") != "none":
-            border_n += 1
-            assert float(st.get("scanner_margin_frac", 0.0)) >= 0.010
-        if st.get("paper_binding_mode") == "wire_spiral_left":
-            spiral_n += 1
+        if not st.get("is_tablet_stylus", False):
+            paper_n += 1
+            if st.get("scanner_border_mode", "none") != "none":
+                border_n += 1
+                assert float(st.get("scanner_margin_frac", 0.0)) >= 0.010
+        if st.get("paper_binding_mode") in ("wire_spiral_left", "wire_spiral_top", "three_hole_punch"):
+            spiral_or_hole_n += 1
         mottles.append(float(st["paper_mottle"]))
-    assert 0.58 <= (border_n / 200.0) <= 0.86
-    assert (spiral_n / 200.0) <= 0.08
+    assert 0.58 <= (border_n / max(1, paper_n)) <= 0.86
+    assert (spiral_or_hole_n / 200.0) >= 0.18
     assert float(np.mean(mottles)) <= 0.055
 
 

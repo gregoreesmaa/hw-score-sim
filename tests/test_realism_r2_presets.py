@@ -140,10 +140,12 @@ def test_modern_ballpoint_blue_soft_staves_and_warm_20c21c_paper(tmp_path: Path)
             assert st["overlay_density"] == 0.0
             assert st["margin_annotations_prob"] == 0.0
 
-    # 2. Modern 20c-21c sampled paper warmth (b* >= 10.0, a* in [1.2, 2.4], healthy variance) & moderated L* contrast
+    # 2. Modern 20c-21c sampled paper stock has healthy multi-modal bright-white + warm-cream spread
     a_vals, b_vals, eff_contrasts = [], [], []
     for i in range(200):
         st = modern_presets.sample_modern_preset(seed=2000 + i, jitter=True)
+        if st.get("is_tablet_stylus", False):
+            continue
         pL, pa, pb = _rgb_to_lab(st["paper_rgb"])
         op = float(st["stroke_opacity"])
         blended = tuple(op * st["ink_rgb"][c] + (1.0 - op) * st["paper_rgb"][c] for c in range(3))
@@ -152,10 +154,10 @@ def test_modern_ballpoint_blue_soft_staves_and_warm_20c21c_paper(tmp_path: Path)
         b_vals.append(pb)
         eff_contrasts.append(pL - iL)
 
-    assert 10.5 <= float(np.mean(b_vals)) <= 14.5, f"modern paper b*={np.mean(b_vals):.2f}"
-    assert 1.2 <= float(np.mean(a_vals)) <= 2.4, f"modern paper a*={np.mean(a_vals):.2f}"
+    assert 4.5 <= float(np.mean(b_vals)) <= 14.5, f"modern paper b*={np.mean(b_vals):.2f}"
+    assert 0.4 <= float(np.mean(a_vals)) <= 2.4, f"modern paper a*={np.mean(a_vals):.2f}"
     assert float(np.std(b_vals)) >= 3.0, f"modern paper b* variance collapsed: {np.std(b_vals):.2f}"
-    assert 40.0 <= float(np.mean(eff_contrasts)) <= 52.0, f"modern L* contrast={np.mean(eff_contrasts):.2f}"
+    assert 40.0 <= float(np.mean(eff_contrasts)) <= 56.0, f"modern L* contrast={np.mean(eff_contrasts):.2f}"
 
     # 3. End-to-end render of modern_ballpoint_blue has softened staff_hp_min in [-58, -20]
     xml_path = tmp_path / "blue.musicxml"

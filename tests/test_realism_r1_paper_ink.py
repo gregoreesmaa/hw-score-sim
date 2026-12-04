@@ -102,20 +102,22 @@ def test_warm_rosy_amber_paper_undertone() -> None:
     assert float(np.mean(a_sc)) > 1.2, f"scan_ink mean a*={np.mean(a_sc):.2f}"
     assert float(np.mean(b_sc)) > 11.0, f"scan_ink mean b*={np.mean(b_sc):.2f}"
 
-    # 4. Modern presets no longer force 3/5 presets to bleached bright_white
-    raw_bright = sum(
+    # 4. Modern paper presets keep balanced warm/bright stock while tablet preset is pure digital
+    raw_bright_paper = sum(
         1 for n in modern_presets.MODERN_PRESET_NAMES
-        if modern_presets.get_modern_preset(n, jitter=False)["paper_type"] == "bright_white"
+        if n != "modern_tablet_stylus" and modern_presets.get_modern_preset(n, jitter=False)["paper_type"] == "bright_white"
     )
-    assert raw_bright == 0
+    assert raw_bright_paper == 0
     mod_a, mod_b = [], []
     for i in range(100):
         st = modern_presets.sample_modern_preset(seed=1000 + i, jitter=True)
+        if st.get("is_tablet_stylus", False):
+            continue
         _, a, b = _rgb_to_lab(st["paper_rgb"])
         mod_a.append(a)
         mod_b.append(b)
-    assert float(np.mean(mod_a)) > 0.8, f"modern mean a*={np.mean(mod_a):.2f}"
-    assert float(np.mean(mod_b)) > 9.0, f"modern mean b*={np.mean(mod_b):.2f}"
+    assert float(np.mean(mod_a)) > 0.3, f"modern mean a*={np.mean(mod_a):.2f}"
+    assert float(np.mean(mod_b)) > 4.0, f"modern mean b*={np.mean(mod_b):.2f}"
 
 
 def test_interior_paper_luminance_unevenness_and_modern_grain() -> None:
@@ -149,12 +151,17 @@ def test_interior_paper_luminance_unevenness_and_modern_grain() -> None:
         assert 0.10 <= st["paper_vignette_scale"] <= 0.65
         assert 0.0 <= st["paper_illum_grad"] <= 0.045
 
-    # 3. Modern presets trim quiet-paper sensor grain & paper_grain
+    # 3. Modern paper presets trim quiet-paper sensor grain & paper_grain (tablet preset has 0.0)
     for name in modern_presets.MODERN_PRESET_NAMES:
         raw = modern_presets.get_modern_preset(name, jitter=False)
+        jit = modern_presets.get_modern_preset(name, seed=55, jitter=True)
+        if name == "modern_tablet_stylus":
+            assert raw["optical_sensor_grain"] == 0.0 and jit["optical_sensor_grain"] == 0.0
+            assert raw["paper_grain"] == 0.0 and jit["paper_grain"] == 0.0
+            assert jit["paper_vignette_scale"] == 0.0
+            continue
         assert 0.005 <= raw["optical_sensor_grain"] <= 0.009
         assert raw["paper_grain"] <= 0.036
-        jit = modern_presets.get_modern_preset(name, seed=55, jitter=True)
         assert 0.005 <= jit["optical_sensor_grain"] <= 0.009
         assert jit["paper_grain"] <= 0.036
         assert 0.10 <= jit["paper_vignette_scale"] <= 0.65

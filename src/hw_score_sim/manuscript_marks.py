@@ -1074,6 +1074,170 @@ def apply_whiteout_or_erased_ghost(
     )
 
 
+def _draw_non_text_rehearsal_marks(
+    canvas: StrokeCanvas,
+    active_systems: Sequence[Any],
+    guard: SafeZoneGuard,
+    density: float,
+    style: Dict[str, Any],
+    rng: np.random.Generator,
+    marks_out: List[Dict[str, Any]],
+) -> None:
+    """Draw strictly non-text graphical rehearsal annotations inside SafeZoneGuard zones.
+
+    Draws only graphical marks (red/blue circles, phrase brackets, string bowings,
+    and translucent highlighter sweeps) — ZERO non-GT text characters are ever rendered.
+    """
+    if density <= 0.01 or not active_systems:
+        return
+
+    for s_idx, sys_lay in enumerate(active_systems):
+        if not sys_lay.staves:
+            continue
+        top_st = sys_lay.staves[0]
+        sp = float(top_st.sp)
+        y_lane = float(top_st.y_center) - 4.15 * sp
+        tool = "grease_pencil_red" if ((s_idx + int(rng.integers(0, 2))) % 2 == 0) else "grease_pencil_blue"
+        t_style, t_rgb = _tool_style(style, tool)
+        lw = max(1.3, sp * 0.16)
+
+        # 1. Red/blue oval attention circle above a barline or phrase start (no text inside)
+        if sys_lay.bar_x_bounds and float(rng.random()) < min(0.85, 0.35 + 0.55 * density):
+            b_pick = int(rng.integers(0, len(sys_lay.bar_x_bounds)))
+            bx0, bx1 = sys_lay.bar_x_bounds[b_pick]
+            cx = bx0 + 0.5 * (bx1 - bx0)
+            rx = sp * float(rng.uniform(0.85, 1.35))
+            ry = sp * float(rng.uniform(0.55, 0.80))
+            bbox = (cx - rx, y_lane - ry, cx + rx, y_lane + ry)
+            if guard.is_safe(*bbox):
+                _draw_oval_loop(canvas, cx, y_lane, rx, ry, lw, t_rgb, t_style, rng)
+                guard.reserve(*bbox)
+                _log_mark(
+                    marks_out,
+                    layer="rehearsal_graphics",
+                    persona="non_text_rehearsal",
+                    kind="rehearsal_circle",
+                    substyle=tool,
+                    bbox_xyxy=bbox,
+                    tool=tool,
+                    color_rgb=t_rgb,
+                    text=None,
+                    system_index=sys_lay.system_index,
+                    measure_index=sys_lay.measure_start + b_pick,
+                )
+
+        # 2. Red/blue phrase bracket above a bar span
+        if sys_lay.bar_x_bounds and float(rng.random()) < min(0.80, 0.25 + 0.50 * density):
+            b_pick = int(rng.integers(0, len(sys_lay.bar_x_bounds)))
+            bx0, bx1 = sys_lay.bar_x_bounds[b_pick]
+            bw = max(sp * 1.6, (bx1 - bx0) * float(rng.uniform(0.35, 0.65)))
+            px0 = bx0 + sp * 0.35
+            px1 = min(bx1 - sp * 0.25, px0 + bw)
+            if px1 > px0 + sp * 1.2:
+                by = y_lane - 0.15 * sp
+                hook = sp * 0.45
+                bbox = (px0 - 0.15 * sp, by - 0.25 * sp, px1 + 0.15 * sp, by + hook + 0.15 * sp)
+                if guard.is_safe(*bbox):
+                    pts = np.array(
+                        [[px0, by + hook], [px0, by], [px1, by], [px1, by + hook]],
+                        dtype=np.float64,
+                    )
+                    draw_calligraphic_polyline(canvas, pts, t_rgb, lw, t_style, kind="annotation")
+                    guard.reserve(*bbox)
+                    _log_mark(
+                        marks_out,
+                        layer="rehearsal_graphics",
+                        persona="non_text_rehearsal",
+                        kind="rehearsal_bracket",
+                        substyle=tool,
+                        bbox_xyxy=bbox,
+                        tool=tool,
+                        color_rgb=t_rgb,
+                        text=None,
+                        system_index=sys_lay.system_index,
+                        measure_index=sys_lay.measure_start + b_pick,
+                    )
+
+        # 3. Non-text string bowing symbol (down-bow or up-bow) in graphite/rehearsal pencil
+        if sys_lay.bar_x_bounds and float(rng.random()) < min(0.75, 0.20 + 0.50 * density):
+            b_pick = int(rng.integers(0, len(sys_lay.bar_x_bounds)))
+            bx0, bx1 = sys_lay.bar_x_bounds[b_pick]
+            mx = bx0 + (bx1 - bx0) * float(rng.uniform(0.25, 0.75))
+            my = float(top_st.y_center) - 3.85 * sp
+            is_down = bool(rng.random() < 0.5)
+            b_style, b_rgb = _tool_style(style, "graphite_2b")
+            b_lw = max(1.0, sp * 0.13)
+            bbox = (mx - 0.75 * sp, my - 0.85 * sp, mx + 0.75 * sp, my + 0.55 * sp)
+            if guard.is_safe(*bbox):
+                if is_down:
+                    pts = np.array(
+                        [
+                            [mx - 0.42 * sp, my + 0.38 * sp],
+                            [mx - 0.42 * sp, my - 0.48 * sp],
+                            [mx + 0.42 * sp, my - 0.48 * sp],
+                            [mx + 0.42 * sp, my + 0.38 * sp],
+                        ],
+                        dtype=np.float64,
+                    )
+                    draw_calligraphic_polyline(canvas, pts, b_rgb, b_lw * 1.15, b_style, kind="annotation")
+                    draw_calligraphic_polyline(
+                        canvas,
+                        np.array([[mx - 0.45 * sp, my - 0.48 * sp], [mx + 0.45 * sp, my - 0.48 * sp]], dtype=np.float64),
+                        b_rgb,
+                        b_lw * 1.9,
+                        b_style,
+                        kind="annotation",
+                    )
+                else:
+                    pts = np.array(
+                        [[mx - 0.40 * sp, my - 0.52 * sp], [mx, my + 0.42 * sp], [mx + 0.40 * sp, my - 0.52 * sp]],
+                        dtype=np.float64,
+                    )
+                    draw_calligraphic_polyline(canvas, pts, b_rgb, b_lw * 1.15, b_style, kind="annotation")
+                guard.reserve(*bbox)
+                _log_mark(
+                    marks_out,
+                    layer="rehearsal_graphics",
+                    persona="non_text_rehearsal",
+                    kind="down_bow" if is_down else "up_bow",
+                    bbox_xyxy=bbox,
+                    tool="graphite_2b",
+                    color_rgb=b_rgb,
+                    text=None,
+                    system_index=sys_lay.system_index,
+                    measure_index=sys_lay.measure_start + b_pick,
+                )
+
+        # 4. Translucent highlighter sweep in safe inter-system lane (zero text)
+        if sys_lay.bar_x_bounds and float(rng.random()) < min(0.65, 0.18 + 0.42 * density):
+            hl_tool = "highlighter_yellow" if float(rng.random()) < 0.70 else "highlighter_green"
+            hl_style, hl_rgb = _tool_style(style, hl_tool)
+            b_pick = int(rng.integers(0, len(sys_lay.bar_x_bounds)))
+            bx0, bx1 = sys_lay.bar_x_bounds[b_pick]
+            hx0 = bx0 + sp * 0.25
+            hx1 = min(bx1 - sp * 0.20, hx0 + max(sp * 2.2, (bx1 - bx0) * 0.72))
+            hy = float(top_st.y_center) - 4.30 * sp
+            if hx1 > hx0 + sp * 1.4:
+                bbox = (hx0, hy - 0.45 * sp, hx1, hy + 0.45 * sp)
+                if guard.is_safe(*bbox):
+                    pts = np.array([[hx0, hy], [hx1, hy + float(rng.uniform(-0.12, 0.12)) * sp]], dtype=np.float64)
+                    draw_calligraphic_polyline(canvas, pts, hl_rgb, sp * 0.34, hl_style, kind="annotation")
+                    guard.reserve(*bbox)
+                    _log_mark(
+                        marks_out,
+                        layer="rehearsal_graphics",
+                        persona="non_text_rehearsal",
+                        kind="highlighter_sweep",
+                        substyle=hl_tool,
+                        bbox_xyxy=bbox,
+                        tool=hl_tool,
+                        color_rgb=hl_rgb,
+                        text=None,
+                        system_index=sys_lay.system_index,
+                        measure_index=sys_lay.measure_start + b_pick,
+                    )
+
+
 def apply_post_notation_manuscript_marks(
     canvas: StrokeCanvas,
     systems: Sequence[Any],
@@ -1097,6 +1261,11 @@ def apply_post_notation_manuscript_marks(
     # Layer 1: Persona Overlays
     if persona != "none" and overlay_density > 0.01:
         _draw_persona_overlays(canvas, active_systems, guard, persona, overlay_density, style, rng, marks_out)
+
+    # Layer 1b: Strictly Non-Text Graphical Rehearsal Annotations (SafeZoneGuard-protected, zero non-GT text)
+    reh_gfx_density = float(np.clip(style.get("rehearsal_graphics_density", 0.0), 0.0, 1.0))
+    if reh_gfx_density > 0.01 and active_systems:
+        _draw_non_text_rehearsal_marks(canvas, active_systems, guard, reh_gfx_density, style, rng, marks_out)
 
     # Layer 3: Handwritten Chord Symbols
     chord_prob = float(np.clip(style.get("chord_symbols_prob", 0.0), 0.0, 1.0))

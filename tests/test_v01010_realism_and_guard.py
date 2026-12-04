@@ -126,5 +126,10 @@ def test_v01010_paper_spectrum_and_sensor_grain_variance() -> None:
     assert max(mottles) - min(mottles) >= 0.08
     assert max(crisps) <= 0.68
 
-    mod_grains = [float(modern_presets.sample_modern_preset(seed=5000 + i, jitter=True)["optical_sensor_grain"]) for i in range(150)]
+    mod_grains = [
+        float(st["optical_sensor_grain"])
+        for i in range(150)
+        for st in [modern_presets.sample_modern_preset(seed=5000 + i, jitter=True)]
+        if not st.get("is_tablet_stylus", False)
+    ]
     assert 0.005 <= min(mod_grains) < 0.007 and 0.008 < max(mod_grains) <= 0.0095

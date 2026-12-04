@@ -582,6 +582,24 @@ def make_manuscript_paper(
             wx1 = min(width, int(hx + 2))
             if wy1 > wy0 and wx1 > 0:
                 img[wy0:wy1, 0:wx1, :] = np.float32(0.32)
+    elif binding_mode == "wire_spiral_top":
+        hy = max(10.0, height * 0.026)
+        hr = max(4.0, min(width, height) * 0.011)
+        step = max(24, int(round(width / 16.0)))
+        yy_b, xx_b = np.ogrid[:height, :width]
+        for xh in range(step // 2, width - step // 2, step):
+            x0, x1 = max(0, int(xh - hr * 1.5)), min(width, int(xh + hr * 1.5) + 1)
+            y0, y1 = 0, min(height, int(hy + hr * 1.6) + 1)
+            if y1 <= y0 or x1 <= x0:
+                continue
+            d = np.hypot((yy_b[y0:y1, :] - hy).astype(np.float32), (xx_b[:, x0:x1] - xh).astype(np.float32))
+            hole = np.clip(hr + 0.5 - d, 0.0, 1.0)[..., None]
+            img[y0:y1, x0:x1, :] = img[y0:y1, x0:x1, :] * (1.0 - 0.82 * hole) + np.float32(0.14) * (0.82 * hole)
+            # Metallic wire loop from top edge into hole
+            wx0, wx1 = max(0, int(xh - hr * 0.45)), min(width, int(xh + hr * 0.45) + 1)
+            wy1 = min(height, int(hy + 2))
+            if wx1 > wx0 and wy1 > 0:
+                img[0:wy1, wx0:wx1, :] = np.float32(0.32)
     elif binding_mode in ("book_gutter_shadow_left", "book_gutter_shadow_right"):
         xs_g = np.arange(width, dtype=np.float32)
         dist_edge = xs_g if binding_mode == "book_gutter_shadow_left" else (width - 1.0 - xs_g)

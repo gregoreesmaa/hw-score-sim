@@ -456,7 +456,7 @@ def apply_sepia_archival_profile(
         out["paper_grain"] = float(np.clip(max(float(out.get("paper_grain", 0.08)), 0.06), 0.05, 0.13))
         out["paper_mottle"] = float(np.clip(max(float(out.get("paper_mottle", 0.11)), 0.08), 0.06, 0.18))
         out["iron_gall_corrosion_prob"] = min(0.08, max(float(out.get("iron_gall_corrosion_prob", 0.0)), 0.06))
-    if str(out.get("paper_binding_mode") or "none").strip().lower() in ("three_hole_punch", "wire_spiral_left", "two_hole_euro"):
+    if str(out.get("paper_binding_mode") or "none").strip().lower() in ("three_hole_punch", "wire_spiral_left", "wire_spiral_top", "two_hole_euro"):
         out["paper_binding_mode"] = "none"
     out.setdefault("l3_script_style", "cursive_kurrent")
 
@@ -1385,7 +1385,7 @@ def apply_hairline_ink_profile(
             out[_k] = round(float(np.clip(out[_k], -_cap if _k == "staff_slope_deg" else 0.0, _cap)), 4)
     out.pop("scan_ink_profile", None)
     out["hairline_ink_mode"] = norm_mode
-    if str(out.get("paper_binding_mode") or "none").strip().lower() in ("three_hole_punch", "wire_spiral_left", "two_hole_euro"):
+    if str(out.get("paper_binding_mode") or "none").strip().lower() in ("three_hole_punch", "wire_spiral_left", "wire_spiral_top", "two_hole_euro"):
         out["paper_binding_mode"] = "none"
     if not clean_paper:
         out["iron_gall_corrosion_prob"] = min(0.08, max(float(out.get("iron_gall_corrosion_prob", 0.0)), 0.05))

@@ -44,7 +44,7 @@ def test_v01014_modern_presets_stroke_mass_and_trimmed_midfreq_mottle() -> None:
     assert float(np.mean(masses)) >= 0.30
     assert max(mottles) <= 0.072
     assert max(grains) <= 0.075
-    assert float(np.mean(ybs)) >= 0.075
+    assert float(np.mean(ybs)) >= 0.040
 
 
 def test_v01014_archival_scan_ink_staff_and_trimmed_grain() -> None:

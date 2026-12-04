@@ -67,6 +67,8 @@ def test_v0106_archival_laid_wire_boost_and_modern_stationery_zero() -> None:
 
     # Crisp modern stationery keeps paper_mottle <= 0.040 -> near-zero laid_wire_amp
     for name in modern_presets.MODERN_PRESET_NAMES:
+        if name == "modern_tablet_stylus":
+            continue
         st = modern_presets.get_modern_preset(name, jitter=False)
         assert float(st["optical_capillary_bleed"]) == 0.09
         mottle_v = float(st.get("paper_mottle", 0.0))

@@ -51,6 +51,13 @@ CLEF_BOTTOM_DIATONIC: Dict[str, int] = {
     "C-2": 26,      # A3 on line 1 (C4 on line 2, mezzo-soprano clef)
     "C-3": 24,      # F3 on line 1 (C4 on line 3, alto clef)
     "C-4": 22,      # D3 on line 1 (C4 on line 4, tenor clef)
+    "percussion-1": 30,  # Neutral percussion clef (uses treble display-step convention)
+    "percussion-2": 30,
+    "percussion-3": 30,
+    "percussion-4": 30,
+    "percussion-5": 30,
+    "P-2": 30,
+    "clef-p-2": 30,
 }
 
 LETTER_TO_DIATONIC: Dict[str, int] = {
@@ -121,6 +128,8 @@ class NoteEvent:
     x_nudge_sp: float = 0.0
     head_x_nudges_sp: List[float] = field(default_factory=list)
     pitches_info: List[Tuple[str, int, int]] = field(default_factory=list)
+    noteheads: List[Optional[str]] = field(default_factory=list)  # 'x', 'circle-x', 'diamond', 'slash', 'normal', None
+    unpitched: bool = False
 
     @property
     def beats(self) -> float:
@@ -309,6 +318,7 @@ class MeasureData:
     measure_repeat: int = 0  # 0 = none, 1 = 1-bar ditto (%), 2 = 2-bar ditto (//)
     volta: Optional[VoltaBracket] = None
     voices_present: List[int] = field(default_factory=lambda: [1])
+    staff_lines: int = 5  # 1..5 lines (e.g. 1-line snare, 2-4 line percussion/bass, 5-line standard)
 
 
 @dataclass
@@ -323,6 +333,7 @@ class PartData:
     ottavas: List[OttavaSpan] = field(default_factory=list)
     slurs: List[TieSlurSpan] = field(default_factory=list)
     ties: List[TieSlurSpan] = field(default_factory=list)
+    staff_lines: int = 5
 
 
 @dataclass
@@ -669,6 +680,12 @@ def _resolve_part_ties_and_slurs(part: PartData) -> None:
 def _mxml_clef_code(clef_el: ET.Element) -> str:
     sign = (clef_el.findtext("sign") or "G").strip().upper()
     line_txt = (clef_el.findtext("line") or "").strip()
+    if sign in ("PERCUSSION", "PERC", "P"):
+        try:
+            line = int(line_txt) if line_txt else 2
+        except ValueError:
+            line = 2
+        return f"percussion-{max(1, min(5, line))}"
     if not line_txt:
         line = 2 if sign == "G" else (4 if sign == "F" else 3)
     else:
@@ -773,6 +790,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
         active_key: Dict[int, int] = {s: 0 for s in range(1, n_staves + 1)}
         active_ts: Dict[int, Tuple[int, int]] = {s: (4, 4) for s in range(1, n_staves + 1)}
         active_ts_sym: Dict[int, Optional[str]] = {s: None for s in range(1, n_staves + 1)}
+        active_staff_lines: Dict[int, int] = {s: 5 for s in range(1, n_staves + 1)}
         staff_measures: Dict[int, List[MeasureData]] = {s: [] for s in range(1, n_staves + 1)}
         staff_hairpins: Dict[int, List[HairpinSpan]] = {s: [] for s in range(1, n_staves + 1)}
         staff_ottavas: Dict[int, List[OttavaSpan]] = {s: [] for s in range(1, n_staves + 1)}
@@ -877,6 +895,22 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                             time_change[s] = m_idx > 0
                                             active_ts[s] = new_ts
                                             active_ts_sym[s] = new_ts_sym
+                            except ValueError:
+                                pass
+
+                    # Staff details (1..5 staff lines for percussion / bass / ukulele / standard)
+                    for sd_el in child.findall("staff-details"):
+                        sl_txt = sd_el.findtext("staff-lines")
+                        if sl_txt:
+                            try:
+                                sl_val = max(1, min(5, int(sl_txt.strip())))
+                                sd_num = sd_el.attrib.get("number")
+                                target_staves = (
+                                    [int(sd_num)] if (sd_num and sd_num.isdigit()) else list(range(1, n_staves + 1))
+                                )
+                                for s in target_staves:
+                                    if s in active_staff_lines:
+                                        active_staff_lines[s] = sl_val
                             except ValueError:
                                 pass
 
@@ -1305,18 +1339,38 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         beat_cursor += dur_beats
                         continue
 
-                    # Pitch
+                    # Pitch or Unpitched (percussion)
                     pitch_el = child.find("pitch")
-                    if pitch_el is None:
+                    unpitched_el = child.find("unpitched") if pitch_el is None else None
+                    if pitch_el is None and unpitched_el is None:
                         if not is_chord and not is_grace:
                             beat_cursor += dur_beats
                         continue
 
-                    letter = (pitch_el.findtext("step") or "C").strip().upper()
-                    octave = int(pitch_el.findtext("octave") or "4")
-                    alter_txt = pitch_el.findtext("alter")
-                    alter = int(round(float(alter_txt))) if alter_txt else 0
+                    if pitch_el is not None:
+                        letter = (pitch_el.findtext("step") or "C").strip().upper()
+                        octave = int(pitch_el.findtext("octave") or "4")
+                        alter_txt = pitch_el.findtext("alter")
+                        alter = int(round(float(alter_txt))) if alter_txt else 0
+                        is_unpitched = False
+                    else:
+                        letter = (unpitched_el.findtext("display-step") or "B").strip().upper()
+                        octave = int(unpitched_el.findtext("display-octave") or "4")
+                        alter = 0
+                        is_unpitched = True
                     st_step = _diatonic_to_staff_step(letter, octave, active_clef[s])
+
+                    # Explicit notehead shape (e.g. 'x' / 'circle-x' for hi-hat/cymbals)
+                    nh_el = child.find("notehead")
+                    nh_str: Optional[str] = None
+                    if nh_el is not None and nh_el.text:
+                        nh_raw = nh_el.text.strip().lower()
+                        if nh_raw in ("x", "cross", "nh-x"):
+                            nh_str = "x"
+                        elif nh_raw in ("circle-x", "circled-x", "nh-circle-x"):
+                            nh_str = "circle-x"
+                        elif nh_raw in ("diamond", "slash", "triangle", "square", "normal"):
+                            nh_str = nh_raw
 
                     # Accidental & courtesy
                     acc_el = child.find("accidental")
@@ -1428,6 +1482,11 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                     # If <chord/>, merge into previous NoteEvent of same (staff, voice)
                     if is_chord and (s, voice) in last_note:
                         prev = last_note[(s, voice)]
+                        prev_nhs = (
+                            list(prev.noteheads)
+                            if len(prev.noteheads) == len(prev.staff_steps)
+                            else [None] * len(prev.staff_steps)
+                        )
                         combined = list(
                             zip(
                                 prev.staff_steps,
@@ -1436,9 +1495,10 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                 prev.tie_starts,
                                 prev.tie_stops,
                                 prev.pitches_info,
+                                prev_nhs,
                             )
                         )
-                        combined.append((st_step, acc_str, is_courtesy, t_start, t_stop, (letter, octave, alter)))
+                        combined.append((st_step, acc_str, is_courtesy, t_start, t_stop, (letter, octave, alter), nh_str))
                         combined.sort(key=lambda t: t[0])
                         prev.staff_steps = [c[0] for c in combined]
                         prev.accidentals = [c[1] for c in combined]
@@ -1446,6 +1506,9 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         prev.tie_starts = [c[3] for c in combined]
                         prev.tie_stops = [c[4] for c in combined]
                         prev.pitches_info = [c[5] for c in combined]
+                        prev.noteheads = [c[6] for c in combined]
+                        if is_unpitched:
+                            prev.unpitched = True
                         for a in arts_n:
                             if a not in prev.articulations:
                                 prev.articulations.append(a)
@@ -1498,6 +1561,8 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         tuplet_pos=t_pos,
                         lyrics=lyrics_list,
                         pitches_info=[(letter, octave, alter)],
+                        noteheads=[nh_str],
+                        unpitched=is_unpitched,
                     )
                     events_by_staff[s].append(ev_n)
                     if not is_grace:
@@ -1529,6 +1594,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                     figured_bass=figured_bass[s],
                     measure_repeat=measure_repeat[s],
                     volta=volta_for_measure[s] or open_volta.get(s),
+                    staff_lines=active_staff_lines[s],
                 )
                 resolve_polyphony_and_collisions(md)
                 staff_measures[s].append(md)
@@ -1542,6 +1608,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                 brace_group=p_brace,
                 hairpins=staff_hairpins[s],
                 ottavas=staff_ottavas[s],
+                staff_lines=active_staff_lines[s],
             )
             _resolve_part_ties_and_slurs(pd)
             parsed_parts.append(pd)
@@ -1573,6 +1640,8 @@ def _mscx_clef_code(raw: Optional[str]) -> str:
     if not raw:
         return "G-2"
     r = raw.strip().upper()
+    if "PERC" in r:
+        return "percussion-2"
     if "8VB" in r:
         return "F-4-8vb" if r.startswith("F") else "G-2-8vb"
     if "8VA" in r:
@@ -2427,7 +2496,7 @@ def export_score_to_musicxml(
             abs_m_idx = slice_start + m_idx
             m_num_out = (m_idx + 1) if measure_range is not None else meas.number
             m_el = ET.SubElement(part_el, "measure", number=str(m_num_out))
-            if m_idx == 0 or meas.clef_change or meas.key_change or meas.time_change:
+            if m_idx == 0 or meas.clef_change or meas.key_change or meas.time_change or meas.measure_repeat > 0:
                 attr = ET.SubElement(m_el, "attributes")
                 if m_idx == 0:
                     ET.SubElement(attr, "divisions").text = str(divisions)
@@ -2453,6 +2522,13 @@ def export_score_to_musicxml(
                     shift = clef_octave_shift(meas.clef)
                     if shift != 0:
                         ET.SubElement(c_el, "clef-octave-change").text = str(shift)
+                if m_idx == 0 and int(getattr(meas, "staff_lines", 5) or 5) != 5:
+                    sd_el = ET.SubElement(attr, "staff-details")
+                    ET.SubElement(sd_el, "staff-lines").text = str(max(1, min(5, int(meas.staff_lines))))
+                if meas.measure_repeat > 0:
+                    ms_el = ET.SubElement(attr, "measure-style")
+                    mrep_el = ET.SubElement(ms_el, "measure-repeat", type="start")
+                    mrep_el.text = str(int(meas.measure_repeat))
 
             # Left barline: forward repeat and/or volta ending start
             volta_start_here = False
@@ -2669,11 +2745,16 @@ def export_score_to_musicxml(
                                 else:
                                     letter, octave = _staff_step_to_letter_octave(step, meas.clef)
                                     alter = 0
-                                pitch_el = ET.SubElement(n_el, "pitch")
-                                ET.SubElement(pitch_el, "step").text = letter
-                                if alter != 0:
-                                    ET.SubElement(pitch_el, "alter").text = str(alter)
-                                ET.SubElement(pitch_el, "octave").text = str(octave)
+                                if getattr(ev, "unpitched", False):
+                                    up_el = ET.SubElement(n_el, "unpitched")
+                                    ET.SubElement(up_el, "display-step").text = letter
+                                    ET.SubElement(up_el, "display-octave").text = str(octave)
+                                else:
+                                    pitch_el = ET.SubElement(n_el, "pitch")
+                                    ET.SubElement(pitch_el, "step").text = letter
+                                    if alter != 0:
+                                        ET.SubElement(pitch_el, "alter").text = str(alter)
+                                    ET.SubElement(pitch_el, "octave").text = str(octave)
                                 if not ev.is_grace:
                                     ET.SubElement(n_el, "duration").text = str(dur_div)
                                 has_tie_stop = h_i < len(ev.tie_stops) and bool(ev.tie_stops[h_i])
@@ -2686,6 +2767,9 @@ def export_score_to_musicxml(
                                 ET.SubElement(n_el, "type").text = ev.duration_kind
                                 for _ in range(ev.dots):
                                     ET.SubElement(n_el, "dot")
+                                nh_shape = ev.noteheads[h_i] if h_i < len(getattr(ev, "noteheads", ())) else None
+                                if nh_shape and nh_shape != "normal":
+                                    ET.SubElement(n_el, "notehead").text = str(nh_shape)
                                 acc = ev.accidentals[h_i] if h_i < len(ev.accidentals) else None
                                 if acc and acc in acc_to_mxml:
                                     acc_el = ET.SubElement(n_el, "accidental")

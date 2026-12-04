@@ -41,7 +41,18 @@ MODERN_PRESET_NAMES: Tuple[str, ...] = (
     "modern_ballpoint_black",
     "modern_fineliner_jazz",
     "modern_rehearsal_annotated",
+    "modern_tablet_stylus",
 )
+
+# Default sampling weights across 20c-21c modern presets (~10% tablet/stylus, ~18% each paper preset)
+_DEFAULT_MODERN_WEIGHTS: Dict[str, float] = {
+    "modern_pencil_hb": 0.18,
+    "modern_ballpoint_blue": 0.18,
+    "modern_ballpoint_black": 0.18,
+    "modern_fineliner_jazz": 0.18,
+    "modern_rehearsal_annotated": 0.18,
+    "modern_tablet_stylus": 0.10,
+}
 
 # Shared modern-stationery baseline: crisp modern printed staves, zero archival
 # yellowing/foxing/verso-bleed, and explicit opt-out of archival era overrides.
@@ -88,6 +99,8 @@ _MODERN_STATIONERY_BASE: Dict[str, Any] = {
     "hollow_open_prob": 0.10,
     "clef_ornate": 0.22,
     "overlay_density": 0.0,
+    "rehearsal_graphics_density": 0.0,
+    "is_tablet_stylus": False,
     "margin_annotations_prob": 0.0,
     "chord_symbols_prob": 0.0,
     "chord_symbol_style": "none",
@@ -335,9 +348,70 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "palm_smear_prob": 0.08,
         "annotation_persona": "orchestral_conductor",
         "overlay_density": 0.0,
+        "rehearsal_graphics_density": 0.55,
         "margin_annotations_prob": 0.0,
         "measure_numbers_prob": 0.45,
         "measure_number_style": "circled",
+    },
+    "modern_tablet_stylus": {
+        **_MODERN_STATIONERY_BASE,
+        "name": "modern_tablet_stylus",
+        "modern_preset": "modern_tablet_stylus",
+        "subera": "contemporary_1960_2026",
+        "description": (
+            "Clean digital tablet / Apple Pencil / e-ink stylus preset: crisp "
+            "anti-aliased pressure-sensitive strokes on pure white (#FFFFFF), "
+            "e-ink light gray (#F2F2EE), or dark-mode (#121212), with zero paper "
+            "grain, foxing, or vignette."
+        ),
+        "implement": "tablet_stylus",
+        "is_tablet_stylus": True,
+        "substrate": "tablet_white",
+        "ink_rgb": (0.145, 0.148, 0.155),
+        "staff_ink_rgb": (0.46, 0.46, 0.47),
+        "staff_opacity": 0.78,
+        "nib_angle_deg": 22.0,
+        "nib_min_ratio": 0.72,
+        "stroke_scale": 0.96,
+        "stroke_opacity": 0.90,
+        "wobble_px": 0.45,
+        "tremor_px": 0.04,
+        "ink_dropout": 0.0,
+        "grain_strength": 0.0,
+        "ink_var": 0.05,
+        "ink_pooling": 0.0,
+        "slant_deg": 5.0,
+        "notehead_archetype": "oval",
+        "notehead_scale": 0.98,
+        "notehead_angle_deg": -22.0,
+        "stem_archetype": "straight_classic",
+        "flag_archetype": "classic_droop",
+        "beam_archetype": "straight_classic",
+        "rest_archetype_weights": dict(_REST_MODERN_CLEAN),
+        "paper_type": "bright_white",
+        "paper_rgb": (1.0, 1.0, 1.0),
+        "paper_grain": 0.0,
+        "paper_mottle": 0.0,
+        "paper_vignette_scale": 0.0,
+        "paper_illum_grad": 0.0,
+        "optical_psf_sigma": 0.0,
+        "optical_sensor_grain": 0.0,
+        "optical_capillary_bleed": 0.0,
+        "optical_laid_wire_amp": 0.0,
+        "fold_crease_prob": 0.0,
+        "dog_ear_prob": 0.0,
+        "eraser_smudge_prob": 0.0,
+        "palm_smear_prob": 0.0,
+        "whiteout_pasteover_prob": 0.0,
+        "paper_binding_mode": "none",
+        "scanner_border_mode": "none",
+        "scanner_margin_frac": 0.0,
+        "annotation_persona": "none",
+        "overlay_density": 0.0,
+        "rehearsal_graphics_density": 0.0,
+        "margin_annotations_prob": 0.0,
+        "measure_numbers_prob": 0.20,
+        "measure_number_style": "plain",
     },
 }
 
@@ -442,17 +516,7 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.005, 4), round(sg - 0.012, 4))
         out["stroke_opacity"] = round(float(rng.uniform(0.76, 0.84)), 3)
         out["ink_pooling"] = round(float(rng.uniform(0.10, 0.20)), 3)
-        out["paper_binding_mode"] = str(rng.choice(["none", "none", "none", "none", "three_hole_punch"]))
     elif name == "modern_ballpoint_black":
-        out["paper_binding_mode"] = str(
-            rng.choice(
-                [
-                    "none", "none", "none", "none", "none", "none",
-                    "book_gutter_shadow_left", "book_gutter_shadow_right",
-                    "three_hole_punch", "wire_spiral_left",
-                ]
-            )
-        )
         v = float(rng.uniform(0.215, 0.275))
         warm_t = float(rng.uniform(-0.010, 0.026))
         out["ink_rgb"] = (
@@ -491,12 +555,87 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         sg = float(np.clip(v + rng.uniform(0.16, 0.24), 0.41, 0.53))
         out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.008, 4), round(sg - 0.018, 4))
         out["stroke_opacity"] = round(float(rng.uniform(0.76, 0.83)), 3)
+        out["rehearsal_graphics_density"] = round(float(rng.uniform(0.45, 0.75)), 3)
+    elif name == "modern_tablet_stylus":
+        # Clean digital tablet / stylus / e-ink preset:
+        # 65% pure white (#FFFFFF), 25% e-ink light gray (#F2F2EE), 10% dark-mode (#121212)
+        out["is_tablet_stylus"] = True
+        out["subera"] = "contemporary_1960_2026"
+        out["paper_grain"] = 0.0
+        out["paper_mottle"] = 0.0
+        out["paper_vignette_scale"] = 0.0
+        out["paper_illum_grad"] = 0.0
+        out["optical_psf_sigma"] = 0.0
+        out["optical_sensor_grain"] = 0.0
+        out["optical_capillary_bleed"] = 0.0
+        out["optical_laid_wire_amp"] = 0.0
+        out["fold_crease_prob"] = 0.0
+        out["foxing_cluster_prob"] = 0.0
+        out["dog_ear_prob"] = 0.0
+        out["eraser_smudge_prob"] = 0.0
+        out["palm_smear_prob"] = 0.0
+        out["whiteout_pasteover_prob"] = 0.0
+        out["paper_binding_mode"] = "none"
+        out["paper_background_grid"] = "none"
+        out["scanner_border_mode"] = "none"
+        out["scanner_margin_frac"] = 0.0
+        out["ink_dropout"] = 0.0
+        out["grain_strength"] = 0.0
+        out["ink_pooling"] = 0.0
+        out["wobble_px"] = round(float(rng.uniform(0.32, 0.65)), 3)
+        out["tremor_px"] = round(float(rng.uniform(0.02, 0.06)), 3)
+        out["staff_curve_px"] = round(float(rng.uniform(0.0, 0.35)), 3)
+        out["staff_slope_deg"] = round(float(rng.uniform(-0.12, 0.12)), 3)
+        out["stroke_opacity"] = round(float(rng.uniform(0.86, 0.96)), 3)
+        out["overlay_density"] = 0.0
+        out["margin_annotations_prob"] = 0.0
+        out["chord_symbols_prob"] = 0.0
+        out["chord_symbol_style"] = "none"
+        out["rehearsal_graphics_density"] = round(float(rng.uniform(0.25, 0.45)), 3) if float(rng.random()) < 0.12 else 0.0
+        if out.get("l3_script_style") in (None, "auto"):
+            out["l3_script_style"] = "all_caps_copyist" if float(rng.random()) < 0.50 else "modern_mixed"
+
+        u_tab = float(rng.random())
+        if u_tab < 0.65:
+            # Pure white tablet canvas (#FFFFFF)
+            out["paper_rgb"] = (1.0, 1.0, 1.0)
+            out["paper_type"] = "bright_white"
+            out["substrate"] = "tablet_white"
+            v = float(rng.uniform(0.06, 0.18))
+            out["ink_rgb"] = (round(v, 4), round(v, 4), round(min(0.26, v + float(rng.uniform(0.0, 0.05))), 4))
+            sg = float(rng.uniform(0.42, 0.56))
+            out["staff_ink_rgb"] = (round(sg, 4), round(sg, 4), round(sg, 4))
+        elif u_tab < 0.90:
+            # E-ink light gray (#F2F2EE)
+            out["paper_rgb"] = (0.949, 0.949, 0.9333)
+            out["paper_type"] = "bright_white"
+            out["substrate"] = "eink_gray"
+            v = float(rng.uniform(0.10, 0.22))
+            out["ink_rgb"] = (round(v, 4), round(v, 4), round(v, 4))
+            sg = float(rng.uniform(0.44, 0.56))
+            out["staff_ink_rgb"] = (round(sg, 4), round(sg, 4), round(sg - 0.01, 4))
+        else:
+            # Dark-mode tablet (#121212) with crisp light strokes on dark background
+            out["paper_rgb"] = (0.0706, 0.0706, 0.0706)
+            out["paper_type"] = "bright_white"
+            out["substrate"] = "tablet_dark"
+            lv = float(rng.uniform(0.86, 0.95))
+            out["ink_rgb"] = (round(lv, 4), round(lv, 4), round(min(0.98, lv + 0.02), 4))
+            sg = float(rng.uniform(0.42, 0.54))
+            out["staff_ink_rgb"] = (round(sg, 4), round(sg, 4), round(min(0.58, sg + 0.02), 4))
+        return out
 
     # Zero decorative non-GT text overlays by default (§5.2)
     out["overlay_density"] = 0.0
     out["margin_annotations_prob"] = 0.0
     out["chord_symbols_prob"] = 0.0
     out["chord_symbol_style"] = "none"
+
+    # Safe non-text graphical rehearsal annotations on ~12% of other modern presets too
+    if name != "modern_rehearsal_annotated":
+        out["rehearsal_graphics_density"] = (
+            round(float(rng.uniform(0.25, 0.45)), 3) if float(rng.random()) < 0.12 else 0.0
+        )
 
     # 20c-21c L3 copyist script style: ~55% ALL-CAPS copyist vs ~45% modern mixed
     if out.get("l3_script_style") in (None, "auto"):
@@ -524,12 +663,12 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
             out["staff_curve_px"] = round(float(rng.uniform(1.0, 2.8)), 3)
             out["rastrum_wobble"] = round(float(rng.uniform(0.6, 1.8)), 3)
 
-    # Broadened 20c-21c multi-modal stationery prior with warm rosy-amber CIE a* (+1.2..+2.4) & b* (10.5..14.5):
-    #   ~42% warm ivory/cream manuscript stock, ~40% aged 20c manila/wood-pulp notebook,
-    #   ~6% cool-gray photocopy, ~12% clean off-white modern stock (keeps realistic modern spread).
+    # Contemporary 20c-21c stationery prior (VarAudit-09 de-starved):
+    #   ~25% warm ivory/cream manuscript stock, ~17% aged 20c manila/wood-pulp (total cream/manila = 42% <= 45%),
+    #   ~10% cool-gray photocopy, ~48% clean bright/off-white modern stock (>= 40%).
     u_st = float(rng.random())
     g_ratio = float(rng.uniform(0.58, 0.61))
-    if u_st < 0.42:
+    if u_st < 0.25:
         # Warm ivory / cream manuscript stock (b* ~ 12.5-15.5, a* ~ +1.4..+2.3)
         r_p = float(rng.uniform(0.905, 0.955))
         c_rb = float(rng.uniform(0.135, 0.180))
@@ -537,8 +676,9 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         g_p = b_p + g_ratio * (r_p - b_p)
         out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
         out["paper_type"] = "cream_manuscript"
+        out["substrate"] = "cream_manuscript"
         out["paper_mottle"] = round(float(rng.uniform(0.008, 0.032)), 4)
-    elif u_st < 0.82:
+    elif u_st < 0.42:
         # Aged 20c wood-pulp buff / manila / warm notebook sheet (b* ~ 14.5-19.5, a* ~ +1.7..+2.7)
         r_p = float(rng.uniform(0.840, 0.925))
         c_rb = float(rng.uniform(0.165, 0.230))
@@ -546,30 +686,57 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         g_p = b_p + g_ratio * (r_p - b_p)
         out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
         out["paper_type"] = "cream_manuscript"
+        out["substrate"] = "aged_manila"
         out["paper_mottle"] = round(float(rng.uniform(0.012, 0.042)), 4)
-    elif u_st < 0.88:
+    elif u_st < 0.52:
         # Cool-gray photocopy / library scan
-        g0 = float(rng.uniform(0.815, 0.905))
+        g0 = float(rng.uniform(0.835, 0.915))
         r_p = g0 - float(rng.uniform(0.0, 0.005))
         b_p = g0 + float(rng.uniform(0.0, 0.006))
-        out["paper_rgb"] = (round(r_p, 4), round(g0, 4), round(min(0.92, b_p), 4))
+        out["paper_rgb"] = (round(r_p, 4), round(g0, 4), round(min(0.93, b_p), 4))
         out["paper_type"] = "bright_white"
+        out["substrate"] = "photocopy_gray"
         out["paper_mottle"] = round(float(rng.uniform(0.006, 0.020)), 4)
     else:
-        # Clean off-white modern stock (subtle warm-neutral tint, never stark bleached white)
-        r_p = float(rng.uniform(0.925, 0.958))
-        c_rb = float(rng.uniform(0.055, 0.095))
-        b_p = max(0.82, r_p - c_rb)
-        g_p = b_p + float(rng.uniform(0.55, 0.59)) * (r_p - b_p)
+        # Clean bright / off-white modern stock (>= 40% of modern 20c-21c pages)
+        r_p = float(rng.uniform(0.945, 0.988))
+        c_rb = float(rng.uniform(0.006, 0.065))
+        b_p = max(0.87, r_p - c_rb)
+        g_p = b_p + float(rng.uniform(0.52, 0.62)) * (r_p - b_p)
         out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
         out["paper_type"] = "bright_white"
-        out["paper_mottle"] = round(float(rng.uniform(0.006, 0.018)), 4)
+        out["substrate"] = "bright_white"
+        out["paper_mottle"] = round(float(rng.uniform(0.005, 0.016)), 4)
 
     # Calibrated lighting vignette (0.10-0.65) and illumination gradient (0.005-0.045),
-    # 20% spine/gutter shadow, and ~72% overhead/flatbed scanner-bed framing
+    # unified binding distribution (>= 18% wire_spiral_left / wire_spiral_top / three_hole_punch,
+    # book_gutter_shadow ONLY when binding == 'none' so it NEVER overwrites spiral/3-hole!),
+    # and ~72% overhead/flatbed scanner-bed framing.
     out["paper_vignette_scale"] = round(float(rng.uniform(0.10, 0.65)), 3)
     out["paper_illum_grad"] = round(float(rng.uniform(0.005, 0.045)), 4)
-    if float(rng.random()) < 0.20:
+    u_bind = float(rng.random())
+    if name == "modern_ballpoint_black":
+        # Looseleaf / spiral notebook preset has extra spiral & 3-hole bias
+        if u_bind < 0.24:
+            out["paper_binding_mode"] = "wire_spiral_left"
+        elif u_bind < 0.32:
+            out["paper_binding_mode"] = "wire_spiral_top"
+        elif u_bind < 0.42:
+            out["paper_binding_mode"] = "three_hole_punch"
+        else:
+            out["paper_binding_mode"] = "none"
+    else:
+        if u_bind < 0.14:
+            out["paper_binding_mode"] = "wire_spiral_left"
+        elif u_bind < 0.20:
+            out["paper_binding_mode"] = "wire_spiral_top"
+        elif u_bind < 0.28:
+            out["paper_binding_mode"] = "three_hole_punch"
+        else:
+            out["paper_binding_mode"] = "none"
+
+    # Only apply book_gutter_shadow when no spiral/3-hole binding was selected (never overwrite!)
+    if out["paper_binding_mode"] == "none" and float(rng.random()) < 0.20:
         out["paper_binding_mode"] = str(rng.choice(["book_gutter_shadow_left", "book_gutter_shadow_right"]))
     u_sb = float(rng.random())
     if u_sb < 0.42:
@@ -649,7 +816,8 @@ def sample_modern_preset(
             raise ValueError("weights must contain at least one positive entry for MODERN_PRESET_NAMES")
         probs = raw_w / total
     else:
-        probs = np.full(len(names), 1.0 / len(names), dtype=np.float64)
+        raw_w = np.asarray([_DEFAULT_MODERN_WEIGHTS.get(n, 1.0) for n in names], dtype=np.float64)
+        probs = raw_w / float(raw_w.sum())
     chosen = str(rng.choice(names, p=probs))
     sub_seed = int(rng.integers(0, 2**31 - 1))
     return get_modern_preset(chosen, seed=sub_seed, jitter=jitter)

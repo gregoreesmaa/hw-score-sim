@@ -258,6 +258,14 @@ def _parse_clef_spec(clef_kind: str) -> Tuple[str, int, int]:
         cleaned = cleaned.replace(suf, "")
     cleaned = cleaned.strip("-")
 
+    if "PERC" in cleaned or cleaned in ("P", "P-1", "P-2", "P-3", "P-4", "P-5", "CLEF-P-2", "NEUTRAL", "UNPITCHED"):
+        line = 2
+        for ch in reversed(cleaned):
+            if ch.isdigit() and 1 <= int(ch) <= 5:
+                line = int(ch)
+                break
+        return "P", line, 0
+
     if cleaned.startswith("G") or "TREBLE" in cleaned:
         sign, default_line = "G", 2
     elif cleaned.startswith("F") or "BASS" in cleaned:
@@ -1014,6 +1022,44 @@ def _draw_c_clef_arch(
             draw_filled_blob(canvas, dp[0], dp[1], r, r, 0.0, color_rgb, local_style, hollow=False)
 
 
+def _draw_percussion_clef_arch(
+    canvas: StrokeCanvas,
+    cx: float,
+    cy: float,
+    sp: float,
+    archetype: str,
+    color_rgb: RGBLike,
+    local_style: dict,
+    cfg: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw a hand-drawn neutral percussion clef ('clef-p-2'): two vertical parallel bars."""
+    sx = float(cfg.get("sx", 1.0))
+    sy = float(cfg.get("sy", 1.0))
+    slant = float(cfg.get("slant", 0.0))
+    w_mult = float(cfg.get("w_mult", 1.0))
+    bar_w = max(1.8, sp * 0.34 * w_mult)
+    half_gap = 0.34 * sx
+    half_h = 1.02 * sy
+    for side in (-1.0, 1.0):
+        bx = side * half_gap + float(rng.uniform(-0.03, 0.03))
+        top_y = -half_h + float(rng.uniform(-0.05, 0.05))
+        bot_y = half_h + float(rng.uniform(-0.05, 0.05))
+        mid_x = bx + float(rng.uniform(-0.04, 0.04))
+        pts = _transform_pts(
+            np.array([[bx, top_y], [mid_x, 0.0], [bx, bot_y]], dtype=np.float64),
+            cx,
+            cy,
+            sp,
+            rng,
+            sx=1.0,
+            sy=1.0,
+            slant_deg=slant,
+            jitter_sp=0.02,
+        )
+        draw_calligraphic_polyline(canvas, pts, color_rgb, bar_w, local_style, kind="clef")
+
+
 def draw_clef_variant(
     engine: Any,
     x: float,
@@ -1027,7 +1073,7 @@ def draw_clef_variant(
 ) -> None:
     """Draw one of 18 visually distinct handwritten clef archetypes.
 
-    Supports clef_kind in {'G', 'F', 'C', 'G8vb', 'G8va', 'G-2', 'F-4', 'F-3', 'C-1', 'C-2', 'C-3', 'C-4'}.
+    Supports clef_kind in {'G', 'F', 'C', 'P', 'percussion-2', 'clef-p-2', 'G8vb', 'G8va', 'G-2', 'F-4', 'F-3', 'C-1', 'C-2', 'C-3', 'C-4'}.
     """
     canvas = _resolve_canvas(engine)
     ink = _resolve_ink_rgb(style, color_rgb)
@@ -1043,6 +1089,10 @@ def draw_clef_variant(
         # F-4 is the default anchor; shift by (4 - line) * sp (e.g. F-3 baritone shifts +1 sp).
         y_draw = y_center + (4 - line) * sp
         _draw_f_clef_arch(canvas, x, y_draw, sp, arch, ink, local_style, cfg, rng)
+    elif sign == "P":
+        # Neutral percussion clef (clef-p-2): two vertical parallel bars centered on the staff.
+        y_draw = y_center
+        _draw_percussion_clef_arch(canvas, x, y_draw, sp, arch, ink, local_style, cfg, rng)
     else:
         # C-3 (alto) is the default anchor at y_center; shift by (3 - line) * sp for C-1/C-2/C-4.
         y_draw = y_center + (3 - line) * sp

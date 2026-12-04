@@ -45,7 +45,7 @@ from .musescore_compat import (
 
 @dataclass
 class StaffLayout:
-    """Geometry for a single 5-line staff within a system."""
+    """Geometry for a single 1..5-line staff within a system."""
 
     part_index: int
     part_name: str
@@ -55,6 +55,31 @@ class StaffLayout:
     y_center: float
     sp: float
     ctrl_pts: List[List[float]] = field(default_factory=list)
+    staff_lines: int = 5
+
+
+def _staff_line_offsets(staff_lines: int) -> Tuple[float, ...]:
+    """Return vertical line offsets (in staff spaces from y_center) for 1..5-line staves."""
+    n = max(1, min(5, int(staff_lines)))
+    if n == 1:
+        return (0.0,)
+    if n == 2:
+        return (-0.5, 0.5)
+    if n == 3:
+        return (-1.0, 0.0, 1.0)
+    if n == 4:
+        return (-1.5, -0.5, 0.5, 1.5)
+    return (-2.0, -1.0, 0.0, 1.0, 2.0)
+
+
+def _staff_barline_span(staff_lines: int) -> Tuple[float, float]:
+    """Return (top_offset_sp, bot_offset_sp) for barlines on a 1..5-line staff."""
+    n = max(1, min(5, int(staff_lines)))
+    if n <= 3:
+        return (-1.0, 1.0)
+    if n == 4:
+        return (-1.5, 1.5)
+    return (-2.0, 2.0)
 
 
 @dataclass
@@ -564,6 +589,7 @@ def layout_score_pages(
                         x_right=x_right,
                         y_center=yc,
                         sp=sp,
+                        staff_lines=max(1, min(5, int(getattr(p, "staff_lines", 5) or 5))),
                     )
                 )
 
@@ -1975,19 +2001,8 @@ def _draw_ditto_repeat(
     style: Dict[str, Any],
     np_rng: np.random.Generator,
 ) -> None:
-    """Render handwritten 1-bar ('%') or 2-bar ('//') ditto repeat shorthand centered in a measure."""
-    w_slash = max(1.4, sp * 0.22)
-    offsets = (-sp * 0.30, sp * 0.30) if bars >= 2 else (0.0,)
-    for ox in offsets:
-        pts = np.array(
-            [[cx + ox - sp * 0.65, cy + sp * 0.95], [cx + ox + sp * 0.65, cy - sp * 0.95]],
-            dtype=np.float64,
-        ) + np_rng.normal(0.0, sp * 0.04, size=(2, 2))
-        stroke_mod.draw_calligraphic_polyline(canvas, pts, ink_rgb, w_slash, style, kind="beam")
-    dot_r = max(1.1, sp * 0.20)
-    for dx, dy in ((-sp * 0.68, -sp * 0.45), (sp * 0.68, sp * 0.45)):
-        dpts = np.array([[cx + dx - dot_r * 0.4, cy + dy], [cx + dx + dot_r * 0.4, cy + dy]], dtype=np.float64)
-        stroke_mod.draw_calligraphic_polyline(canvas, dpts, ink_rgb, dot_r * 1.4, style, kind="dot")
+    """Render handwritten 1-bar ('%', mrep-1) or 2-bar ('//', mrep-2) ditto repeat shorthand."""
+    glyph_variants.draw_measure_repeat(canvas, cx, cy, sp, bars, ink_rgb, style, np_rng)
 
 
 def _draw_dynamic_marking(
@@ -2706,11 +2721,12 @@ def render_score_handwritten(
     stroke_scale = float(style.get("stroke_scale", 1.0))
 
     # 1 & 2. Manuscript paper background + StrokeCanvas initialization
-    if clean_paper:
+    is_tablet_stylus = bool(style.get("is_tablet_stylus", False))
+    if clean_paper or is_tablet_stylus:
         canvas = stroke_engine.StrokeCanvas(
             width=page_w,
             height=page_h,
-            bg_rgb=(1.0, 1.0, 1.0),
+            bg_rgb=(1.0, 1.0, 1.0) if clean_paper else paper_rgb,
             rng=np_rng,
         )
     else:
@@ -2852,6 +2868,8 @@ def render_score_handwritten(
                     round(float(0.82 * staff_ink_rgb[c] + 0.18 * paper_rgb[c]), 4)
                     for c in range(3)
                 )
+            n_staff_lines = max(1, min(5, int(getattr(st_lay, "staff_lines", 5) or 5)))
+            line_offsets = _staff_line_offsets(n_staff_lines)
             if use_rastrum:
                 stroke_engine.draw_rastrum_staff(
                     canvas=canvas,
@@ -2861,9 +2879,10 @@ def render_score_handwritten(
                     color_rgb=draw_staff_rgb,
                     base_width=staff_lw,
                     style=style,
+                    line_indices=line_offsets,
                 )
             else:
-                for line_idx in range(-2, 3):
+                for line_idx in line_offsets:
                     stroke_engine.draw_staff_line(
                         canvas=canvas,
                         x0=st_lay.x_left,
@@ -2878,6 +2897,7 @@ def render_score_handwritten(
                 {
                     "part_index": st_lay.part_index,
                     "part_name": st_lay.part_name,
+                    "staff_lines": n_staff_lines,
                     "sp": round(float(sp_eff), 3),
                     "x_left": round(float(st_lay.x_left), 2),
                     "x_right": round(float(st_lay.x_right), 2),
@@ -3546,6 +3566,11 @@ def render_score_handwritten(
                                     courtesy=is_court,
                                 )
 
+                            nh_shape = (
+                                ev.noteheads[h_i]
+                                if h_i < len(getattr(ev, "noteheads", ()))
+                                else None
+                            )
                             glyph_variants.draw_notehead(
                                 canvas=canvas,
                                 duration_kind=ev.duration_kind,
@@ -3555,6 +3580,7 @@ def render_score_handwritten(
                                 color_rgb=ink_rgb,
                                 style=chord_style,
                                 rng=np_rng,
+                                notehead_shape=nh_shape,
                             )
 
                             if ev.dots > 0 and not ev.is_grace:
@@ -4069,8 +4095,9 @@ def render_score_handwritten(
                             layer3_counts["colla_parte"] += 1
 
                 # Measure right barline
-                bar_y0 = float(y_fn_2(bx1, -2))
-                bar_y1 = float(y_fn_2(bx1, 2))
+                bl_top_off, bl_bot_off = _staff_barline_span(getattr(st_lay, "staff_lines", 5))
+                bar_y0 = float(y_fn_2(bx1, bl_top_off))
+                bar_y1 = float(y_fn_2(bx1, bl_bot_off))
                 glyph_variants.draw_barline(
                     canvas=canvas,
                     x=bx1,
@@ -4291,13 +4318,13 @@ def render_score_handwritten(
         layout_quirks.draw_margin_annotations(canvas, style, np_rng, staff_ys=staff_ys, sp=avg_sp)
 
     # 3a2. Optional archival iron-gall corrosion halos & micro-pinholes (<=10% archival cap, §3.2)
-    if not clean_paper:
+    if not clean_paper and not is_tablet_stylus:
         layer3_counts["iron_gall_corrosion"] = layout_quirks.apply_iron_gall_corrosion_pinholes(
             canvas, style, np_rng
         )
 
     # 3b. Optional optical scanner MTF & reflectance-coupled ink-absorption micro-grain
-    if not clean_paper:
+    if not clean_paper and not is_tablet_stylus:
         mtf_rng = np.random.default_rng((int(seed) ^ 0x4D544631) & 0x7FFFFFFF)
         psf_cfg = style.get("optical_psf_sigma")
         is_hairline = bool(style.get("hairline_ink_mode"))

@@ -856,11 +856,13 @@ def draw_notehead(
     color_rgb: RGBLike,
     style: dict,
     rng: np.random.Generator,
+    notehead_shape: Optional[str] = None,
 ) -> None:
-    """Draw a handwritten notehead ('filled', 'half', or 'whole').
+    """Draw a handwritten notehead ('filled', 'half', or 'whole', plus 'x'/'circle-x' percussion heads).
 
     Supports all 18 morphological archetypes in ``NOTEHEAD_ARCHETYPES``,
-    ``notehead_aspect`` in [0.25, 2.20], and ``notehead_fill_density`` in [0.25, 1.50].
+    ``notehead_aspect`` in [0.25, 2.20], ``notehead_fill_density`` in [0.25, 1.50],
+    and explicit percussion notehead shapes ('x'/'nh-x', 'circle-x'/'nh-circle-x').
     """
     raw_dk = str(duration_kind).strip().lower()
     dk = raw_dk
@@ -870,6 +872,36 @@ def draw_notehead(
         dk = "half"
     elif dk in ("semibreve", "1"):
         dk = "whole"
+
+    nh_shape_norm = str(notehead_shape or style.get("notehead_shape") or "").strip().lower()
+    if nh_shape_norm in ("x", "nh-x", "cross", "circle-x", "nh-circle-x", "circled-x"):
+        size_j_x = float(rng.uniform(0.92, 1.08)) * float(style.get("notehead_scale", 1.0))
+        ox_x = float(rng.normal(0.0, 0.025 * sp))
+        oy_x = float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
+        nx_x, ny_x = cx + ox_x, cy + oy_x
+        rx_x = sp * 0.54 * size_j_x
+        ry_x = sp * 0.46 * size_j_x
+        lw_x = max(1.0, sp * 0.19 * size_j_x)
+        diag1 = np.array(
+            [[nx_x - rx_x, ny_x - ry_x], [nx_x, ny_x], [nx_x + rx_x, ny_x + ry_x]],
+            dtype=np.float64,
+        ) + rng.normal(0.0, sp * 0.025, size=(3, 2))
+        diag2 = np.array(
+            [[nx_x - rx_x, ny_x + ry_x], [nx_x, ny_x], [nx_x + rx_x, ny_x - ry_x]],
+            dtype=np.float64,
+        ) + rng.normal(0.0, sp * 0.025, size=(3, 2))
+        draw_calligraphic_polyline(canvas, diag1, color_rgb, lw_x, style, kind="notehead_x")
+        draw_calligraphic_polyline(canvas, diag2, color_rgb, lw_x, style, kind="notehead_x")
+        if nh_shape_norm in ("circle-x", "nh-circle-x", "circled-x"):
+            th = np.linspace(0.0, 2.0 * math.pi, 22)
+            rx_c = sp * 0.68 * size_j_x
+            ry_c = sp * 0.58 * size_j_x
+            circ = np.column_stack((nx_x + rx_c * np.cos(th), ny_x + ry_c * np.sin(th)))
+            circ += rng.normal(0.0, sp * 0.02, size=circ.shape)
+            draw_calligraphic_polyline(
+                canvas, circ, color_rgb, max(0.85, sp * 0.15 * size_j_x), style, kind="hollow_notehead"
+            )
+        return
 
     forced = style.get("notehead_archetype")
     if forced in NOTEHEAD_ARCHETYPES:
@@ -2599,6 +2631,37 @@ def draw_time_sig(
     from .expressive_glyphs import draw_time_sig_variant
 
     draw_time_sig_variant(canvas, num, den, cx, cy, sp, color_rgb, style, rng, time_symbol=time_symbol)
+
+
+def draw_measure_repeat(
+    canvas: StrokeCanvas,
+    cx: float,
+    cy: float,
+    sp: float,
+    bars: int,
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw a hand-drawn 1-bar ('%', mrep-1) or 2-bar ('//', mrep-2) measure-repeat glyph."""
+    n_slashes = 2 if int(bars) >= 2 else 1
+    w_slash = max(1.4, sp * 0.24)
+    offsets = (-sp * 0.30, sp * 0.30) if n_slashes >= 2 else (0.0,)
+    for ox in offsets:
+        pts = np.array(
+            [
+                [cx + ox - sp * 0.65, cy + sp * 0.95],
+                [cx + ox, cy],
+                [cx + ox + sp * 0.65, cy - sp * 0.95],
+            ],
+            dtype=np.float64,
+        ) + rng.normal(0.0, sp * 0.035, size=(3, 2))
+        draw_calligraphic_polyline(canvas, pts, color_rgb, w_slash, style, kind="beam")
+    dot_r = max(1.3, sp * 0.24)
+    for dx, dy in ((-sp * 0.68, -sp * 0.45), (sp * 0.68, sp * 0.45)):
+        jx = float(rng.normal(0.0, sp * 0.03))
+        jy = float(rng.normal(0.0, sp * 0.03))
+        draw_filled_blob(canvas, cx + dx + jx, cy + dy + jy, dot_r, dot_r, 0.0, color_rgb, style, hollow=False)
 
 
 # ---------------------------------------------------------------------------
