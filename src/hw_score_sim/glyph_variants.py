@@ -903,6 +903,136 @@ def draw_notehead(
             )
         return
 
+    if nh_shape_norm in ("slash", "nh-slash"):
+        # Bold diagonal parallelogram comping slash (~55 deg): filled for quarter/shorter, hollow for half/whole.
+        size_s = float(rng.uniform(0.90, 1.10)) * float(style.get("notehead_scale", 1.0))
+        nx_s = cx + float(rng.normal(0.0, 0.025 * sp))
+        ny_s = cy + float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
+        h_half = sp * 0.56 * size_s
+        ang_rad = math.radians(float(rng.normal(55.0, 3.0)))
+        dx_slant = h_half / max(0.5, math.tan(ang_rad))
+        w_bar = sp * (0.34 if dk in ("half", "whole") else 0.28) * size_s
+        verts = np.array(
+            [
+                [-w_bar + dx_slant, -h_half],
+                [w_bar + dx_slant, -h_half],
+                [w_bar - dx_slant, h_half],
+                [-w_bar - dx_slant, h_half],
+                [-w_bar + dx_slant, -h_half],
+            ],
+            dtype=np.float64,
+        )
+        verts += rng.normal(0.0, sp * 0.02, size=verts.shape)
+        verts[:, 0] += nx_s
+        verts[:, 1] += ny_s
+        if dk in ("half", "whole"):
+            draw_calligraphic_polyline(
+                canvas, verts, color_rgb, max(0.9, sp * 0.17 * size_s), style, kind="hollow_notehead"
+            )
+        else:
+            local_s = dict(style)
+            local_s["taper_start"] = 0.04
+            local_s["taper_end"] = 0.04
+            local_s["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.78)
+            core = np.array(
+                [[nx_s - dx_slant, ny_s + h_half * 0.92], [nx_s + dx_slant, ny_s - h_half * 0.92]],
+                dtype=np.float64,
+            )
+            draw_calligraphic_polyline(
+                canvas, core, color_rgb, max(1.2, sp * 0.44 * size_s), local_s, kind="notehead_slash"
+            )
+            draw_calligraphic_polyline(
+                canvas, verts, color_rgb, max(0.85, sp * 0.16 * size_s), local_s, kind="notehead_slash"
+            )
+        return
+
+    if nh_shape_norm in ("diamond", "nh-diamond"):
+        # Explicit 4-vertex rotated diamond (hollow for half/whole/harmonic, filled for quarter/shorter).
+        size_d = float(rng.uniform(0.90, 1.10)) * float(style.get("notehead_scale", 1.0))
+        nx_d = cx + float(rng.normal(0.0, 0.025 * sp))
+        ny_d = cy + float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
+        is_hollow_d = dk in ("half", "whole")
+        rx_d = sp * (0.66 if is_hollow_d else 0.58) * size_d
+        ry_d = sp * (0.48 if is_hollow_d else 0.44) * size_d
+        rad_d = math.radians(float(rng.normal(-14.0, 4.5)))
+        verts_d = np.array([[rx_d, 0.0], [0.0, -ry_d], [-rx_d, 0.0], [0.0, ry_d], [rx_d, 0.0]], dtype=np.float64)
+        verts_d += rng.normal(0.0, sp * 0.025, size=verts_d.shape)
+        pts_d = _rot_pts(verts_d, nx_d, ny_d, rad_d)
+        draw_calligraphic_polyline(
+            canvas,
+            pts_d,
+            color_rgb,
+            max(0.85, sp * (0.19 if is_hollow_d else 0.21) * size_d),
+            style,
+            kind="hollow_notehead" if is_hollow_d else "notehead_diamond",
+        )
+        if not is_hollow_d:
+            fill1 = _rot_pts(np.array([[-rx_d * 0.56, 0.0], [rx_d * 0.56, 0.0]], dtype=np.float64), nx_d, ny_d, rad_d)
+            fill2 = _rot_pts(np.array([[0.0, -ry_d * 0.52], [0.0, ry_d * 0.52]], dtype=np.float64), nx_d, ny_d, rad_d)
+            draw_calligraphic_polyline(
+                canvas, fill1, color_rgb, max(1.0, sp * 0.36 * size_d), style, kind="notehead_diamond"
+            )
+            draw_calligraphic_polyline(
+                canvas, fill2, color_rgb, max(0.9, sp * 0.30 * size_d), style, kind="notehead_diamond"
+            )
+        return
+
+    if nh_shape_norm in ("triangle", "nh-triangle"):
+        size_t = float(rng.uniform(0.90, 1.10)) * float(style.get("notehead_scale", 1.0))
+        nx_t = cx + float(rng.normal(0.0, 0.025 * sp))
+        ny_t = cy + float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
+        is_hollow_t = dk in ("half", "whole")
+        rx_t = sp * 0.56 * size_t
+        ry_t = sp * 0.48 * size_t
+        verts_t = np.array(
+            [[0.0, -ry_t], [rx_t, ry_t * 0.85], [-rx_t, ry_t * 0.85], [0.0, -ry_t]],
+            dtype=np.float64,
+        )
+        verts_t += rng.normal(0.0, sp * 0.025, size=verts_t.shape)
+        verts_t[:, 0] += nx_t
+        verts_t[:, 1] += ny_t
+        draw_calligraphic_polyline(
+            canvas,
+            verts_t,
+            color_rgb,
+            max(0.85, sp * 0.19 * size_t),
+            style,
+            kind="hollow_notehead" if is_hollow_t else "notehead_triangle",
+        )
+        if not is_hollow_t:
+            bar1 = np.array([[nx_t - rx_t * 0.50, ny_t + ry_t * 0.36], [nx_t + rx_t * 0.50, ny_t + ry_t * 0.36]], dtype=np.float64)
+            bar2 = np.array([[nx_t - rx_t * 0.24, ny_t - ry_t * 0.14], [nx_t + rx_t * 0.24, ny_t - ry_t * 0.14]], dtype=np.float64)
+            draw_calligraphic_polyline(canvas, bar1, color_rgb, max(1.0, sp * 0.34 * size_t), style, kind="notehead_triangle")
+            draw_calligraphic_polyline(canvas, bar2, color_rgb, max(0.9, sp * 0.28 * size_t), style, kind="notehead_triangle")
+        return
+
+    if nh_shape_norm in ("square", "nh-square"):
+        size_q = float(rng.uniform(0.90, 1.10)) * float(style.get("notehead_scale", 1.0))
+        nx_q = cx + float(rng.normal(0.0, 0.025 * sp))
+        ny_q = cy + float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
+        is_hollow_q = dk in ("half", "whole")
+        rx_q = sp * 0.52 * size_q
+        ry_q = sp * 0.44 * size_q
+        verts_q = np.array(
+            [[-rx_q, -ry_q], [rx_q, -ry_q], [rx_q, ry_q], [-rx_q, ry_q], [-rx_q, -ry_q]],
+            dtype=np.float64,
+        )
+        verts_q += rng.normal(0.0, sp * 0.025, size=verts_q.shape)
+        verts_q[:, 0] += nx_q
+        verts_q[:, 1] += ny_q
+        draw_calligraphic_polyline(
+            canvas,
+            verts_q,
+            color_rgb,
+            max(0.85, sp * 0.19 * size_q),
+            style,
+            kind="hollow_notehead" if is_hollow_q else "notehead_square",
+        )
+        if not is_hollow_q:
+            mid_fill = np.array([[nx_q - rx_q * 0.65, ny_q], [nx_q + rx_q * 0.65, ny_q]], dtype=np.float64)
+            draw_calligraphic_polyline(canvas, mid_fill, color_rgb, max(1.1, sp * 0.56 * size_q), style, kind="notehead_square")
+        return
+
     forced = style.get("notehead_archetype")
     if forced in NOTEHEAD_ARCHETYPES:
         arch = str(forced)
@@ -939,13 +1069,21 @@ def draw_notehead(
     dur_slope = float(np.clip(resolve_ductus_param(style, "duration_head_scale_slope", 0.0), -0.22, 0.25))
     dur_scale = float(np.clip(1.0 + dur_slope * math.log2(raw_beats), 0.72, 1.28))
 
-    size_j = float(rng.uniform(0.90, 1.12)) * float(style.get("notehead_scale", 1.0)) * dur_scale
-    aspect = float(np.clip(style.get("notehead_aspect", 1.0), 0.25, 2.20))
+    # Correlated slant / size / aspect micro-drift
+    micro_z = float(rng.normal(0.0, 1.0))
+    size_raw = float(np.clip(rng.uniform(0.85, 1.18) + 0.02 * micro_z, 0.85, 1.18))
+    size_j = size_raw * float(style.get("notehead_scale", 1.0)) * dur_scale
+    aspect_drift = float(np.clip(1.0 + 0.035 * micro_z + float(rng.normal(0.0, 0.025)), 0.88, 1.14))
+    aspect = float(np.clip(float(style.get("notehead_aspect", 1.0)) * aspect_drift, 0.25, 2.20))
     fill_density = float(np.clip(style.get("notehead_fill_density", 1.0), 0.25, 1.50))
     rx_mult, ry_mult, stroke_mult = _notehead_aspect_scales(aspect)
     fill_w = 0.50 + 0.50 * fill_density  # 0.625 .. 1.25
 
-    base_angle = float(style.get("notehead_angle_deg", -30.0))
+    if "notehead_angle_deg" in style:
+        base_angle = float(style["notehead_angle_deg"]) + float(np.clip(1.2 * micro_z, -3.0, 3.0))
+    else:
+        slant_bias = float(style.get("slant_deg", 0.0)) * 0.25
+        base_angle = float(np.clip(rng.uniform(-42.0, -15.0) - slant_bias + 1.5 * micro_z, -42.0, -15.0))
     ox = float(rng.normal(0.0, 0.03 * sp))
     # Hard-clamp internal oy to ±0.025*sp so combined pitch-slop <= ±0.17*sp
     oy = float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
@@ -2643,10 +2781,20 @@ def draw_measure_repeat(
     style: dict,
     rng: np.random.Generator,
 ) -> None:
-    """Draw a hand-drawn 1-bar ('%', mrep-1) or 2-bar ('//', mrep-2) measure-repeat glyph."""
-    n_slashes = 2 if int(bars) >= 2 else 1
-    w_slash = max(1.4, sp * 0.24)
-    offsets = (-sp * 0.30, sp * 0.30) if n_slashes >= 2 else (0.0,)
+    """Draw a hand-drawn 1-bar ('%', mrep-1), 2-bar ('//' + '2', mrep-2), or 4-bar ('//' + '4', mrep-4) repeat."""
+    n_bars = max(1, int(bars))
+    n_slashes = 2 if n_bars >= 2 else 1
+    w_slash = max(1.4, sp * (0.25 if n_bars >= 4 else 0.24))
+    if n_bars >= 4:
+        offsets: Tuple[float, ...] = (-sp * 0.36, sp * 0.36)
+        dot_dx = sp * 0.96
+    elif n_bars >= 2:
+        offsets = (-sp * 0.30, sp * 0.30)
+        dot_dx = sp * 0.86
+    else:
+        offsets = (0.0,)
+        dot_dx = sp * 0.68
+
     for ox in offsets:
         pts = np.array(
             [
@@ -2657,11 +2805,28 @@ def draw_measure_repeat(
             dtype=np.float64,
         ) + rng.normal(0.0, sp * 0.035, size=(3, 2))
         draw_calligraphic_polyline(canvas, pts, color_rgb, w_slash, style, kind="beam")
+
     dot_r = max(1.3, sp * 0.24)
-    for dx, dy in ((-sp * 0.68, -sp * 0.45), (sp * 0.68, sp * 0.45)):
+    for dx, dy in ((-dot_dx, -sp * 0.45), (dot_dx, sp * 0.45)):
         jx = float(rng.normal(0.0, sp * 0.03))
         jy = float(rng.normal(0.0, sp * 0.03))
         draw_filled_blob(canvas, cx + dx + jx, cy + dy + jy, dot_r, dot_r, 0.0, color_rgb, style, hollow=False)
+
+    if n_bars >= 2:
+        # Handwritten numeral ("2", "4", etc.) centered above the staff so 2-bar and 4-bar repeats are distinct.
+        y_num = max(sp * 0.85, cy - sp * 2.65)
+        label = "4" if n_bars >= 4 else str(n_bars)
+        _draw_small_handwritten_text(
+            canvas,
+            label,
+            cx,
+            y_num,
+            sp * 0.56,
+            color_rgb,
+            style,
+            rng,
+            stroke_ratio=0.30,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -3035,3 +3200,504 @@ def draw_correction_scratch(
         ctrl = np.column_stack((xs, ys)) + rng.normal(0.0, 0.12 * sp, size=(n_zigs, 2))
         curve = _eval_catmull_rom(ctrl, samples_per_seg=6)
         draw_calligraphic_polyline(canvas, curve, color_rgb, stroke_w * 1.08, style, kind="correction")
+
+
+# ---------------------------------------------------------------------------
+# TAB & Chord-Box Handwritten Glyph Helpers
+# ---------------------------------------------------------------------------
+
+_SMALL_CHAR_STROKES: Dict[str, List[Tuple[bool, List[Tuple[float, float]]]]] = {
+    "0": [(True, [(0.0, -0.82), (-0.44, -0.34), (-0.42, 0.42), (0.0, 0.84), (0.44, 0.34), (0.42, -0.42), (0.0, -0.82)])],
+    "1": [(False, [(-0.20, -0.52), (0.04, -0.84), (0.02, 0.84)])],
+    "2": [(True, [(-0.40, -0.50), (-0.04, -0.84), (0.40, -0.60), (0.32, -0.06), (-0.44, 0.82), (0.46, 0.80)])],
+    "3": [(True, [(-0.36, -0.66), (0.10, -0.86), (0.40, -0.42), (-0.04, -0.02), (0.44, 0.42), (0.10, 0.86), (-0.42, 0.66)])],
+    "4": [(False, [(0.20, -0.84), (-0.44, 0.20), (0.46, 0.18)]), (False, [(0.20, -0.82), (0.16, 0.84)])],
+    "5": [(False, [(0.40, -0.82), (-0.32, -0.80), (-0.36, -0.08)]), (True, [(-0.36, -0.08), (0.24, -0.14), (0.44, 0.38), (0.06, 0.84), (-0.40, 0.66)])],
+    "6": [(True, [(0.30, -0.84), (-0.26, -0.42), (-0.44, 0.34), (-0.02, 0.84), (0.42, 0.44), (0.14, -0.06), (-0.36, 0.22)])],
+    "7": [(False, [(-0.42, -0.80), (0.42, -0.84), (-0.12, 0.84)])],
+    "8": [(True, [(0.02, -0.84), (-0.38, -0.46), (0.02, -0.04), (0.42, 0.42), (0.0, 0.84), (-0.42, 0.44), (-0.02, -0.02), (0.38, -0.46), (0.02, -0.84)])],
+    "9": [(True, [(0.32, -0.20), (0.02, -0.84), (-0.42, -0.44), (-0.02, 0.04), (0.36, -0.26), (0.20, 0.46), (-0.20, 0.84)])],
+    "H": [
+        (False, [(-0.42, -0.82), (-0.42, 0.82)]),
+        (False, [(0.42, -0.82), (0.42, 0.82)]),
+        (False, [(-0.40, -0.02), (0.40, -0.04)]),
+    ],
+    "P": [
+        (False, [(-0.38, -0.82), (-0.38, 0.82)]),
+        (True, [(-0.38, -0.80), (0.30, -0.78), (0.44, -0.36), (0.24, 0.06), (-0.36, 0.08)]),
+    ],
+    "O": [(True, [(0.0, -0.76), (-0.54, -0.28), (-0.52, 0.36), (0.0, 0.76), (0.54, 0.28), (0.52, -0.36), (0.0, -0.76)])],
+    "X": [
+        (False, [(-0.48, -0.68), (0.48, 0.68)]),
+        (False, [(-0.48, 0.68), (0.48, -0.68)]),
+    ],
+    "/": [(False, [(-0.36, 0.82), (0.36, -0.82)])],
+    "f": [
+        (True, [(0.36, -0.78), (0.04, -0.84), (-0.08, -0.20), (-0.12, 0.82)]),
+        (False, [(-0.36, -0.18), (0.30, -0.22)]),
+    ],
+    "u": [(True, [(-0.36, -0.34), (-0.34, 0.56), (0.0, 0.78), (0.34, 0.46), (0.36, -0.34), (0.38, 0.78)])],
+    "l": [(False, [(0.0, -0.84), (0.02, 0.82)])],
+    "r": [(True, [(-0.28, 0.76), (-0.24, -0.32), (0.06, -0.38), (0.34, -0.14)])],
+}
+
+
+def _draw_small_handwritten_char(
+    canvas: StrokeCanvas,
+    ch: str,
+    cx: float,
+    cy: float,
+    scale: float,
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+    stroke_ratio: float = 0.28,
+    sx: float = 1.0,
+    sy: float = 1.0,
+) -> None:
+    """Draw a single small calligraphic digit or letter centered at (cx, cy)."""
+    strokes = _SMALL_CHAR_STROKES.get(ch) or _SMALL_CHAR_STROKES.get(ch.upper()) or _SMALL_CHAR_STROKES.get(ch.lower())
+    if not strokes:
+        return
+    lw = max(0.8, scale * stroke_ratio)
+    local_style = dict(style)
+    local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), max(0.30, scale * 0.08))
+    local_style["tremor_px"] = min(float(style.get("tremor_px", 0.25)), max(0.15, scale * 0.04))
+    for smooth, raw in strokes:
+        pts = _transform_local(
+            np.asarray(raw, dtype=np.float64),
+            cx,
+            cy,
+            scale,
+            rng,
+            local_style,
+            jitter_sp=0.045,
+            scale_x_range=(0.92 * sx, 1.08 * sx),
+            scale_y_range=(0.92 * sy, 1.08 * sy),
+        )
+        path = _eval_catmull_rom(pts, 6) if (smooth and len(pts) >= 3) else pts
+        draw_calligraphic_polyline(canvas, path, color_rgb, lw, local_style, kind="text")
+
+
+def _draw_small_handwritten_text(
+    canvas: StrokeCanvas,
+    text: str,
+    cx: float,
+    cy: float,
+    scale: float,
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+    stroke_ratio: float = 0.28,
+    step_mult: float = 0.96,
+    sx: float = 1.0,
+) -> None:
+    """Draw a short string of small calligraphic characters centered at (cx, cy)."""
+    chars = list(str(text))
+    if not chars:
+        return
+    step = scale * step_mult
+    x0 = cx - 0.5 * step * (len(chars) - 1)
+    for i, ch in enumerate(chars):
+        if ch.isspace():
+            continue
+        _draw_small_handwritten_char(
+            canvas,
+            ch,
+            x0 + i * step,
+            cy + float(rng.normal(0.0, scale * 0.03)),
+            scale,
+            color_rgb,
+            style,
+            rng,
+            stroke_ratio=stroke_ratio,
+            sx=sx,
+        )
+
+
+def draw_fret_number(
+    canvas: StrokeCanvas,
+    fret: int,
+    cx: float,
+    cy: float,
+    sp: float,
+    color_rgb: RGBLike,
+    paper_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw a paper-colored knockout halo + calligraphic TAB fret number (0..24) with 2-digit kerning."""
+    fret_i = max(0, min(24, int(fret)))
+    text = str(fret_i)
+    n_dig = len(text)
+
+    # Paper-colored knockout halo clears the TAB string line directly behind the numeral.
+    halo_rx = sp * (0.44 if n_dig == 1 else 0.70)
+    halo_ry = sp * 0.42
+    halo_style = {
+        "stroke_opacity": 1.0,
+        "opacity": 1.0,
+        "ink_var": 0.0,
+        "ink_dropout": 0.0,
+        "grain_strength": 0.0,
+        "ink_pooling": 0.0,
+        "ink_granulation": 0.0,
+        "ink_feather": 0.0,
+        "ink_dip_period": 0,
+        "wobble_px": 0.25,
+        "tremor_px": 0.0,
+    }
+    draw_filled_blob(canvas, cx, cy, halo_rx, halo_ry, 0.0, paper_rgb, halo_style, hollow=False)
+
+    scale = sp * 0.41
+    if n_dig == 1:
+        _draw_small_handwritten_char(
+            canvas, text, cx, cy, scale, color_rgb, style, rng, stroke_ratio=0.32, sx=0.95
+        )
+    else:
+        # Tight 2-digit kerning for 10..24 (extra tuck when leading digit is '1').
+        kern = sp * (0.40 if text[0] == "1" else 0.46)
+        _draw_small_handwritten_char(
+            canvas, text[0], cx - 0.5 * kern, cy, scale * 0.96, color_rgb, style, rng, stroke_ratio=0.30, sx=0.84
+        )
+        _draw_small_handwritten_char(
+            canvas, text[1], cx + 0.5 * kern, cy, scale * 0.96, color_rgb, style, rng, stroke_ratio=0.30, sx=0.84
+        )
+
+
+def draw_hopo_arc(
+    canvas: StrokeCanvas,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    kind: str,
+    above: bool,
+    sp: float,
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw a compact hammer-on ('H') or pull-off ('P') slur arc with handwritten letter."""
+    dx = x1 - x0
+    dy = y1 - y0
+    span = math.hypot(dx, dy)
+    if span < 1.0:
+        return
+
+    sign = -1.0 if above else 1.0
+    arch_h = sign * max(0.45 * sp, min(1.40 * sp, 0.22 * span + 0.30 * sp)) * float(rng.uniform(0.88, 1.14))
+    p0 = np.array([x0 + rng.normal(0.0, 0.03 * sp), y0 + rng.normal(0.0, 0.03 * sp)], dtype=np.float64)
+    p3 = np.array([x1 + rng.normal(0.0, 0.03 * sp), y1 + rng.normal(0.0, 0.03 * sp)], dtype=np.float64)
+    p1 = p0 + np.array([dx * 0.28, dy * 0.28 + arch_h], dtype=np.float64)
+    p2 = p0 + np.array([dx * 0.72, dy * 0.72 + arch_h], dtype=np.float64)
+    curve = _eval_cubic(p0, p1, p2, p3, n=max(12, int(span / 4.5)))
+
+    thin_w = max(0.80, sp * float(style.get("slur_stroke_ratio", 0.13)))
+    local_style = dict(style)
+    local_style["taper_start"] = 0.22
+    local_style["taper_end"] = 0.22
+    draw_calligraphic_polyline(
+        canvas,
+        curve,
+        color_rgb,
+        thin_w,
+        local_style,
+        kind="slur",
+        width_profile=lambda t_arr: 0.72 + 0.80 * np.sin(math.pi * t_arr),
+    )
+
+    letter = "P" if str(kind).strip().lower().startswith("p") else "H"
+    apex_x = 0.5 * (x0 + x1) + float(rng.normal(0.0, 0.04 * sp))
+    apex_y = 0.5 * (y0 + y1) + 0.75 * arch_h + sign * (0.46 * sp)
+    _draw_small_handwritten_char(
+        canvas, letter, apex_x, apex_y, sp * 0.34, color_rgb, style, rng, stroke_ratio=0.30
+    )
+
+
+def draw_bend_arrow(
+    canvas: StrokeCanvas,
+    x: float,
+    y: float,
+    alter: float,
+    pre_bend: bool,
+    release: bool,
+    sp: float,
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw a handwritten TAB bend/pre-bend/release arrow + 'full' / '1/2' / '1/4' label."""
+    a = abs(float(alter))
+    if a >= 1.75:
+        label = "full"
+    elif a >= 0.75:
+        label = "1/2"
+    else:
+        label = "1/4"
+
+    lw = max(0.9, sp * 0.13)
+    bend_h = sp * (1.60 if a >= 1.5 else 1.35) * float(rng.uniform(0.92, 1.08))
+    bend_w = sp * 0.95 * float(rng.uniform(0.92, 1.08))
+
+    def _draw_arrowhead(tip_x: float, tip_y: float, pointing_up: bool) -> None:
+        ah = sp * 0.30
+        aw = sp * 0.22
+        sgn = 1.0 if pointing_up else -1.0
+        head = np.array(
+            [
+                [tip_x - aw, tip_y + sgn * ah],
+                [tip_x, tip_y],
+                [tip_x + aw, tip_y + sgn * ah],
+            ],
+            dtype=np.float64,
+        ) + rng.normal(0.0, sp * 0.02, size=(3, 2))
+        draw_calligraphic_polyline(canvas, head, color_rgb, lw * 1.05, style, kind="articulation")
+
+    if pre_bend:
+        # Vertical pre-bend stem rising from above the fret number
+        top_x = x + float(rng.normal(0.0, 0.03 * sp))
+        top_y = y - bend_h
+        stem = np.array([[x, y - 0.28 * sp], [top_x, top_y]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, stem, color_rgb, lw, style, kind="articulation")
+        _draw_arrowhead(top_x, top_y, pointing_up=True)
+        lbl_x, lbl_y = top_x, top_y - sp * 0.44
+        if release:
+            p0 = np.array([top_x, top_y], dtype=np.float64)
+            p1 = np.array([top_x + bend_w * 0.85, top_y + bend_h * 0.08], dtype=np.float64)
+            p2 = np.array([top_x + bend_w, y - 0.10 * sp], dtype=np.float64)
+            rel_curve = _eval_quad(p0, p1, p2, n=14)
+            draw_calligraphic_polyline(canvas, rel_curve, color_rgb, lw, style, kind="articulation")
+            _draw_arrowhead(float(p2[0]), float(p2[1]), pointing_up=False)
+    elif release:
+        # Curved downward release arc
+        p0 = np.array([x + 0.22 * sp, y - bend_h], dtype=np.float64)
+        p1 = np.array([x + 0.22 * sp + bend_w * 0.85, y - bend_h * 0.92], dtype=np.float64)
+        p2 = np.array([x + 0.22 * sp + bend_w, y - 0.06 * sp], dtype=np.float64)
+        rel_curve = _eval_quad(p0, p1, p2, n=14)
+        draw_calligraphic_polyline(canvas, rel_curve, color_rgb, lw, style, kind="articulation")
+        _draw_arrowhead(float(p2[0]), float(p2[1]), pointing_up=False)
+        lbl_x, lbl_y = float(p0[0] + bend_w * 0.35), float(p0[1] - sp * 0.42)
+    else:
+        # Standard curved upward bend arrow
+        p0 = np.array([x + 0.34 * sp, y], dtype=np.float64)
+        p1 = np.array([x + 0.34 * sp + bend_w * 0.88, y - bend_h * 0.08], dtype=np.float64)
+        p2 = np.array([x + 0.34 * sp + bend_w, y - bend_h], dtype=np.float64)
+        curve = _eval_quad(p0, p1, p2, n=14)
+        draw_calligraphic_polyline(canvas, curve, color_rgb, lw, style, kind="articulation")
+        _draw_arrowhead(float(p2[0]), float(p2[1]), pointing_up=True)
+        lbl_x, lbl_y = float(p2[0]), float(p2[1] - sp * 0.44)
+
+    _draw_small_handwritten_text(
+        canvas,
+        label,
+        lbl_x,
+        lbl_y,
+        sp * 0.30,
+        color_rgb,
+        style,
+        rng,
+        stroke_ratio=0.30,
+        step_mult=0.86,
+        sx=0.88,
+    )
+
+
+def _frame_get(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def draw_chord_frame(
+    canvas: StrokeCanvas,
+    frame: Any,
+    cx: float,
+    y_bottom: float,
+    sp: float,
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw a hand-drawn 4-6 string x 4-5 fret guitar/ukulele chord-box diagram.
+
+    Supports both dict and dataclass/object ``frame`` specifications with:
+      - ``strings`` / ``frame_strings`` (4..6, default 6)
+      - ``frets`` / ``frame_frets`` (4..5, default 4)
+      - ``first_fret`` / ``base_fret`` (int >= 1; 1 -> heavy double nut, >1 -> '3fr'/'5fr' label)
+      - ``notes`` / ``frame_notes`` (iterable of note dicts/objects with ``string``, ``fret``, optional ``barre``)
+      - optional ``open_strings``, ``muted_strings``, ``barres``
+    """
+    n_strings = int(
+        np.clip(
+            _frame_get(frame, "strings", _frame_get(frame, "frame_strings", 6)) or 6,
+            4,
+            6,
+        )
+    )
+    n_frets = int(
+        np.clip(
+            _frame_get(frame, "frets", _frame_get(frame, "frame_frets", 4)) or 4,
+            4,
+            5,
+        )
+    )
+    first_fret = max(
+        1,
+        int(_frame_get(frame, "first_fret", _frame_get(frame, "base_fret", 1)) or 1),
+    )
+
+    col_step = sp * 0.42
+    row_step = sp * 0.50
+    grid_w = (n_strings - 1) * col_step
+    grid_h = n_frets * row_step
+    x_left = cx - 0.5 * grid_w
+    y_top = y_bottom - grid_h
+
+    grid_w_px = max(0.8, sp * 0.085)
+    grid_style = dict(style)
+    grid_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), max(0.35, sp * 0.035))
+    grid_style["tremor_px"] = min(float(style.get("tremor_px", 0.25)), max(0.15, sp * 0.018))
+
+    # Vertical string lines (col 0 = lowest string n_strings, col n_strings-1 = highest string 1)
+    for col in range(n_strings):
+        sx_i = x_left + col * col_step
+        pts = np.array(
+            [[sx_i, y_top], [sx_i + rng.normal(0.0, sp * 0.015), 0.5 * (y_top + y_bottom)], [sx_i, y_bottom]],
+            dtype=np.float64,
+        )
+        draw_calligraphic_polyline(canvas, pts, color_rgb, grid_w_px, grid_style, kind="barline")
+
+    # Horizontal fret lines
+    for row in range(n_frets + 1):
+        fy_i = y_top + row * row_step
+        pts = np.array(
+            [[x_left, fy_i], [cx, fy_i + rng.normal(0.0, sp * 0.015)], [x_left + grid_w, fy_i]],
+            dtype=np.float64,
+        )
+        draw_calligraphic_polyline(canvas, pts, color_rgb, grid_w_px, grid_style, kind="barline")
+
+    # Heavy double nut at top for open position, or '{first_fret}fr' numeral for higher positions
+    if first_fret <= 1:
+        nut_w = max(1.6, sp * 0.22)
+        nut1 = np.array([[x_left - sp * 0.04, y_top], [x_left + grid_w + sp * 0.04, y_top]], dtype=np.float64)
+        nut2 = np.array(
+            [[x_left - sp * 0.04, y_top - sp * 0.12], [x_left + grid_w + sp * 0.04, y_top - sp * 0.12]],
+            dtype=np.float64,
+        )
+        draw_calligraphic_polyline(canvas, nut1, color_rgb, nut_w, grid_style, kind="beam")
+        draw_calligraphic_polyline(canvas, nut2, color_rgb, nut_w * 0.72, grid_style, kind="beam")
+    else:
+        _draw_small_handwritten_text(
+            canvas,
+            f"{first_fret}fr",
+            x_left - sp * 0.68,
+            y_top + 0.5 * row_step,
+            sp * 0.30,
+            color_rgb,
+            style,
+            rng,
+            stroke_ratio=0.30,
+            step_mult=0.88,
+            sx=0.90,
+        )
+
+    # Collect open, muted, fretted dots, and barres
+    open_cols: set[int] = set()
+    muted_cols: set[int] = set()
+    dots: List[Tuple[int, int]] = []
+    barre_starts: Dict[int, List[int]] = {}
+    barre_stops: Dict[int, List[int]] = {}
+
+    for s_idx in (_frame_get(frame, "open_strings") or ()):
+        s_i = int(s_idx)
+        if 1 <= s_i <= n_strings:
+            open_cols.add(n_strings - s_i)
+    for s_idx in (_frame_get(frame, "muted_strings") or ()):
+        s_i = int(s_idx)
+        if 1 <= s_i <= n_strings:
+            muted_cols.add(n_strings - s_i)
+
+    raw_notes = _frame_get(frame, "notes", _frame_get(frame, "frame_notes", ())) or ()
+    for note in raw_notes:
+        s_raw = _frame_get(note, "string", None)
+        if s_raw is None:
+            continue
+        s_i = int(s_raw)
+        if not (1 <= s_i <= n_strings):
+            continue
+        col = n_strings - s_i
+        if bool(_frame_get(note, "muted", False)):
+            muted_cols.add(col)
+            continue
+        if bool(_frame_get(note, "open", False)):
+            open_cols.add(col)
+            continue
+        fret_val = _frame_get(note, "fret", None)
+        if fret_val is None or str(fret_val).strip().lower() in ("x", "mute", "muted", "-1"):
+            muted_cols.add(col)
+            continue
+        f_i = int(fret_val)
+        if f_i < 0:
+            muted_cols.add(col)
+        elif f_i == 0:
+            open_cols.add(col)
+        else:
+            rel_f = (f_i - first_fret + 1) if (first_fret > 1 and f_i >= first_fret) else f_i
+            if 1 <= rel_f <= n_frets:
+                dots.append((col, rel_f))
+                barre_tag = str(_frame_get(note, "barre", "") or "").strip().lower()
+                if barre_tag == "start":
+                    barre_starts.setdefault(rel_f, []).append(col)
+                elif barre_tag == "stop":
+                    barre_stops.setdefault(rel_f, []).append(col)
+
+    # Open 'O' and muted 'X' markers above nut
+    y_mark = y_top - sp * 0.42
+    for col in sorted(open_cols):
+        _draw_small_handwritten_char(
+            canvas, "O", x_left + col * col_step, y_mark, sp * 0.24, color_rgb, style, rng, stroke_ratio=0.34
+        )
+    for col in sorted(muted_cols):
+        _draw_small_handwritten_char(
+            canvas, "X", x_left + col * col_step, y_mark, sp * 0.24, color_rgb, style, rng, stroke_ratio=0.34
+        )
+
+    # Finger dots
+    dot_r = max(1.4, sp * 0.165)
+    for col, rel_f in dots:
+        dx_c = x_left + col * col_step + float(rng.normal(0.0, sp * 0.015))
+        dy_c = y_top + (rel_f - 0.5) * row_step + float(rng.normal(0.0, sp * 0.015))
+        draw_filled_blob(canvas, dx_c, dy_c, dot_r, dot_r * 0.96, 0.0, color_rgb, style, hollow=False)
+
+    # Barre arcs (from explicit `barres` list or `barre="start"/"stop"` tags)
+    barre_spans: List[Tuple[int, int, int]] = []
+    for rel_f, cols_s in barre_starts.items():
+        cols_e = barre_stops.get(rel_f, [])
+        all_c = cols_s + cols_e
+        if len(all_c) >= 2:
+            barre_spans.append((rel_f, min(all_c), max(all_c)))
+    for b_spec in (_frame_get(frame, "barres") or ()):
+        if isinstance(b_spec, (tuple, list)) and len(b_spec) >= 3:
+            b_fret, s0, s1 = int(b_spec[0]), int(b_spec[1]), int(b_spec[2])
+        else:
+            b_fret = int(_frame_get(b_spec, "fret", 1) or 1)
+            s0 = int(_frame_get(b_spec, "from_string", _frame_get(b_spec, "start_string", n_strings)) or n_strings)
+            s1 = int(_frame_get(b_spec, "to_string", _frame_get(b_spec, "end_string", 1)) or 1)
+        rel_f = (b_fret - first_fret + 1) if (first_fret > 1 and b_fret >= first_fret) else b_fret
+        c0 = int(np.clip(n_strings - s0, 0, n_strings - 1))
+        c1 = int(np.clip(n_strings - s1, 0, n_strings - 1))
+        if 1 <= rel_f <= n_frets and c0 != c1:
+            barre_spans.append((rel_f, min(c0, c1), max(c0, c1)))
+
+    for rel_f, c_lo, c_hi in barre_spans:
+        bx0 = x_left + c_lo * col_step
+        bx1 = x_left + c_hi * col_step
+        by = y_top + (rel_f - 0.5) * row_step
+        arc = _eval_quad(
+            np.array([bx0, by], dtype=np.float64),
+            np.array([0.5 * (bx0 + bx1), by - sp * 0.24], dtype=np.float64),
+            np.array([bx1, by], dtype=np.float64),
+            n=14,
+        )
+        draw_calligraphic_polyline(canvas, arc, color_rgb, max(1.3, sp * 0.18), style, kind="slur")

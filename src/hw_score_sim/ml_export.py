@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import tempfile
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,36 +57,173 @@ HW_META_SUBERAS: Tuple[str, ...] = (
 )
 
 
+def _nfc(val: Any) -> str:
+    """Normalize string value to Unicode NFC (VARIANCE.md v4 §1.4)."""
+    return unicodedata.normalize("NFC", str(val))
+
+
+def _nfc_deep(obj: Any) -> Any:
+    """Recursively normalize all strings inside dicts/lists/tuples to Unicode NFC."""
+    if isinstance(obj, str):
+        return unicodedata.normalize("NFC", obj)
+    if isinstance(obj, dict):
+        return {unicodedata.normalize("NFC", str(k)): _nfc_deep(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_nfc_deep(v) for v in obj]
+    if isinstance(obj, tuple):
+        return tuple(_nfc_deep(v) for v in obj)
+    return obj
+
+
+def _infer_paper_tone(meta: Dict[str, Any], st: Dict[str, Any], substrate: str) -> str:
+    explicit = st.get("paper_tone") or meta.get("paper_tone")
+    if explicit and str(explicit).strip():
+        return str(explicit).strip()
+    sepia = str(meta.get("sepia_mode") or "").strip().lower()
+    if sepia and sepia != "none":
+        return sepia
+    rgb = st.get("paper_rgb")
+    if isinstance(rgb, (list, tuple)) and len(rgb) >= 3:
+        try:
+            r, g, b = float(rgb[0]), float(rgb[1]), float(rgb[2])
+            if max(r, g, b) > 1.5:
+                r, g, b = r / 255.0, g / 255.0, b / 255.0
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            warm = r - b
+            if lum < 0.35:
+                return "dark"
+            if lum >= 0.94 and abs(warm) < 0.04:
+                return "bright_white"
+            if warm >= 0.12:
+                return "aged_sepia"
+            if warm >= 0.04:
+                return "warm_cream"
+            return "off_white"
+        except (TypeError, ValueError):
+            pass
+    sub_l = substrate.lower()
+    if any(k in sub_l for k in ("bright_white", "tablet_white", "white")):
+        return "bright_white"
+    if any(k in sub_l for k in ("dark",)):
+        return "dark"
+    if any(k in sub_l for k in ("sepia", "aged", "parchment", "rag", "manila", "fox")):
+        return "aged_sepia"
+    if any(k in sub_l for k in ("cream", "ivory", "buff")):
+        return "warm_cream"
+    if any(k in sub_l for k in ("eink", "photocopy", "gray", "grey")):
+        return "cool_gray"
+    return "unknown"
+
+
+def _infer_implement(
+    meta: Dict[str, Any],
+    st: Dict[str, Any],
+    preset: str,
+    is_tablet: bool,
+    era_val: str,
+) -> str:
+    explicit = st.get("implement") or meta.get("implement")
+    if explicit and str(explicit).strip() and str(explicit).strip().lower() != "unknown":
+        return str(explicit).strip()
+    if is_tablet:
+        return "tablet_stylus"
+    hint = f"{preset} {st.get('name') or ''} {meta.get('style') or ''} {st.get('description') or ''}".lower()
+    if "pencil" in hint or "graphite" in hint or "2b" in hint or "hb" in hint:
+        return "pencil_hb"
+    if "ballpoint" in hint or "bic" in hint:
+        return "ballpoint"
+    if "gel" in hint:
+        return "gel_pen"
+    if "sharpie" in hint or "chisel" in hint or "marker" in hint:
+        return "chisel_marker"
+    if "fineliner" in hint or "felt" in hint or "jazz" in hint or "copyist" in hint:
+        return "fineliner"
+    if "fountain" in hint:
+        return "fountain_pen"
+    if "quill" in hint or "iron_gall" in hint or "iron-gall" in hint or era_val == "<=18c":
+        return "quill_or_nib"
+    if "dip" in hint or "nib" in hint or era_val == "19c":
+        return "dip_nib"
+    return "unknown"
+
+
 def build_hw_meta(
     meta: Dict[str, Any],
     style_dict: Optional[Dict[str, Any]] = None,
+    photo_profile: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Build structured `hw_meta` provenance dict for every exported manifest row."""
-    st = style_dict if isinstance(style_dict, dict) else (meta.get("style_metadata") or {})
+    """Build structured `hw_meta` provenance dict (VARIANCE.md v4 §6.2) for every exported row."""
+    st = (
+        style_dict
+        if (isinstance(style_dict, dict) and len(style_dict) > 0)
+        else (meta.get("style_metadata") if isinstance(meta.get("style_metadata"), dict) else {})
+    )
     preset = str(st.get("modern_preset") or st.get("name") or meta.get("style") or "unknown")
     is_tablet = bool(st.get("is_tablet_stylus", False) or preset == "modern_tablet_stylus")
-    substrate = str(st.get("substrate") or st.get("paper_type") or ("tablet_white" if is_tablet else "unknown"))
-    binding = str(st.get("paper_binding_mode") or "none")
-    implement = str(st.get("implement") or ("tablet_stylus" if is_tablet else "quill_or_nib"))
+    substrate = str(
+        st.get("substrate")
+        or st.get("paper_type")
+        or ("tablet_white" if is_tablet else "unknown")
+    )
+    binding = str(st.get("paper_binding_mode") or st.get("binding") or meta.get("binding") or "none")
+
+    era_val = normalize_canonical_era(meta.get("era") or st.get("era"), st)
+    if era_val == "unknown":
+        # Check style name/description/tags for archival or historical cues before giving up
+        era_hint = f"{preset} {st.get('name') or ''} {st.get('description') or ''} {' '.join(str(t) for t in (st.get('tags') or []))}"
+        era_val = normalize_canonical_era(era_hint, st)
+
+    implement = _infer_implement(meta, st, preset, is_tablet, era_val)
+    paper_tone = _infer_paper_tone(meta, st, substrate)
 
     raw_subera = str(st.get("subera") or "").strip()
+    raw_era_bucket = str(st.get("era_bucket") or "").strip()
     if raw_subera in HW_META_SUBERAS:
         subera = raw_subera
-    else:
-        era_val = normalize_canonical_era(meta.get("era") or st.get("era"), st)
-        if era_val == "<=18c":
-            subera = "historical_le18c"
-        elif era_val == "19c":
-            subera = "historical_19c"
-        elif era_val == "20c_21c":
-            if is_tablet or substrate in ("bright_white", "tablet_white", "eink_gray", "tablet_dark", "photocopy_gray", "spiral_notebook"):
-                subera = "contemporary_1960_2026"
-            elif preset in ("modern_pencil_hb", "modern_fineliner_jazz") and substrate in ("cream_manuscript", "aged_manila"):
-                subera = "early_20c_1900_1959"
-            else:
-                subera = "contemporary_1960_2026"
+    elif raw_era_bucket in ("<=18c", "19c", "early_20c_1900_1959", "contemporary_1960_2026"):
+        subera = {
+            "<=18c": "historical_le18c",
+            "19c": "historical_19c",
+            "early_20c_1900_1959": "early_20c_1900_1959",
+            "contemporary_1960_2026": "contemporary_1960_2026",
+        }[raw_era_bucket]
+    elif era_val == "<=18c":
+        subera = "historical_le18c"
+    elif era_val == "19c":
+        subera = "historical_19c"
+    elif era_val == "20c_21c":
+        if is_tablet or substrate in (
+            "bright_white",
+            "tablet_white",
+            "eink_gray",
+            "tablet_dark",
+            "photocopy_gray",
+            "spiral_notebook",
+            "lined_notebook",
+            "grid_notebook",
+        ):
+            subera = "contemporary_1960_2026"
+        elif preset in ("modern_pencil_hb", "modern_fineliner_jazz") and substrate in (
+            "cream_manuscript",
+            "aged_manila",
+        ):
+            subera = "early_20c_1900_1959"
+        elif any(k in preset.lower() for k in ("early_20c", "1900", "archival", "vintage")):
+            subera = "early_20c_1900_1959"
         else:
-            subera = "historical_19c" if bool(meta.get("historical_era", False)) else "contemporary_1960_2026"
+            subera = "contemporary_1960_2026"
+    else:
+        if bool(meta.get("historical_era", False)) or bool(meta.get("historical_clean", False)):
+            subera = "historical_19c"
+        else:
+            subera = "unknown"
+
+    era_bucket = {
+        "historical_le18c": "<=18c",
+        "historical_19c": "19c",
+        "early_20c_1900_1959": "early_20c_1900_1959",
+        "contemporary_1960_2026": "contemporary_1960_2026",
+    }.get(subera, "unknown")
 
     marks = meta.get("manuscript_marks") or []
     has_rehearsal_marks = bool(
@@ -93,15 +231,67 @@ def build_hw_meta(
         or float(st.get("rehearsal_graphics_density", 0.0) or 0.0) > 0.0
     )
 
-    return {
-        "subera": subera,
-        "preset": preset,
-        "implement": implement,
-        "substrate": substrate,
-        "binding": binding,
-        "has_rehearsal_marks": has_rehearsal_marks,
-        "is_tablet_stylus": is_tablet,
-    }
+    nib_raw = st.get("nib_width_px")
+    if nib_raw is not None:
+        nib_width_px = round(float(nib_raw), 2)
+    else:
+        nib_width_px = round(float(st.get("stroke_scale", 1.0) or 1.0) * 2.0, 2)
+
+    slant_deg = round(float(st.get("slant_deg", 0.0) or 0.0), 2)
+    scribe_id = str(st.get("scribe_id") or st.get("name") or meta.get("style") or preset or "unknown")
+
+    l3_counts = meta.get("layer3_counts") if isinstance(meta.get("layer3_counts"), dict) else {}
+    has_harm = bool(
+        meta.get("has_harm", False)
+        or int(l3_counts.get("harmonies", 0) or 0) > 0
+        or int(l3_counts.get("harmony", 0) or 0) > 0
+        or str(meta.get("purpose") or "") == "lead_sheet"
+    )
+    has_chord_frame = bool(
+        meta.get("has_chord_frame", False)
+        or int(l3_counts.get("chord_frames", 0) or 0) > 0
+        or int(l3_counts.get("frames", 0) or 0) > 0
+    )
+    has_verso_bleed = bool(
+        float(meta.get("verso_bleed_alpha") or 0.0) > 0.0
+        or float(st.get("bleed_through", 0.0) or 0.0) > 0.0
+    )
+    font_family = str(
+        st.get("font_family")
+        or meta.get("l3_script_style")
+        or st.get("l3_script_style")
+        or "handwritten"
+    )
+    eff_photo_profile = (
+        str(photo_profile)
+        if photo_profile is not None
+        else (str(meta.get("photo_profile")) if meta.get("photo_profile") else "none")
+    )
+
+    return _nfc_deep(
+        {
+            # 12 VARIANCE.md v4 §6.2 canonical keys
+            "era_bucket": era_bucket,
+            "substrate": substrate,
+            "paper_tone": paper_tone,
+            "binding": binding,
+            "implement": implement,
+            "nib_width_px": nib_width_px,
+            "slant_deg": slant_deg,
+            "scribe_id": scribe_id,
+            "has_harm": has_harm,
+            "is_tablet_stylus": is_tablet,
+            "font_family": font_family,
+            "photo_profile": eff_photo_profile,
+            # Additional structural provenance flags
+            "has_verso_bleed": has_verso_bleed,
+            "has_chord_frame": has_chord_frame,
+            # Backwards-compatibility keys
+            "subera": subera,
+            "preset": preset,
+            "has_rehearsal_marks": has_rehearsal_marks,
+        }
+    )
 
 
 def normalize_canonical_era(
@@ -138,7 +328,9 @@ def infer_instrumentation_tier(num_staves: int) -> str:
         return "T3_keyboard"
     if n == 4:
         return "T4_quartet_satb"
-    return "T5_vocal_ensemble"
+    if n <= 7:
+        return "T5_ensemble"
+    return "T6_large_band_orch"
 
 
 def _infer_purpose(parsed_score: ParsedScore, num_staves: int) -> str:
@@ -177,6 +369,7 @@ def to_canonical_row(
     capture: Optional[str] = None,
     style_label: Optional[str] = None,
     purpose: Optional[str] = None,
+    photo_profile: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build a VARIANCE.md §6.2 14-field Canonical Row Schema dict from a RenderSample or meta."""
     meta = _unwrap_meta(meta_or_sample)
@@ -203,8 +396,8 @@ def to_canonical_row(
     xml_sha = existing.get("xml_ref", {}).get("sha256") if isinstance(existing.get("xml_ref"), dict) else meta.get("xml_sha256")
     xml_ref: Optional[Dict[str, Any]] = (
         {
-            "sha256": str(xml_sha),
-            "xml_entry": Path(src).name if (src and not src.startswith("<")) else "inline.musicxml",
+            "sha256": _nfc(xml_sha),
+            "xml_entry": _nfc(Path(src).name if (src and not src.startswith("<")) else "inline.musicxml"),
             "page": [1, 1],
             "measures": measures_ranges,
         }
@@ -213,27 +406,40 @@ def to_canonical_row(
     )
 
     eff_layer_mask = int(layer_mask) if layer_mask is not None else int(existing.get("layer_mask", 15))
-    eff_domain = str(domain) if domain is not None else str(existing.get("domain") or "hw_sim")
-    eff_license = str(license_id) if license_id is not None else str(existing.get("license") or "CC0-1.0")
-    eff_capture = str(capture) if capture is not None else str(existing.get("capture") or "clean")
+    eff_domain = _nfc(domain if domain is not None else existing.get("domain") or "hw_sim")
+    eff_license = _nfc(license_id if license_id is not None else existing.get("license") or "CC0-1.0")
+    eff_capture = _nfc(capture if capture is not None else existing.get("capture") or "clean")
 
-    hw_meta = existing.get("hw_meta") if isinstance(existing.get("hw_meta"), dict) else build_hw_meta(meta, style_meta)
+    if isinstance(existing.get("hw_meta"), dict):
+        hw_meta = dict(existing["hw_meta"])
+        if photo_profile is not None:
+            hw_meta["photo_profile"] = _nfc(photo_profile)
+        hw_meta = _nfc_deep(hw_meta)
+    else:
+        hw_meta = build_hw_meta(meta, style_meta, photo_profile=photo_profile)
+
+    eff_bekerns = [_nfc(b) for b in (bekerns if bekerns is not None else existing.get("bekerns", []))]
+    eff_purpose = _nfc(
+        purpose
+        if purpose is not None
+        else existing.get("purpose") or meta.get("purpose") or "solo_piano"
+    )
 
     return {
-        "image": str(image_path if image_path is not None else existing.get("image") or meta.get("file_name") or ""),
-        "bekerns": list(bekerns) if bekerns is not None else list(existing.get("bekerns", [])),
+        "image": _nfc(image_path if image_path is not None else existing.get("image") or meta.get("file_name") or ""),
+        "bekerns": eff_bekerns,
         "layer_mask": eff_layer_mask,
         "domain": eff_domain,
         "license": eff_license,
-        "source_id": str(source_id),
+        "source_id": _nfc(source_id),
         "xml_ref": xml_ref,
-        "generator": f"hw-score-sim@{pkg_ver}",
+        "generator": _nfc(f"hw-score-sim@{pkg_ver}"),
         "capture": eff_capture,
-        "era": era_val,
-        "style": str(style_label if style_label is not None else existing.get("style") or meta.get("style") or "unknown"),
-        "purpose": str(purpose if purpose is not None else existing.get("purpose") or "solo_piano"),
-        "tier": str(existing.get("tier") or infer_instrumentation_tier(num_staves)),
-        "orientation": orientation,
+        "era": _nfc(era_val),
+        "style": _nfc(style_label if style_label is not None else existing.get("style") or meta.get("style") or "unknown"),
+        "purpose": eff_purpose,
+        "tier": _nfc(existing.get("tier") or infer_instrumentation_tier(num_staves)),
+        "orientation": _nfc(orientation),
         "hw_meta": dict(hw_meta),
     }
 
@@ -376,11 +582,18 @@ def _style_hash(style_dict: Dict[str, Any]) -> str:
 def _extract_style_metadata(style_dict: Dict[str, Any], display_name: str) -> Dict[str, Any]:
     keys = (
         "era",
+        "era_bucket",
         "subera",
         "modern_preset",
         "implement",
         "substrate",
+        "paper_tone",
         "paper_binding_mode",
+        "binding",
+        "nib_width_px",
+        "scribe_id",
+        "font_family",
+        "l3_script_style",
         "rehearsal_graphics_density",
         "is_tablet_stylus",
         "description",
@@ -490,7 +703,7 @@ def render_sample(
     seed: int = 42,
     page_w: int = 1650,
     page_h: int = 2200,
-    max_parts: int = 12,
+    max_parts: int = 24,
     include_musicxml: bool = True,
     clean_paper: bool = False,
     historical_clean: bool = False,
@@ -607,12 +820,16 @@ def render_sample(
             if include_musicxml and not is_blank and m_end > m_start:
                 mxml_index = len(musicxml_systems)
                 slice_path = work_tmp_dir / f"sys_{int(sys_dict.get('system_index', mxml_index)):03d}.musicxml"
+                sys_part_indices: Optional[List[int]] = None
+                if enriched_staves and all("part_index" in st for st in enriched_staves):
+                    sys_part_indices = [int(st["part_index"]) for st in enriched_staves]
                 export_score_to_musicxml(
                     parsed_score,
                     slice_path,
                     measure_range=(m_start, m_end),
                     max_parts=int(max_parts),
                     style=resolved_style,
+                    part_indices=sys_part_indices,
                 )
                 musicxml_systems.append(slice_path.read_text(encoding="utf-8"))
 
@@ -635,6 +852,17 @@ def render_sample(
     inferred_tier = infer_instrumentation_tier(eff_num_staves)
     canonical_era = normalize_canonical_era(resolved_style.get("era"), resolved_style)
     orientation = "landscape" if int(page_w) > int(page_h) else "portrait"
+    has_harm_score = any(
+        bool(getattr(m, "harmonies", None))
+        for p in parsed_score.parts[: int(max_parts)]
+        for m in p.measures
+    )
+    has_chord_frame_score = any(
+        getattr(h, "frame", None) is not None
+        for p in parsed_score.parts[: int(max_parts)]
+        for m in p.measures
+        for h in getattr(m, "harmonies", ())
+    )
 
     try:
         from . import __version__ as pkg_version
@@ -669,6 +897,8 @@ def render_sample(
         "purpose": inferred_purpose,
         "l3_script_style": str(raw_gt.get("l3_script_style", "modern_mixed")),
         "layer3_counts": dict(raw_gt.get("layer3_counts", {})),
+        "has_harm": bool(has_harm_score),
+        "has_chord_frame": bool(has_chord_frame_score),
         "total_measures": total_measures,
         "rendered_measures": max_measure_end,
         "truncated": truncated,
@@ -1039,7 +1269,7 @@ class HandwrittenScoreDataset:
         seed: int = 42,
         page_w: int = 1650,
         page_h: int = 2200,
-        max_parts: int = 12,
+        max_parts: int = 24,
         modern_era_ratio: float = 0.55,
         include_musicxml: bool = True,
         return_tensors: bool = False,
@@ -1118,7 +1348,7 @@ def to_hf_generator(
     seed: int = 42,
     page_w: int = 1650,
     page_h: int = 2200,
-    max_parts: int = 12,
+    max_parts: int = 24,
     modern_era_ratio: float = 0.55,
     include_musicxml: bool = True,
     include_coco: bool = False,

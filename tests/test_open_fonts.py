@@ -74,7 +74,12 @@ def test_cyrillic_and_greek_prefer_bundled_ofl_fonts() -> None:
 
     grk = unicode_text.resolve_font_for_char("Ω", "greek")
     assert grk is not None
-    assert Path(grk[0]).name.lower() in ("patrickhand-regular.ttf", "reeniebeanie-regular.ttf")
+    assert Path(grk[0]).name.lower() in (
+        "gfsdidot-regular.ttf",
+        "gentiumplus-regular.ttf",
+        "patrickhand-regular.ttf",
+        "reeniebeanie-regular.ttf",
+    )
     assert unicode_text.is_open_font_path(grk[0])
 
 

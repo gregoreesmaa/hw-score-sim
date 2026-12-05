@@ -265,12 +265,18 @@ class StrokeCanvas:
         pos = self._stroke_count % period
         self._stroke_count += 1
         frac = pos / float(max(period - 1, 1))
-        # Fresh-dip surge -> smooth depletion -> abrupt re-dip sawtooth
+        # Smooth C1 fresh-dip surge -> gradual depletion -> re-dip reload
         if frac < 0.15:
-            opacity_mult = 1.08 - 0.53 * frac
+            u = frac / 0.15
+            opacity_mult = 1.08 - 0.08 * (u * u * (3.0 - 2.0 * u))
         else:
-            opacity_mult = 1.0 - 0.34 * ((frac - 0.15) / 0.85)
-        extra_dropout = 0.0 if frac < 0.35 else 0.22 * ((frac - 0.35) / 0.65)
+            u = (frac - 0.15) / 0.85
+            opacity_mult = 1.0 - 0.34 * (u * u * (3.0 - 2.0 * u))
+        if frac <= 0.35:
+            extra_dropout = 0.0
+        else:
+            v = (frac - 0.35) / 0.65
+            extra_dropout = 0.22 * (v * v * (3.0 - 2.0 * v))
         return float(opacity_mult), float(extra_dropout)
 
     def get_tooth_patch(self, x0: int, y0: int, x1: int, y1: int) -> np.ndarray:

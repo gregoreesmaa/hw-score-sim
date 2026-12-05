@@ -246,7 +246,7 @@ def test_safe_non_text_rehearsal_marks_and_hw_meta_export(tmp_path: Path) -> Non
         "is_tablet_stylus",
     }
     hw_meta = sample_reh.meta["canonical_row"]["hw_meta"]
-    assert set(hw_meta.keys()) == required_hw_meta_keys
+    assert required_hw_meta_keys.issubset(set(hw_meta.keys()))
     assert hw_meta["subera"] in ml_export.HW_META_SUBERAS
     assert hw_meta["preset"] == "modern_rehearsal_annotated"
     assert hw_meta["implement"] == "ink_with_rehearsal_crayon"

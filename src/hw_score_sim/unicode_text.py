@@ -16,6 +16,7 @@ Provides:
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import struct
@@ -157,8 +158,7 @@ def segment_text_runs(text: str) -> List[Tuple[str, str]]:
 # ---------------------------------------------------------------------------
 
 _CMAP_CACHE: Dict[Tuple[str, int], FrozenSet[int]] = {}
-_FONT_INDEX_CACHE: Optional[Dict[str, str]] = None
-_OPEN_FONT_INDEX_CACHE: Optional[Dict[str, str]] = None
+_FONT_INDEX_CACHE: Dict[Tuple[bool, str], Dict[str, str]] = {}
 _PIL_FONT_CACHE: Dict[Tuple[str, int, int], ImageFont.FreeTypeFont] = {}
 _HAS_RAQM: Optional[bool] = None
 
@@ -196,16 +196,27 @@ def is_strict_open_fonts(strict_open_fonts: Optional[bool] = None) -> bool:
 
 
 def _bundled_open_font_dirs() -> List[Path]:
-    """Return bundled SIL OFL 1.1 font directory and optional user override dir."""
+    """Return bundled SIL OFL 1.1 font directory and optional ``os.pathsep``-separated override dirs."""
     dirs: List[Path] = []
+    seen: set[Path] = set()
     env_dir = os.environ.get("HWSIM_OPEN_FONTS_DIR", "").strip()
     if env_dir:
-        p = Path(env_dir)
-        if p.is_dir():
-            dirs.append(p)
+        for raw_part in env_dir.split(os.pathsep):
+            part = raw_part.strip()
+            if not part:
+                continue
+            p = Path(part)
+            if p.is_dir():
+                res = p.resolve()
+                if res not in seen:
+                    seen.add(res)
+                    dirs.append(p)
     bundled = Path(__file__).resolve().parent / "fonts_ofl"
     if bundled.is_dir():
-        dirs.append(bundled)
+        res = bundled.resolve()
+        if res not in seen:
+            seen.add(res)
+            dirs.append(bundled)
     return dirs
 
 
@@ -378,21 +389,20 @@ def _system_font_dirs() -> List[Path]:
 def _get_font_file_index(*, strict_open_fonts: Optional[bool] = None) -> Dict[str, str]:
     """Build a lowercase basename -> full path index of bundled SIL OFL and system fonts.
 
-    Bundled SIL OFL 1.1 fonts (``fonts_ofl/``) are indexed first so they always take
-    precedence over OS system fonts. When ``strict_open_fonts`` is active (argument or
-    ``HWSIM_STRICT_OPEN_FONTS=1``), proprietary Windows/macOS fonts are excluded.
+    Bundled SIL OFL 1.1 fonts (``fonts_ofl/``) and ``HWSIM_OPEN_FONTS_DIR`` are indexed
+    first so they always take precedence over OS system fonts. When ``strict_open_fonts``
+    is active (argument or ``HWSIM_STRICT_OPEN_FONTS=1``), proprietary Windows/macOS fonts
+    are excluded.
     """
-    global _FONT_INDEX_CACHE, _OPEN_FONT_INDEX_CACHE
     strict = is_strict_open_fonts(strict_open_fonts)
-    if strict:
-        if _OPEN_FONT_INDEX_CACHE is not None:
-            return _OPEN_FONT_INDEX_CACHE
-    else:
-        if _FONT_INDEX_CACHE is not None:
-            return _FONT_INDEX_CACHE
+    env_key = os.environ.get("HWSIM_OPEN_FONTS_DIR", "").strip()
+    cache_key = (strict, env_key)
+    cached = _FONT_INDEX_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     idx: Dict[str, str] = {}
-    # 1. Bundled SIL OFL 1.1 fonts (always first)
+    # 1. Bundled & user-injected SIL OFL 1.1 fonts (always first)
     for root_dir in _bundled_open_font_dirs():
         try:
             for dirpath, _, filenames in os.walk(root_dir):
@@ -417,15 +427,27 @@ def _get_font_file_index(*, strict_open_fonts: Optional[bool] = None) -> Dict[st
         except Exception:
             continue
 
-    if strict:
-        _OPEN_FONT_INDEX_CACHE = idx
-    else:
-        _FONT_INDEX_CACHE = idx
+    _FONT_INDEX_CACHE[cache_key] = idx
     return idx
 
 
 # Script-prioritized candidate font lists (open SIL OFL / permissive fonts FIRST)
 _SCRIPT_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
+    "latin": (
+        # Bundled SIL OFL 1.1 & open-license fonts first
+        "caveat-regular.ttf", "kalam-regular.ttf", "patrickhand-regular.ttf",
+        "dancingscript-regular.ttf", "indieflower-regular.ttf", "reeniebeanie-regular.ttf",
+        "marckscript-regular.ttf", "neucha-regular.ttf", "gentiumplus-regular.ttf",
+        "gfsdidot-regular.ttf", "amaticsc-regular.ttf", "davidlibre-regular.ttf",
+        "notoserif-italic.ttf", "notoserif-regular.ttf", "dejavuserif-italic.ttf",
+        "dejavuserif.ttf", "freeserifitalic.ttf", "freeserif.ttf",
+        "liberationserif-italic.ttf", "liberationserif-regular.ttf",
+        "notosans-regular.ttf", "dejavusans.ttf", "freesans.ttf",
+        # OS fallbacks (refused under strict_open_fonts)
+        "segoesc.ttf", "segoepr.ttf", "gabriola.ttf", "georgiai.ttf", "timesi.ttf",
+        "georgia.ttf", "times.ttf", "calibrii.ttf", "segoeuii.ttf", "segoeui.ttf",
+        "arial.ttf", "tahoma.ttf", "times.ttc",
+    ),
     "cyrillic": (
         # Bundled SIL OFL 1.1 & open-license fonts first
         "caveat-regular.ttf", "marckscript-regular.ttf", "neucha-regular.ttf",
@@ -440,8 +462,7 @@ _SCRIPT_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
         "arial.ttf", "tahoma.ttf", "times.ttc",
     ),
     "greek": (
-        # Bundled SIL OFL 1.1 & open-license fonts first
-        "patrickhand-regular.ttf", "reeniebeanie-regular.ttf",
+        # Bundled SIL OFL 1.1 & open-license fonts first (patrickhand & reeniebeanie removed: 4/55 Greek glyphs only)
         "gfsdidot-regular.ttf", "gentiumplus-regular.ttf",
         "notoserif-italic.ttf", "notoserif-regular.ttf", "dejavuserif-italic.ttf",
         "dejavuserif.ttf", "freeserifitalic.ttf", "freeserif.ttf",
@@ -508,6 +529,77 @@ _SCRIPT_FONT_CANDIDATES: Dict[str, Tuple[str, ...]] = {
 }
 
 
+def permute_script_fonts(
+    script: str,
+    seed: Optional[int],
+    *,
+    strict_open_fonts: Optional[bool] = None,
+) -> List[str]:
+    """Return deterministically permuted candidate font basenames for ``script``.
+
+    Collects eligible open/OFL fonts (from ``_SCRIPT_FONT_CANDIDATES[script]`` plus any
+    extra fonts injected via ``HWSIM_OPEN_FONTS_DIR`` / ``fonts_ofl``) into an open tier
+    and OS fallbacks into a secondary tier. When ``seed`` is provided, shuffles the open
+    tier deterministically so scribes sample across ALL eligible OFL fonts instead of
+    collapsing 100% to index ``0``.
+    """
+    strict = is_strict_open_fonts(strict_open_fonts)
+    font_index_map = _get_font_file_index(strict_open_fonts=strict)
+    if not font_index_map:
+        return []
+
+    raw_candidates: List[str] = list(_SCRIPT_FONT_CANDIDATES.get(script, ()))
+    # Include any extra open fonts from HWSIM_OPEN_FONTS_DIR / fonts_ofl so injected
+    # font packs (e.g. text_distinctive, text_multilingual) participate in permutation.
+    open_dirs_resolved: List[Path] = []
+    for d in _bundled_open_font_dirs():
+        try:
+            open_dirs_resolved.append(d.resolve())
+        except Exception:
+            continue
+    seen_low = {c.lower() for c in raw_candidates}
+    extra_open: List[str] = []
+    if open_dirs_resolved:
+        for low_name, full_path in sorted(font_index_map.items()):
+            if low_name in seen_low:
+                continue
+            try:
+                res_p = Path(full_path).resolve()
+                if any(res_p.is_relative_to(od) for od in open_dirs_resolved):
+                    extra_open.append(low_name)
+                    seen_low.add(low_name)
+            except Exception:
+                continue
+    raw_candidates.extend(extra_open)
+
+    # Append general fallbacks if not already present
+    for fb in _SCRIPT_FONT_CANDIDATES["other_non_latin"]:
+        if fb.lower() not in seen_low:
+            raw_candidates.append(fb)
+            seen_low.add(fb.lower())
+
+    open_tier: List[str] = []
+    os_tier: List[str] = []
+    for fn in raw_candidates:
+        low = fn.lower()
+        path = font_index_map.get(low)
+        if not path:
+            continue
+        if is_open_font_path(path):
+            open_tier.append(low)
+        elif not strict:
+            os_tier.append(low)
+
+    if seed is not None and len(open_tier) > 1:
+        digest = hashlib.sha256(f"font_perm:{script}:{int(seed)}".encode("utf-8")).digest()
+        perm_seed = int.from_bytes(digest[:8], "big")
+        perm_rng = np.random.default_rng(perm_seed)
+        order = perm_rng.permutation(len(open_tier))
+        open_tier = [open_tier[int(i)] for i in order]
+
+    return open_tier + os_tier
+
+
 def resolve_font_for_char(
     ch: str,
     script: str,
@@ -515,20 +607,38 @@ def resolve_font_for_char(
     bold: bool = False,
     italic: bool = False,
     strict_open_fonts: Optional[bool] = None,
+    seed: Optional[int] = None,
+    preferred_font: Optional[str] = None,
 ) -> Optional[Tuple[str, int]]:
-    """Find a TrueType/OpenType font whose ``cmap`` strictly covers ``ch``."""
+    """Find a TrueType/OpenType font whose ``cmap`` strictly covers ``ch``.
+
+    When ``preferred_font`` is given (basename or full path), tries it first if its
+    ``cmap`` covers ``ch`` and it satisfies ``strict_open_fonts``. When ``seed`` is
+    given, deterministically permutes all eligible OFL candidate fonts for ``script``
+    via ``permute_script_fonts(script, seed)`` to prevent 1-font collapse.
+    """
     cp = ord(ch)
     strict = is_strict_open_fonts(strict_open_fonts)
     font_index_map = _get_font_file_index(strict_open_fonts=strict)
     if not font_index_map:
         return None
-    candidates = list(_SCRIPT_FONT_CANDIDATES.get(script, ()))
-    # Append general fallbacks if not already present
-    for fb in _SCRIPT_FONT_CANDIDATES["other_non_latin"]:
-        if fb not in candidates:
-            candidates.append(fb)
 
-    # First pass: prioritized script candidates
+    # 0. Explicit preferred_font check (basename or full path)
+    if preferred_font:
+        pref_str = str(preferred_font).strip()
+        pref_path: Optional[str] = None
+        if os.path.isfile(pref_str):
+            pref_path = pref_str
+        else:
+            pref_path = font_index_map.get(Path(pref_str).name.lower())
+        if pref_path and (not strict or is_open_font_path(pref_path)):
+            cmap = read_sfnt_cmap(pref_path, 0)
+            if cp in cmap:
+                return (pref_path, 0)
+
+    candidates = permute_script_fonts(script, seed, strict_open_fonts=strict)
+
+    # First pass: prioritized (and optionally permuted) script candidates
     for fn in candidates:
         path = font_index_map.get(fn.lower())
         if not path:
@@ -852,6 +962,12 @@ def draw_non_latin_run(
         return x
 
     strict_open = style.get("strict_open_fonts") if isinstance(style, dict) else None
+    pref_font = style.get("preferred_unicode_font") if isinstance(style, dict) else None
+    raw_fseed = style.get("font_seed") if isinstance(style, dict) else None
+    if raw_fseed is not None:
+        run_font_seed = int(raw_fseed)
+    else:
+        run_font_seed = int(np_rng.integers(0, 2**31 - 1))
 
     # For Arabic/Hebrew, keep RTL visual ordering intact by rendering the shaped run
     if is_rtl_script(script):
@@ -859,7 +975,13 @@ def draw_non_latin_run(
         # Pick a font that covers the first non-space character in the run
         probe_ch = next((c for c in vis_text if not c.isspace()), vis_text[0])
         resolved = resolve_font_for_char(
-            probe_ch, script, bold=bold, italic=italic, strict_open_fonts=strict_open
+            probe_ch,
+            script,
+            bold=bold,
+            italic=italic,
+            strict_open_fonts=strict_open,
+            seed=run_font_seed,
+            preferred_font=pref_font,
         )
         if resolved is None:
             cursor = x
@@ -928,7 +1050,13 @@ def draw_non_latin_run(
             cursor += size_px * 0.42 * adv_mult
             continue
         resolved = resolve_font_for_char(
-            base_ch, script, bold=bold, italic=italic, strict_open_fonts=strict_open
+            base_ch,
+            script,
+            bold=bold,
+            italic=italic,
+            strict_open_fonts=strict_open,
+            seed=run_font_seed,
+            preferred_font=pref_font,
         )
         if resolved is None:
             cursor = _draw_fallback_cursive_char(

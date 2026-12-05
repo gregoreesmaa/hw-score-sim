@@ -114,6 +114,13 @@ HISTORICAL_CLEAN_BINDINGS: Tuple[str, ...] = (
     "book_gutter_shadow_right",
 )
 
+_MODERN_ONLY_BINDINGS: Tuple[str, ...] = (
+    "three_hole_punch",
+    "wire_spiral_left",
+    "wire_spiral_top",
+    "two_hole_euro",
+)
+
 HISTORICAL_CLEAN_GRIDS: Tuple[str, ...] = (
     "none",
     "heavy_laid_chainlines",
@@ -176,20 +183,24 @@ def sanitize_historical_clean_style(
     _enforce("keysig_archetype", HISTORICAL_CLEAN_KEYSIGS, "hc_ksig")
     _enforce("barline_archetype", HISTORICAL_CLEAN_BARLINES, "hc_bar")
 
-    # 2. Enforce solid filled noteheads & readable stroke/stem/beam physics
-    # Keep notehead_fill_density >= 1.00 and tame phrase/ink variance so filled noteheads NEVER render hollow
+    # 2. Enforce solid filled noteheads & de-clamped stroke/stem/beam physics (fixes archival variance collapse)
+    # Keep notehead_fill_density >= 1.00 so filled noteheads NEVER render hollow while preserving full scribe variance
     out["notehead_fill_density"] = float(np.clip(out.get("notehead_fill_density", 1.08), 1.00, 1.25))
-    out["phrase_arc_mod"] = float(np.clip(out.get("phrase_arc_mod", 0.08), 0.0, 0.14))
+    out["phrase_arc_mod"] = float(np.clip(out.get("phrase_arc_mod", 0.14), 0.06, 0.28))
     out["downbeat_weight_boost"] = float(np.clip(out.get("downbeat_weight_boost", 0.08), 0.0, 0.14))
-    out["ink_var"] = float(np.clip(out.get("ink_var", 0.10), 0.04, 0.14))
-    out["ink_dip_period"] = 0
+    out["ink_var"] = float(np.clip(out.get("ink_var", 0.16), 0.06, 0.28))
+    raw_dip = out.get("ink_dip_period")
+    if raw_dip is None or int(raw_dip) <= 0:
+        out["ink_dip_period"] = int(round(18 + 37 * _u01("hc_dip", name, era)))
+    else:
+        out["ink_dip_period"] = int(np.clip(int(raw_dip), 18, 55))
     out["notehead_aspect"] = float(np.clip(out.get("notehead_aspect", 1.0), 0.80, 1.22))
     out["notehead_scale"] = float(np.clip(out.get("notehead_scale", 1.0), 0.90, 1.15))
     out["hollow_open_prob"] = float(np.clip(out.get("hollow_open_prob", 0.08), 0.0, 0.16))
-    out["stroke_scale"] = float(np.clip(out.get("stroke_scale", 1.0), 0.82, 1.28))
+    out["stroke_scale"] = float(np.clip(out.get("stroke_scale", 1.0), 0.65, 1.55))
     out["stem_length_scale"] = float(np.clip(out.get("stem_length_scale", 1.0), 0.85, 1.15))
     out["beam_thickness_scale"] = float(np.clip(out.get("beam_thickness_scale", 1.05), 0.85, 1.35))
-    out["barline_overshoot_sp"] = float(np.clip(out.get("barline_overshoot_sp", 0.12), 0.0, 0.22))
+    out["barline_overshoot_sp"] = float(np.clip(out.get("barline_overshoot_sp", 0.20), 0.0, 0.50))
 
     # Ban fake curly hooks on quarter-note stems & detached beams
     out["ligature_prob"] = 0.0
@@ -200,13 +211,13 @@ def sanitize_historical_clean_style(
     out["beam_edge_overhang_sp"] = float(np.clip(out.get("beam_edge_overhang_sp", 0.12), 0.06, 0.24))
     out["stem_len_jitter_frac"] = float(np.clip(out.get("stem_len_jitter_frac", 0.07), 0.04, 0.11))
 
-    # 3. Clamp global italic shear <= 5 deg & allow natural staff slope/curve
-    out["slant_deg"] = float(np.clip(out.get("slant_deg", 2.0), -5.0, 5.0))
+    # 3. Broadened natural slant & staff slope/curve variance
+    out["slant_deg"] = float(np.clip(out.get("slant_deg", 2.0), -18.0, 22.0))
     out["wobble_px"] = float(np.clip(out.get("wobble_px", 0.65), 0.15, 1.05))
     out["tremor_px"] = float(np.clip(out.get("tremor_px", 0.10), 0.0, 0.22))
     out["staff_curve_px"] = float(np.clip(out.get("staff_curve_px", 2.2), 0.0, 4.5))
     out["staff_slope_deg"] = float(np.clip(out.get("staff_slope_deg", 0.35), -1.0, 1.0))
-    out["sp_jitter_frac"] = float(np.clip(out.get("sp_jitter_frac", 0.02), 0.0, 0.03))
+    out["sp_jitter_frac"] = float(np.clip(out.get("sp_jitter_frac", 0.035), 0.02, 0.075))
     out["page_skew_drift_px"] = 0.0
     out["ink_dropout"] = float(np.clip(out.get("ink_dropout", 0.06), 0.0, 0.14))
     out["split_nib_prob"] = float(np.clip(out.get("split_nib_prob", 0.04), 0.0, 0.12))
@@ -514,7 +525,7 @@ def apply_dense_landscape_profile(
 
     out["dense_landscape"] = True
     out["zero_inter_system_gap"] = True
-    out["target_staves_per_page"] = int(np.clip(target_staves, 4, 16))
+    out["target_staves_per_page"] = int(np.clip(target_staves, 4, 24))
     out["dense_inter_gap_ratio"] = round(float(0.95 + 0.15 * _u01("dl_gap", name, era)), 4)
     out["dense_fill_blank_staves"] = bool(out.get("dense_fill_blank_staves", True))
     out["force_system_brace"] = True
@@ -531,8 +542,9 @@ def apply_dense_landscape_profile(
     out["page_skew_drift_px"] = 0.0
     out["final_system_short_frac"] = 1.0
     out["paper_border_mode"] = "none"
-    # Never draw modern 3-hole punch / wire-spiral rings on 18c-19c archival leaves (v0.10.15)
-    out["paper_binding_mode"] = "none"
+    # Strip modern 3-hole punch / wire-spiral rings on 18c-19c archival leaves while preserving book_gutter_shadow_*
+    if str(out.get("paper_binding_mode") or "none").strip().lower() in _MODERN_ONLY_BINDINGS:
+        out["paper_binding_mode"] = "none"
     out["dog_ear_prob"] = 0.0  # avoid painting corner fold over dark scanner-bed border
     if "omit_cont_header_prob" not in style or style.get("omit_cont_header_prob") is None:
         out["omit_cont_header_prob"] = 0.50
@@ -794,20 +806,22 @@ def sample_archival_page_geometry(
     *,
     landscape_prob: Optional[float] = None,
     large_scale_prob: float = 0.11,
+    n_staves: int = 1,
 ) -> Tuple[int, int, str]:
     """Sample deterministic archival ``(page_w, page_h, layout_profile)`` with continuous aspect ratios.
 
-    Default aspect-ratio prior (when ``landscape_prob is None``):
-      - ~25% tall folio (``W/H in [0.56, 0.68]``)
-      - ~27% standard portrait (``W/H in [0.68, 0.82]``)
-      - ~14% quarto (``W/H in [0.82, 1.18]``)
-      - ~34% oblong landscape (``W/H in [1.20, 1.42]``)
+    Default aspect-ratio prior (when ``landscape_prob is None``), yielding ~35% landscape:
+      - ~27% tall folio (``W/H in [0.56, 0.68]``)
+      - ~31% standard portrait (``W/H in [0.68, 0.82]``)
+      - ~14% quarto (``W/H in [0.82, 1.18]`` -> ~7% portrait, ~7% landscape)
+      - ~28% oblong landscape (``W/H in [1.20, 1.42]``)
     """
     import random as _random
 
     r = _random.Random(int(seed))
     long_edge = r.randint(1960, 2360)
-    is_large = r.random() < float(np.clip(large_scale_prob, 0.0, 1.0))
+    dense_ensemble = int(n_staves) >= 8
+    is_large = (not dense_ensemble) and (r.random() < float(np.clip(large_scale_prob, 0.0, 1.0)))
 
     if landscape_prob is not None:
         is_landscape = r.random() < float(np.clip(landscape_prob, 0.0, 1.0))
@@ -827,17 +841,17 @@ def sample_archival_page_geometry(
             page_w = int(round(long_edge * aspect))
     else:
         u_ar = r.random()
-        if u_ar < 0.25:
+        if u_ar < 0.27:
             # Tall folio (W/H in [0.56, 0.68])
             aspect = r.uniform(0.56, 0.68)
             page_h = long_edge
             page_w = int(round(long_edge * aspect))
-        elif u_ar < 0.52:
+        elif u_ar < 0.58:
             # Standard portrait (W/H in [0.68, 0.82])
             aspect = r.uniform(0.68, 0.82)
             page_h = long_edge
             page_w = int(round(long_edge * aspect))
-        elif u_ar < 0.66:
+        elif u_ar < 0.72:
             # Quarto (W/H in [0.82, 1.18])
             aspect = r.uniform(0.82, 1.18)
             if aspect >= 1.0:
@@ -856,6 +870,15 @@ def sample_archival_page_geometry(
     if is_landscape:
         if is_large:
             layout = r.choice(("archival_oblong_6", "archival_oblong_8"))
+        elif dense_ensemble:
+            layout = r.choice((
+                "compact_oblong_12",
+                "oblong_12",
+                "compact_12",
+                "dense_quartet",
+                "compact_16",
+                "dense_archival_16",
+            ))
         else:
             layout = r.choice((
                 "compact_oblong_12",
@@ -869,6 +892,15 @@ def sample_archival_page_geometry(
     else:
         if is_large:
             layout = r.choice(("archival_portrait_8", "fair_copy_8"))
+        elif dense_ensemble:
+            layout = r.choice((
+                "compact_14",
+                "compact_16",
+                "compact_18",
+                "dense_archival_16",
+                "dense_archival_18",
+                "portrait_14",
+            ))
         else:
             layout = r.choice((
                 "compact_12",
@@ -966,8 +998,9 @@ def apply_dense_archival_profile(
         else:
             out["page_furniture_mode"] = "none"
     out["paper_border_mode"] = "none"
-    # Never draw modern 3-hole punch / wire-spiral rings on 18c-19c archival leaves (v0.10.15)
-    out["paper_binding_mode"] = "none"
+    # Strip modern 3-hole punch / wire-spiral rings on 18c-19c archival leaves while preserving book_gutter_shadow_*
+    if str(out.get("paper_binding_mode") or "none").strip().lower() in _MODERN_ONLY_BINDINGS:
+        out["paper_binding_mode"] = "none"
     out["dog_ear_prob"] = 0.0
     # Plan-09 T4 omitted-clef realism: dense multi-staff archival layouts omit redundant
     # opening clefs/keys on System 2+ at realistic historical rates unless explicitly overridden.
@@ -1202,9 +1235,10 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
             pap = np.asarray(out.get("paper_rgb") or cream, dtype=np.float64)[:3]
             out["paper_rgb"] = tuple(round(float(v), 4) for v in np.clip(pap * 0.12 + cream * 0.88, 0.0, 1.0))
     # Clear modern/cool paper_type overrides (e.g. bright_white, ozalid_blue) and modern ring bindings
-    # so archival stock tint and clean 18c-19c leaves always apply (v0.10.15).
+    # while preserving archival book_gutter_shadow_left/right.
     out["paper_type"] = None
-    out["paper_binding_mode"] = "none"
+    if str(out.get("paper_binding_mode") or "none").strip().lower() in _MODERN_ONLY_BINDINGS:
+        out["paper_binding_mode"] = "none"
     # Calibrated archival rag mottling, paper tooth, vignette & illumination gradient
     u_pm = _u01("sc_pmot", name, era)
     u_pg2 = _u01("sc_pgrn", name, era)

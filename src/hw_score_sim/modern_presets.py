@@ -44,14 +44,14 @@ MODERN_PRESET_NAMES: Tuple[str, ...] = (
     "modern_tablet_stylus",
 )
 
-# Default sampling weights across 20c-21c modern presets (~10% tablet/stylus, ~18% each paper preset)
+# Default sampling weights across 20c-21c modern presets (VARIANCE.md v4 §3.2 implement & tablet floors)
 _DEFAULT_MODERN_WEIGHTS: Dict[str, float] = {
-    "modern_pencil_hb": 0.18,
-    "modern_ballpoint_blue": 0.18,
-    "modern_ballpoint_black": 0.18,
-    "modern_fineliner_jazz": 0.18,
-    "modern_rehearsal_annotated": 0.18,
-    "modern_tablet_stylus": 0.10,
+    "modern_pencil_hb": 0.30,
+    "modern_ballpoint_blue": 0.22,
+    "modern_ballpoint_black": 0.14,
+    "modern_fineliner_jazz": 0.10,
+    "modern_rehearsal_annotated": 0.08,
+    "modern_tablet_stylus": 0.16,
 }
 
 # Shared modern-stationery baseline: crisp modern printed staves, zero archival
@@ -460,10 +460,16 @@ _MODERN_NOTEHEAD_ARCHETYPES: Tuple[str, ...] = (
 def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) -> Dict[str, Any]:
     """Apply realistic, preset-bounded per-page variation (v0.10.9 de-collapsed)."""
     out = copy.deepcopy(spec)
-    # Broad handwriting & morphological jitter (de-collapsed, trimmed quiet-paper grain & warm 20c/21c stock)
-    out["slant_deg"] = round(float(np.clip(out["slant_deg"] + rng.uniform(-6.0, 4.5), -9.5, 12.5)), 2)
-    out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(0.95, 1.24), 0.88, 1.48)), 3)
-    out["wobble_px"] = round(float(np.clip(out["wobble_px"] * rng.uniform(0.85, 1.32), 0.40, 1.65)), 3)
+    # Broad handwriting & continuous scribe-DNA jitter (VARIANCE.md v4 §3.2)
+    out["slant_deg"] = round(float(np.clip(0.25 * out["slant_deg"] + rng.uniform(-18.0, 18.0), -16.0, 20.0)), 2)
+    out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(0.88, 1.32), 0.78, 1.52)), 3)
+    out["stroke_opacity"] = round(float(rng.uniform(0.58, 0.95)), 3)
+    out["wobble_px"] = round(float(np.clip(out["wobble_px"] * rng.uniform(0.80, 1.38), 0.38, 1.75)), 3)
+    out["bar_width_var"] = round(float(rng.uniform(0.08, 0.32)), 4)
+    out["spacing_jitter"] = round(float(rng.uniform(0.08, 0.35)), 4)
+    out["barline_overshoot_sp"] = round(float(rng.uniform(0.04, 0.42)), 4)
+    out["sp_jitter_frac"] = round(float(rng.uniform(0.015, 0.055)), 4)
+    out["notehead_angle_deg"] = round(float(rng.uniform(-40.0, -18.0)), 2)
     out["optical_psf_sigma"] = round(float(rng.uniform(0.32, 0.56)), 4)
     out["optical_sensor_grain"] = round(float(rng.uniform(0.0050, 0.0090)), 4)
     out["optical_capillary_bleed"] = round(float(rng.uniform(0.06, 0.12)), 4)
@@ -492,69 +498,73 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
     out["notehead_archetype"] = str(_MODERN_NOTEHEAD_ARCHETYPES[int(rng.integers(0, len(_MODERN_NOTEHEAD_ARCHETYPES)))])
 
     if name == "modern_pencil_hb":
-        # Vary between crisp HB and dark 2B graphite with realistic 40-52 L* ink contrast
-        g = float(rng.uniform(0.230, 0.285))
-        warm_t = float(rng.uniform(-0.008, 0.022))
+        # Vary between crisp 2H/HB and dark 2B/4B graphite with broad ink contrast
+        g = float(rng.uniform(0.175, 0.375))
+        warm_t = float(rng.uniform(-0.015, 0.028))
         out["ink_rgb"] = (
-            round(float(np.clip(g + warm_t, 0.21, 0.30)), 4),
-            round(float(np.clip(g + 0.35 * warm_t, 0.21, 0.295)), 4),
-            round(float(np.clip(g - 0.85 * warm_t - 0.006, 0.19, 0.285)), 4),
+            round(float(np.clip(g + warm_t, 0.15, 0.40)), 4),
+            round(float(np.clip(g + 0.35 * warm_t, 0.15, 0.395)), 4),
+            round(float(np.clip(g - 0.85 * warm_t - 0.006, 0.14, 0.385)), 4),
         )
-        sg = float(np.clip(g + rng.uniform(0.16, 0.24), 0.42, 0.54))
+        sg = float(np.clip(g + rng.uniform(0.14, 0.26), 0.38, 0.58))
         out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.008, 4), round(sg - 0.016, 4))
-        out["grain_strength"] = round(float(rng.uniform(0.45, 0.56)), 3)
-        out["stroke_opacity"] = round(float(rng.uniform(0.76, 0.83)), 3)
-        out["ink_dropout"] = round(float(rng.uniform(0.06, 0.12)), 3)
+        out["grain_strength"] = round(float(rng.uniform(0.42, 0.62)), 3)
+        out["stroke_opacity"] = round(float(rng.uniform(0.58, 0.88)), 3)
+        out["ink_dropout"] = round(float(rng.uniform(0.05, 0.15)), 3)
     elif name == "modern_ballpoint_blue":
-        # Desaturated authentic navy/indigo ballpoint ink (never neon cyan-blue) on soft mid-gray staves
+        # Broad navy/indigo/royal ballpoint ink spectrum on soft mid-gray staves
         t = float(rng.uniform(0.0, 1.0))
-        r = 0.140 + t * (0.185 - 0.140)
-        g = 0.220 + t * (0.285 - 0.220)
-        b = 0.380 + t * (0.465 - 0.380)
-        out["ink_rgb"] = (round(r, 4), round(g, 4), round(b, 4))
-        sg = float(rng.uniform(0.40, 0.52))
-        out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.005, 4), round(sg - 0.012, 4))
-        out["stroke_opacity"] = round(float(rng.uniform(0.76, 0.84)), 3)
-        out["ink_pooling"] = round(float(rng.uniform(0.10, 0.20)), 3)
-    elif name == "modern_ballpoint_black":
-        v = float(rng.uniform(0.215, 0.275))
-        warm_t = float(rng.uniform(-0.010, 0.026))
+        r = 0.085 + t * (0.215 - 0.085) + float(rng.uniform(-0.015, 0.015))
+        g = 0.155 + t * (0.330 - 0.155) + float(rng.uniform(-0.018, 0.018))
+        b = 0.310 + t * (0.565 - 0.310) + float(rng.uniform(-0.020, 0.020))
         out["ink_rgb"] = (
-            round(float(np.clip(v + warm_t, 0.20, 0.295)), 4),
-            round(float(np.clip(v + 0.25 * warm_t + 0.002, 0.20, 0.290)), 4),
-            round(float(np.clip(v - 0.65 * warm_t + 0.006, 0.19, 0.285)), 4),
+            round(float(np.clip(r, 0.06, 0.25)), 4),
+            round(float(np.clip(g, 0.13, 0.36)), 4),
+            round(float(np.clip(b, 0.28, 0.60)), 4),
         )
-        sg = float(np.clip(v + rng.uniform(0.16, 0.24), 0.40, 0.53))
+        sg = float(rng.uniform(0.38, 0.54))
+        out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.005, 4), round(sg - 0.012, 4))
+        out["stroke_opacity"] = round(float(rng.uniform(0.64, 0.93)), 3)
+        out["ink_pooling"] = round(float(rng.uniform(0.08, 0.22)), 3)
+    elif name == "modern_ballpoint_black":
+        v = float(rng.uniform(0.105, 0.315))
+        warm_t = float(rng.uniform(-0.018, 0.032))
+        out["ink_rgb"] = (
+            round(float(np.clip(v + warm_t, 0.08, 0.34)), 4),
+            round(float(np.clip(v + 0.25 * warm_t + 0.002, 0.08, 0.335)), 4),
+            round(float(np.clip(v - 0.65 * warm_t + 0.006, 0.08, 0.33)), 4),
+        )
+        sg = float(np.clip(v + rng.uniform(0.15, 0.28), 0.38, 0.55))
         out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.006, 4), round(sg - 0.014, 4))
-        out["stroke_opacity"] = round(float(rng.uniform(0.76, 0.84)), 3)
+        out["stroke_opacity"] = round(float(rng.uniform(0.65, 0.95)), 3)
     elif name == "modern_fineliner_jazz":
         out["notehead_archetype"] = str(rng.choice(["slash", "slash", "heavy_wedge", "oval", "compact"]))
         out["l3_script_style"] = "all_caps_copyist"
-        v = float(rng.uniform(0.200, 0.260))
-        warm_t = float(rng.uniform(-0.010, 0.026))
+        v = float(rng.uniform(0.085, 0.295))
+        warm_t = float(rng.uniform(-0.016, 0.030))
         out["ink_rgb"] = (
-            round(float(np.clip(v + warm_t, 0.19, 0.285)), 4),
-            round(float(np.clip(v + 0.30 * warm_t, 0.19, 0.280)), 4),
-            round(float(np.clip(v - 0.55 * warm_t + 0.006, 0.18, 0.275)), 4),
+            round(float(np.clip(v + warm_t, 0.06, 0.32)), 4),
+            round(float(np.clip(v + 0.30 * warm_t, 0.06, 0.315)), 4),
+            round(float(np.clip(v - 0.55 * warm_t + 0.006, 0.06, 0.31)), 4),
         )
-        sg = float(np.clip(v + rng.uniform(0.17, 0.25), 0.40, 0.52))
+        sg = float(np.clip(v + rng.uniform(0.16, 0.28), 0.38, 0.54))
         out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.010, 4), round(sg - 0.022, 4))
-        out["stroke_opacity"] = round(float(rng.uniform(0.77, 0.85)), 3)
+        out["stroke_opacity"] = round(float(rng.uniform(0.70, 0.95)), 3)
     elif name == "modern_rehearsal_annotated":
         out["annotation_persona"] = str(
             rng.choice(["orchestral_conductor", "orchestral_conductor", "choral_rehearsal", "piano_conservatory"])
         )
-        # Blend between charcoal ink, warm sepia-black, and rehearsal pencil with realistic 40-52 L* contrast
-        v = float(rng.uniform(0.220, 0.280))
-        warm_t = float(rng.uniform(-0.010, 0.030))
+        # Blend between charcoal ink, warm sepia-black, and rehearsal pencil with broad contrast
+        v = float(rng.uniform(0.120, 0.335))
+        warm_t = float(rng.uniform(-0.016, 0.034))
         out["ink_rgb"] = (
-            round(float(np.clip(v + warm_t, 0.20, 0.295)), 4),
-            round(float(np.clip(v + 0.30 * warm_t, 0.20, 0.290)), 4),
-            round(float(np.clip(v - 0.65 * warm_t + 0.006, 0.19, 0.285)), 4),
+            round(float(np.clip(v + warm_t, 0.10, 0.36)), 4),
+            round(float(np.clip(v + 0.30 * warm_t, 0.10, 0.355)), 4),
+            round(float(np.clip(v - 0.65 * warm_t + 0.006, 0.10, 0.35)), 4),
         )
-        sg = float(np.clip(v + rng.uniform(0.16, 0.24), 0.41, 0.53))
+        sg = float(np.clip(v + rng.uniform(0.15, 0.27), 0.39, 0.55))
         out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.008, 4), round(sg - 0.018, 4))
-        out["stroke_opacity"] = round(float(rng.uniform(0.76, 0.83)), 3)
+        out["stroke_opacity"] = round(float(rng.uniform(0.62, 0.92)), 3)
         out["rehearsal_graphics_density"] = round(float(rng.uniform(0.45, 0.75)), 3)
     elif name == "modern_tablet_stylus":
         # Clean digital tablet / stylus / e-ink preset:
@@ -663,12 +673,12 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
             out["staff_curve_px"] = round(float(rng.uniform(1.0, 2.8)), 3)
             out["rastrum_wobble"] = round(float(rng.uniform(0.6, 1.8)), 3)
 
-    # Contemporary 20c-21c stationery prior (VarAudit-09 de-starved):
-    #   ~25% warm ivory/cream manuscript stock, ~17% aged 20c manila/wood-pulp (total cream/manila = 42% <= 45%),
-    #   ~10% cool-gray photocopy, ~48% clean bright/off-white modern stock (>= 40%).
+    # Contemporary 20c-21c stationery prior (VARIANCE.md v4 §3.2):
+    #   18% warm ivory/cream manuscript stock, 12% aged 20c manila/wood-pulp,
+    #   8% cool-gray photocopy, 62% clean bright/off-white modern stock.
     u_st = float(rng.random())
     g_ratio = float(rng.uniform(0.58, 0.61))
-    if u_st < 0.25:
+    if u_st < 0.18:
         # Warm ivory / cream manuscript stock (b* ~ 12.5-15.5, a* ~ +1.4..+2.3)
         r_p = float(rng.uniform(0.905, 0.955))
         c_rb = float(rng.uniform(0.135, 0.180))
@@ -678,7 +688,7 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         out["paper_type"] = "cream_manuscript"
         out["substrate"] = "cream_manuscript"
         out["paper_mottle"] = round(float(rng.uniform(0.008, 0.032)), 4)
-    elif u_st < 0.42:
+    elif u_st < 0.30:
         # Aged 20c wood-pulp buff / manila / warm notebook sheet (b* ~ 14.5-19.5, a* ~ +1.7..+2.7)
         r_p = float(rng.uniform(0.840, 0.925))
         c_rb = float(rng.uniform(0.165, 0.230))
@@ -688,7 +698,7 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         out["paper_type"] = "cream_manuscript"
         out["substrate"] = "aged_manila"
         out["paper_mottle"] = round(float(rng.uniform(0.012, 0.042)), 4)
-    elif u_st < 0.52:
+    elif u_st < 0.38:
         # Cool-gray photocopy / library scan
         g0 = float(rng.uniform(0.835, 0.915))
         r_p = g0 - float(rng.uniform(0.0, 0.005))
@@ -698,7 +708,7 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         out["substrate"] = "photocopy_gray"
         out["paper_mottle"] = round(float(rng.uniform(0.006, 0.020)), 4)
     else:
-        # Clean bright / off-white modern stock (>= 40% of modern 20c-21c pages)
+        # Clean bright / off-white modern stock (62% of modern 20c-21c paper pages)
         r_p = float(rng.uniform(0.945, 0.988))
         c_rb = float(rng.uniform(0.006, 0.065))
         b_p = max(0.87, r_p - c_rb)
@@ -709,28 +719,29 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         out["paper_mottle"] = round(float(rng.uniform(0.005, 0.016)), 4)
 
     # Calibrated lighting vignette (0.10-0.65) and illumination gradient (0.005-0.045),
-    # unified binding distribution (>= 18% wire_spiral_left / wire_spiral_top / three_hole_punch,
+    # unified binding distribution (48% on modern_ballpoint_black, 36% on other 4 paper presets;
     # book_gutter_shadow ONLY when binding == 'none' so it NEVER overwrites spiral/3-hole!),
     # and ~72% overhead/flatbed scanner-bed framing.
     out["paper_vignette_scale"] = round(float(rng.uniform(0.10, 0.65)), 3)
     out["paper_illum_grad"] = round(float(rng.uniform(0.005, 0.045)), 4)
     u_bind = float(rng.random())
     if name == "modern_ballpoint_black":
-        # Looseleaf / spiral notebook preset has extra spiral & 3-hole bias
-        if u_bind < 0.24:
+        # Looseleaf / spiral notebook preset: 48% spiral/3-hole binding
+        if u_bind < 0.26:
             out["paper_binding_mode"] = "wire_spiral_left"
-        elif u_bind < 0.32:
+        elif u_bind < 0.36:
             out["paper_binding_mode"] = "wire_spiral_top"
-        elif u_bind < 0.42:
+        elif u_bind < 0.48:
             out["paper_binding_mode"] = "three_hole_punch"
         else:
             out["paper_binding_mode"] = "none"
     else:
-        if u_bind < 0.14:
+        # Other 4 paper presets: 36% spiral/3-hole binding
+        if u_bind < 0.18:
             out["paper_binding_mode"] = "wire_spiral_left"
-        elif u_bind < 0.20:
+        elif u_bind < 0.26:
             out["paper_binding_mode"] = "wire_spiral_top"
-        elif u_bind < 0.28:
+        elif u_bind < 0.36:
             out["paper_binding_mode"] = "three_hole_punch"
         else:
             out["paper_binding_mode"] = "none"
@@ -755,19 +766,54 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
     return out
 
 
+# Named VARIANCE.md §2.2 page-size presets: (short/long aspect ratio, min_long_px, max_long_px)
+_MODERN_PAGE_SIZE_PRESETS: Dict[str, Tuple[float, int, int]] = {
+    "A4": (210.0 / 297.0, 1960, 2360),
+    "Letter": (215.9 / 279.4, 1940, 2320),
+    "A3": (297.0 / 420.0, 2220, 2480),
+    "Tabloid": (279.4 / 431.8, 2220, 2480),
+    "Octavo": (171.5 / 266.7, 1800, 2180),
+    "B4": (250.0 / 353.0, 2120, 2440),
+    "Folio": (228.6 / 304.8, 2060, 2420),
+}
+
+
 def sample_modern_page_geometry(
     seed: int,
     *,
-    portrait_prob: float = 0.70,
+    portrait_prob: Optional[float] = None,
+    n_staves: int = 1,
 ) -> Tuple[int, int]:
-    """Sample deterministic modern 20c/21c page ``(page_w, page_h)`` (~70% portrait / ~30% oblong landscape)."""
+    """Sample deterministic modern 20c/21c page ``(page_w, page_h)`` using VARIANCE.md §2.2 page-size presets.
+
+    Supports ``A4``, ``Letter``, ``A3``, ``Tabloid``, ``Octavo``, ``B4``, and ``Folio``
+    in portrait & landscape (capped ``<= 2480`` px). When ``n_staves >= 8``, defaults to
+    ``landscape_prob = 0.35`` (``portrait_prob = 0.65``) and prefers large-format sheets
+    (``A3``/``Tabloid``/``B4``/``Folio``).
+    """
     rng = np.random.default_rng(int(seed))
-    long_edge = int(rng.integers(1960, 2320))
-    if float(rng.random()) < float(np.clip(portrait_prob, 0.0, 1.0)):
-        aspect = float(rng.uniform(0.66, 0.82))
-        return int(round(long_edge * aspect)), long_edge
-    aspect = float(rng.uniform(1.18, 1.38))
-    return long_edge, int(round(long_edge / aspect))
+    dense_ensemble = int(n_staves) >= 8
+    if portrait_prob is None:
+        eff_portrait_prob = 0.65 if dense_ensemble else 0.70
+    else:
+        eff_portrait_prob = float(np.clip(portrait_prob, 0.0, 1.0))
+
+    if dense_ensemble:
+        preset_names = ("A3", "Tabloid", "B4", "Folio", "A4", "Letter")
+        preset_probs = (0.30, 0.24, 0.20, 0.16, 0.05, 0.05)
+    else:
+        preset_names = ("A4", "Letter", "Octavo", "B4", "Folio", "A3", "Tabloid")
+        preset_probs = (0.28, 0.24, 0.12, 0.10, 0.10, 0.08, 0.08)
+
+    chosen = str(rng.choice(preset_names, p=preset_probs))
+    base_ratio, lo_px, hi_px = _MODERN_PAGE_SIZE_PRESETS[chosen]
+    long_edge = min(2480, int(rng.integers(lo_px, hi_px + 1)))
+    short_ratio = float(np.clip(base_ratio * rng.uniform(0.985, 1.015), 0.58, 0.85))
+    short_edge = min(2480, max(1024, int(round(long_edge * short_ratio))))
+
+    if float(rng.random()) < eff_portrait_prob:
+        return short_edge, long_edge
+    return long_edge, short_edge
 
 
 def get_modern_preset(

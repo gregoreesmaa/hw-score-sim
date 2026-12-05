@@ -240,8 +240,9 @@ def test_p0_14_field_canonical_row_schema_and_max_parts_parity(tmp_path: Path) -
     assert infer_instrumentation_tier(1) == "T1_solo"
     assert infer_instrumentation_tier(2) == "T3_keyboard"
     assert infer_instrumentation_tier(4) == "T4_quartet_satb"
-    assert infer_instrumentation_tier(3) == "T5_vocal_ensemble"
-    assert infer_instrumentation_tier(6) == "T5_vocal_ensemble"
+    assert infer_instrumentation_tier(3) == "T5_ensemble"
+    assert infer_instrumentation_tier(6) == "T5_ensemble"
+    assert infer_instrumentation_tier(16) == "T6_large_band_orch"
 
     # max_parts parity between visual render and exported MusicXML
     parts = [

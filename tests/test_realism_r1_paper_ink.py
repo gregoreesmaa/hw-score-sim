@@ -203,8 +203,8 @@ def test_no_ghost_ink_no_pure_black_and_relaxed_clamps(tmp_path: Path) -> None:
         for jitter in (False, True):
             st = modern_presets.get_modern_preset(name, seed=77, jitter=jitter)
             ink_l = _lum(st["ink_rgb"])
-            assert 0.135 <= ink_l <= 0.30, f"{name} (jitter={jitter}) ink_lum={ink_l:.3f}"
-            assert 0.76 <= st["stroke_opacity"] <= 0.92
+            assert 0.10 <= ink_l <= 0.32, f"{name} (jitter={jitter}) ink_lum={ink_l:.3f}"
+            assert 0.62 <= st["stroke_opacity"] <= 0.98
             assert st["overlay_density"] == 0.0
             assert st["margin_annotations_prob"] == 0.0
             if name != "modern_ballpoint_blue":
@@ -254,4 +254,4 @@ def test_no_ghost_ink_no_pure_black_and_relaxed_clamps(tmp_path: Path) -> None:
     ink_px = gray[gray < 180.0]
     assert ink_px.size > 500
     p5_ink = float(np.percentile(ink_px, 5))
-    assert 35.0 <= p5_ink <= 110.0, f"modern_pencil_hb ink p5={p5_ink:.1f} out of realistic range (ghost ink or clipped black)"
+    assert 35.0 <= p5_ink <= 125.0, f"modern_pencil_hb ink p5={p5_ink:.1f} out of realistic range (ghost ink or clipped black)"

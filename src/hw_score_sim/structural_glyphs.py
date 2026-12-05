@@ -232,7 +232,7 @@ def _stable_index(key: str, modulo: int) -> int:
 
 
 def _parse_clef_spec(clef_kind: str) -> Tuple[str, int, int]:
-    """Return (sign, line, octave_shift) where sign in {'G', 'F', 'C'} and line in 1..5."""
+    """Return (sign, line, octave_shift) where sign in {'G', 'F', 'C', 'P', 'T'} and line in 1..6."""
     raw = str(clef_kind).strip().upper().replace("_", "-")
     shift = 0
     if "8VB" in raw or "-8" in raw:
@@ -257,6 +257,19 @@ def _parse_clef_spec(clef_kind: str) -> Tuple[str, int, int]:
     for suf in ("-8VB", "8VB", "-8VA", "8VA", "-8", "+8"):
         cleaned = cleaned.replace(suf, "")
     cleaned = cleaned.strip("-")
+
+    if (
+        "TAB" in cleaned
+        or cleaned == "T"
+        or cleaned.startswith("T-")
+        or cleaned.startswith("CLEF-T")
+    ):
+        n_lines = 6
+        for ch in reversed(cleaned):
+            if ch.isdigit() and 1 <= int(ch) <= 6:
+                n_lines = int(ch)
+                break
+        return "T", n_lines, 0
 
     if "PERC" in cleaned or cleaned in ("P", "P-1", "P-2", "P-3", "P-4", "P-5", "CLEF-P-2", "NEUTRAL", "UNPITCHED"):
         line = 2
@@ -1060,6 +1073,94 @@ def _draw_percussion_clef_arch(
         draw_calligraphic_polyline(canvas, pts, color_rgb, bar_w, local_style, kind="clef")
 
 
+def _draw_tab_clef_arch(
+    canvas: StrokeCanvas,
+    cx: float,
+    cy: float,
+    sp: float,
+    n_lines: int,
+    archetype: str,
+    color_rgb: RGBLike,
+    local_style: dict,
+    cfg: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw a handwritten vertical stacked 'T / A / B' tablature clef spanning 4/5/6-line TAB staff."""
+    sx = float(cfg.get("sx", 1.0))
+    sy = float(cfg.get("sy", 1.0))
+    slant = float(cfg.get("slant", 0.0))
+    w_mult = float(cfg.get("w_mult", 1.0))
+    jit = float(cfg.get("jitter", 0.04))
+    smooth = bool(cfg.get("smooth", True))
+
+    lines_clamped = max(4, min(6, int(n_lines)))
+    # Total staff height is (lines_clamped - 1) * sp; fill ~86% vertically with stacked T, A, B.
+    half_span = 0.5 * (lines_clamped - 1) * 0.86
+    y_t = -half_span * 0.68
+    y_a = 0.0
+    y_b = half_span * 0.68
+    lh = half_span * 0.27  # half-height of each letter in sp units
+    lw = min(0.56, max(0.36, lh * 1.02))  # half-width of each letter in sp units
+    base_w = max(0.95, sp * float(local_style.get("clef_stroke_ratio", 0.19)) * w_mult * 0.92)
+
+    def _emit_letter(ctrl: np.ndarray, width_mult: float = 1.0, use_smooth: bool = False) -> None:
+        pts = _transform_pts(
+            ctrl,
+            cx,
+            cy,
+            sp,
+            rng,
+            sx=sx,
+            sy=sy,
+            slant_deg=slant,
+            jitter_sp=jit * 0.75,
+            scale_jitter=0.04,
+            slant_jitter_deg=2.4,
+            offset_jitter_sp=0.015,
+        )
+        path = _eval_catmull_rom(pts, 7) if (use_smooth and smooth and len(pts) >= 3) else pts
+        draw_calligraphic_polyline(canvas, path, color_rgb, base_w * width_mult, local_style, kind="clef")
+
+    # 'T': horizontal top bar + vertical center stem
+    _emit_letter(np.array([[-lw, y_t - lh], [0.0, y_t - lh], [lw, y_t - lh]], dtype=np.float64), 1.05, use_smooth=False)
+    _emit_letter(np.array([[0.0, y_t - lh], [0.0, y_t + lh]], dtype=np.float64), 1.08, use_smooth=False)
+
+    # 'A': left diagonal leg + right diagonal leg + crossbar
+    _emit_letter(np.array([[-lw, y_a + lh], [0.0, y_a - lh], [lw, y_a + lh]], dtype=np.float64), 1.02, use_smooth=False)
+    _emit_letter(np.array([[-lw * 0.58, y_a + lh * 0.18], [lw * 0.58, y_a + lh * 0.18]], dtype=np.float64), 0.92, use_smooth=False)
+
+    # 'B': vertical left spine + upper and lower calligraphic bowls
+    _emit_letter(np.array([[-lw * 0.78, y_b - lh], [-lw * 0.78, y_b + lh]], dtype=np.float64), 1.08, use_smooth=False)
+    _emit_letter(
+        np.array(
+            [
+                [-lw * 0.78, y_b - lh],
+                [lw * 0.48, y_b - lh * 0.94],
+                [lw * 0.76, y_b - lh * 0.48],
+                [lw * 0.42, y_b - lh * 0.04],
+                [-lw * 0.74, y_b - lh * 0.02],
+            ],
+            dtype=np.float64,
+        ),
+        0.98,
+        use_smooth=True,
+    )
+    _emit_letter(
+        np.array(
+            [
+                [-lw * 0.74, y_b + lh * 0.02],
+                [lw * 0.58, y_b + lh * 0.08],
+                [lw * 0.86, y_b + lh * 0.54],
+                [lw * 0.48, y_b + lh * 0.96],
+                [-lw * 0.78, y_b + lh],
+            ],
+            dtype=np.float64,
+        ),
+        1.00,
+        use_smooth=True,
+    )
+
+
 def draw_clef_variant(
     engine: Any,
     x: float,
@@ -1073,7 +1174,8 @@ def draw_clef_variant(
 ) -> None:
     """Draw one of 18 visually distinct handwritten clef archetypes.
 
-    Supports clef_kind in {'G', 'F', 'C', 'P', 'percussion-2', 'clef-p-2', 'G8vb', 'G8va', 'G-2', 'F-4', 'F-3', 'C-1', 'C-2', 'C-3', 'C-4'}.
+    Supports clef_kind in {'G', 'F', 'C', 'P', 'T', 'TAB', 'T-4', 'T-5', 'T-6', 'clef-T-6',
+    'percussion-2', 'clef-p-2', 'G8vb', 'G8va', 'G-2', 'F-4', 'F-3', 'C-1', 'C-2', 'C-3', 'C-4'}.
     """
     canvas = _resolve_canvas(engine)
     ink = _resolve_ink_rgb(style, color_rgb)
@@ -1093,6 +1195,10 @@ def draw_clef_variant(
         # Neutral percussion clef (clef-p-2): two vertical parallel bars centered on the staff.
         y_draw = y_center
         _draw_percussion_clef_arch(canvas, x, y_draw, sp, arch, ink, local_style, cfg, rng)
+    elif sign == "T":
+        # Tablature clef (TAB / T-4 / T-5 / T-6 / clef-T-*): stacked handwritten T/A/B.
+        y_draw = y_center
+        _draw_tab_clef_arch(canvas, x, y_draw, sp, line, arch, ink, local_style, cfg, rng)
     else:
         # C-3 (alto) is the default anchor at y_center; shift by (3 - line) * sp for C-1/C-2/C-4.
         y_draw = y_center + (3 - line) * sp

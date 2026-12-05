@@ -240,9 +240,9 @@ def test_v0109_continuous_aspect_sp_margins_max_parts_and_crossouts(tmp_path: Pa
     # No discrete 2200px lock
     assert len({max(w, h) for w, h, _ in geos}) > 30
 
-    # 2. Default max_parts == 12
-    assert inspect.signature(renderer.layout_score_pages).parameters["max_parts"].default == 12
-    assert inspect.signature(renderer.render_score_handwritten).parameters["max_parts"].default == 12
+    # 2. Default max_parts == 24 (VARIANCE.md v4 orchestral support)
+    assert inspect.signature(renderer.layout_score_pages).parameters["max_parts"].default == 24
+    assert inspect.signature(renderer.render_score_handwritten).parameters["max_parts"].default == 24
     score10 = parse_score(_write_multipart_score(tmp_path / "p10.musicxml", n_parts=10, n_measures=6))
     systems = renderer.layout_score_pages(score10, page_w=1650, page_h=2200, style={}, rng=random.Random(42))
     assert systems and len(systems[0].staves) == 10

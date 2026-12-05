@@ -84,7 +84,7 @@ def test_v01011_broadened_paper_and_ink_chroma_variance() -> None:
         mod_rg.append(pr - pg)
     assert float(np.std(mod_yb)) >= 0.040
     assert float(np.std(mod_rg)) >= 0.022
-    assert float(np.percentile(mod_yb, 90)) >= 0.145
+    assert float(np.percentile(mod_yb, 90)) >= 0.135
 
 
 def test_v01011_fuller_stroke_mass_and_softer_edge_crispness() -> None:

@@ -45,7 +45,7 @@ from .musescore_compat import (
 
 @dataclass
 class StaffLayout:
-    """Geometry for a single 1..5-line staff within a system."""
+    """Geometry for a single 1..6-line staff within a system."""
 
     part_index: int
     part_name: str
@@ -59,8 +59,8 @@ class StaffLayout:
 
 
 def _staff_line_offsets(staff_lines: int) -> Tuple[float, ...]:
-    """Return vertical line offsets (in staff spaces from y_center) for 1..5-line staves."""
-    n = max(1, min(5, int(staff_lines)))
+    """Return vertical line offsets (in staff spaces from y_center) for 1..6-line staves."""
+    n = max(1, min(6, int(staff_lines)))
     if n == 1:
         return (0.0,)
     if n == 2:
@@ -69,16 +69,20 @@ def _staff_line_offsets(staff_lines: int) -> Tuple[float, ...]:
         return (-1.0, 0.0, 1.0)
     if n == 4:
         return (-1.5, -0.5, 0.5, 1.5)
+    if n == 6:
+        return (-2.5, -1.5, -0.5, 0.5, 1.5, 2.5)
     return (-2.0, -1.0, 0.0, 1.0, 2.0)
 
 
 def _staff_barline_span(staff_lines: int) -> Tuple[float, float]:
-    """Return (top_offset_sp, bot_offset_sp) for barlines on a 1..5-line staff."""
-    n = max(1, min(5, int(staff_lines)))
+    """Return (top_offset_sp, bot_offset_sp) for barlines on a 1..6-line staff."""
+    n = max(1, min(6, int(staff_lines)))
     if n <= 3:
         return (-1.0, 1.0)
     if n == 4:
         return (-1.5, 1.5)
+    if n == 6:
+        return (-2.5, 2.5)
     return (-2.0, 2.0)
 
 
@@ -97,6 +101,7 @@ class SystemLayout:
     sys_cram_strength: float = 0.0
     sys_slope_deg: float = 0.0
     sys_bow_px: float = 0.0
+    part_indices: List[int] = field(default_factory=list)
 
 
 def _estimate_system_vertical_extents(
@@ -130,13 +135,31 @@ def _estimate_system_vertical_extents(
     return (top_ext, bot_ext)
 
 
+def _part_has_active_content(part: Any, m_start: int, m_end: int) -> bool:
+    """Return True if ``part`` has any sounding/non-measure-rest notation in [m_start, m_end)."""
+    for m_i in range(m_start, m_end):
+        if m_i >= len(part.measures):
+            continue
+        pm = part.measures[m_i]
+        if int(getattr(pm, "measure_repeat", 0) or 0) > 0:
+            return True
+        if pm.multi_bar_rest > 1:
+            continue
+        for ev in pm.events:
+            if isinstance(ev, NoteEvent):
+                return True
+            if isinstance(ev, RestEvent) and not ev.is_measure_rest and str(ev.duration_kind).lower() != "whole":
+                return True
+    return False
+
+
 def layout_score_pages(
     score: ParsedScore,
     page_w: int = 1650,
     page_h: int = 2200,
     style: Optional[Dict[str, Any]] = None,
     rng: Optional[random.Random] = None,
-    max_parts: int = 12,
+    max_parts: int = 24,
 ) -> List[SystemLayout]:
     """Wrap score measures into systems that fit on page 1."""
     style = style or {}
@@ -145,6 +168,8 @@ def layout_score_pages(
     parts = score.parts[:max_parts]
     n_staves = max(1, len(parts))
     total_measures = score.num_measures
+    hide_empty_staves = bool(getattr(score, "hide_empty_staves", False) or style.get("hide_empty_staves", False))
+    sp_jitter_frac = float(np.clip(style.get("sp_jitter_frac", 0.0), 0.0, 0.12))
 
     sp_base = float(style.get("sp", style.get("staff_space", 16.0)))
     if n_staves >= 5:
@@ -292,10 +317,10 @@ def layout_score_pages(
         system_h = n_staves * staff_h + (n_staves - 1) * intra_gap
         if system_h > avail_h * 0.94:
             shrink = (avail_h * 0.94) / max(1.0, system_h)
-            sp = max(7.0, sp * shrink)
+            sp = max(5.2 if n_staves >= 13 else 7.0, sp * shrink)
             staff_h = 4.0 * sp
-            intra_gap = max(3.6 * sp, intra_gap * shrink)
-            inter_system_gap = max(4.5 * sp, inter_system_gap * shrink)
+            intra_gap = max(2.6 * sp if n_staves >= 13 else 3.6 * sp, intra_gap * shrink)
+            inter_system_gap = max(3.5 * sp if n_staves >= 13 else 4.5 * sp, inter_system_gap * shrink)
             system_h = n_staves * staff_h + (n_staves - 1) * intra_gap
 
     is_hist_clean = bool(style.get("historical_clean", False))
@@ -577,21 +602,31 @@ def layout_score_pages(
                 bow_lim = float(np.clip(bow_cfg_abs * 1.4, 1.5, 9.0))
                 sys_bow_px = float(np.clip(rng.uniform(-bow_lim, bow_lim), -9.0, 9.0))
 
+            sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
+            if hide_empty_staves and active_sys_count >= 1 and len(parts) >= 2:
+                active_pairs = [(p_i, p) for p_i, p in sys_part_pairs if _part_has_active_content(p, m_start, m_end)]
+                if active_pairs:
+                    sys_part_pairs = active_pairs
+
             staves: List[StaffLayout] = []
-            for s_i, p in enumerate(parts):
-                yc = y_cursor + s_i * (staff_h + intra_gap)
+            for local_s_i, (orig_p_i, p) in enumerate(sys_part_pairs):
+                yc = y_cursor + local_s_i * (staff_h + intra_gap)
+                sp_staff = sp
+                if sp_jitter_frac > 1e-4:
+                    sp_staff = float(np.clip(sp * (1.0 + rng.uniform(-sp_jitter_frac, sp_jitter_frac)), 4.6, 30.0))
                 staves.append(
                     StaffLayout(
-                        part_index=s_i,
+                        part_index=orig_p_i,
                         part_name=p.name,
                         brace_group=p.brace_group,
                         x_left=x_left,
                         x_right=x_right,
                         y_center=yc,
-                        sp=sp,
-                        staff_lines=max(1, min(5, int(getattr(p, "staff_lines", 5) or 5))),
+                        sp=sp_staff,
+                        staff_lines=max(1, min(6, int(getattr(p, "staff_lines", 5) or 5))),
                     )
                 )
+            sys_h_here = len(staves) * staff_h + max(0, len(staves) - 1) * intra_gap
 
             systems.append(
                 SystemLayout(
@@ -606,6 +641,7 @@ def layout_score_pages(
                     sys_cram_strength=sys_cram,
                     sys_slope_deg=sys_slope_deg,
                     sys_bow_px=sys_bow_px,
+                    part_indices=[st.part_index for st in staves],
                 )
             )
             sys_idx += 1
@@ -621,7 +657,7 @@ def layout_score_pages(
                 step_gap = step_gap * squeeze_mult
             # Hard legibility floor: center-to-center staff spacing >= 6.4*sp (staff_h = 4.0*sp -> gap >= 2.4*sp)
             step_gap = max(2.4 * sp, step_gap)
-            y_cursor += system_h + step_gap
+            y_cursor += sys_h_here + step_gap
 
             # Optional inter-system unused pre-ruled staff in historical_clean mode
             if (
@@ -1442,13 +1478,17 @@ def _resolve_latin_handwritten_font(
     *,
     italic: bool = False,
     strict_open_fonts: Optional[bool] = None,
+    seed: Optional[int] = None,
 ) -> Optional[Tuple[str, int]]:
     """Find a cursive/handwritten TrueType font whose SFNT cmap covers every char in ``word``.
 
     Bundled SIL OFL 1.1 handwriting fonts are always preferred over OS system fonts.
+    When ``seed`` is provided, deterministically permutes eligible open fonts per scribe
+    so Latin handwritten text samples across all bundled OFL faces.
     When ``strict_open_fonts=True`` (or ``HWSIM_STRICT_OPEN_FONTS=1``), proprietary
     Windows/macOS fonts are refused and the caller falls back to the procedural stroke font.
     """
+    import hashlib
     from . import unicode_text
 
     strict = unicode_text.is_strict_open_fonts(strict_open_fonts)
@@ -1456,10 +1496,29 @@ def _resolve_latin_handwritten_font(
     if not font_index_map:
         return None
     mode_key = "cursive_kurrent" if (italic and script_mode != "all_caps_copyist") else script_mode
-    candidates = _LATIN_HANDWRITTEN_FONT_CANDIDATES.get(mode_key, _LATIN_HANDWRITTEN_FONT_CANDIDATES["modern_mixed"])
+    raw_candidates = list(_LATIN_HANDWRITTEN_FONT_CANDIDATES.get(mode_key, _LATIN_HANDWRITTEN_FONT_CANDIDATES["modern_mixed"]))
     req_cps = [ord(c) for c in word if not c.isspace()]
     if not req_cps:
         return None
+    if seed is not None:
+        open_tier: List[str] = []
+        os_tier: List[str] = []
+        for fn in raw_candidates:
+            p = font_index_map.get(fn)
+            if not p:
+                continue
+            if unicode_text.is_open_font_path(p):
+                open_tier.append(fn)
+            elif not strict:
+                os_tier.append(fn)
+        if len(open_tier) > 1:
+            digest = hashlib.sha256(f"latin_font_perm:{mode_key}:{int(seed)}".encode("utf-8")).digest()
+            perm_rng = np.random.default_rng(int.from_bytes(digest[:8], "big"))
+            order = perm_rng.permutation(len(open_tier))
+            open_tier = [open_tier[int(i)] for i in order]
+        candidates: Sequence[str] = open_tier + os_tier
+    else:
+        candidates = raw_candidates
     for fn in candidates:
         path = font_index_map.get(fn)
         if not path:
@@ -1652,6 +1711,7 @@ def _draw_handwritten_text(
                     script_mode,
                     italic=italic,
                     strict_open_fonts=word_style.get("strict_open_fonts"),
+                    seed=word_style.get("font_seed"),
                 )
                 if resolved_ttf is not None:
                     ttf_end = _draw_latin_ttf_word(
@@ -2156,7 +2216,7 @@ def _export_training_systems(
     systems: List[SystemLayout],
     export_dir: Path,
     stem: str,
-    max_parts: Optional[int] = None,
+    max_parts: Optional[int] = 24,
     style: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Export cropped per-system PNGs and per-system MusicXML targets (plus optional bekern)."""
@@ -2183,12 +2243,14 @@ def _export_training_systems(
 
         m1 = sys_lay.measure_start + 1
         m2 = sys_lay.measure_end
+        sys_part_indices = sys_lay.part_indices if sys_lay.part_indices else [st.part_index for st in sys_lay.staves]
         sys_mxml = export_score_to_musicxml(
             score,
             export_dir / f"{sys_stem}.musicxml",
             measure_range=(sys_lay.measure_start, sys_lay.measure_end),
             max_parts=max_parts,
             style=style,
+            part_indices=sys_part_indices,
         )
         meas_arg = f"1..{max(1, m2 - m1 + 1)}"
 
@@ -2573,7 +2635,7 @@ def render_score_handwritten(
     page_h: int = 2200,
     export_train_dir: Optional[Union[str, Path]] = None,
     clean_paper: bool = False,
-    max_parts: int = 12,
+    max_parts: int = 24,
     historical_clean: bool = False,
     historical_era: bool = False,
     omit_cont_header_prob: Optional[float] = None,
@@ -2722,12 +2784,16 @@ def render_score_handwritten(
 
     # 1 & 2. Manuscript paper background + StrokeCanvas initialization
     is_tablet_stylus = bool(style.get("is_tablet_stylus", False))
+    use_non_periodic_tile = bool(style.get("non_periodic_tile", True))
+    if "font_seed" not in style or style.get("font_seed") is None:
+        style["font_seed"] = int(seed)
     if clean_paper or is_tablet_stylus:
         canvas = stroke_engine.StrokeCanvas(
             width=page_w,
             height=page_h,
             bg_rgb=(1.0, 1.0, 1.0) if clean_paper else paper_rgb,
             rng=np_rng,
+            non_periodic_tile=use_non_periodic_tile,
         )
     else:
         paper_arr = layout_quirks.make_manuscript_paper(page_w, page_h, style, np_rng)
@@ -2744,14 +2810,17 @@ def render_score_handwritten(
             bg_rgb=paper_rgb,
             rng=np_rng,
             init_buf=paper_f32 if paper_f32.shape == (page_h, page_w, 3) else None,
+            non_periodic_tile=use_non_periodic_tile,
         )
         if canvas.buf is not paper_f32 and hasattr(canvas, "buf") and canvas.buf.shape == paper_f32.shape:
             canvas.buf[:] = paper_f32
 
     # 2b. Pre-ink living-manuscript layers (mirrored verso bleed, fold crease, foxing clusters)
+    # Skipped on clean_paper AND digital tablet stylus pages (no physical paper foxing/folds/stains).
     manuscript_marks_log: List[Dict[str, Any]] = []
     layer3_counts: Dict[str, int] = {
         "harmonies": 0,
+        "chord_frames": 0,
         "rehearsals": 0,
         "figured_bass": 0,
         "custodes": 0,
@@ -2759,7 +2828,7 @@ def render_score_handwritten(
         "colla_parte": 0,
         "iron_gall_corrosion": 0,
     }
-    if not clean_paper:
+    if not clean_paper and not is_tablet_stylus:
         manuscript_marks.apply_pre_ink_manuscript_layers(canvas, style, np_rng, manuscript_marks_log)
 
     # Hoist page-invariant ductus & beam parameters out of measure/note loops.
@@ -2868,7 +2937,7 @@ def render_score_handwritten(
                     round(float(0.82 * staff_ink_rgb[c] + 0.18 * paper_rgb[c]), 4)
                     for c in range(3)
                 )
-            n_staff_lines = max(1, min(5, int(getattr(st_lay, "staff_lines", 5) or 5)))
+            n_staff_lines = max(1, min(6, int(getattr(st_lay, "staff_lines", 5) or 5)))
             line_offsets = _staff_line_offsets(n_staff_lines)
             if use_rastrum:
                 stroke_engine.draw_rastrum_staff(
@@ -2913,6 +2982,7 @@ def render_score_handwritten(
                 "measure_start": sys_lay.measure_start,
                 "measure_end": sys_lay.measure_end,
                 "is_blank_prerule": sys_lay.is_blank_prerule,
+                "part_indices": sys_lay.part_indices if sys_lay.part_indices else [st.part_index for st in sys_lay.staves],
                 "staves": sys_gt_staves,
             }
         )
@@ -2926,8 +2996,10 @@ def render_score_handwritten(
         # Draw system-left connecting barline & grand-staff braces
         if len(sys_lay.staves) >= 2:
             top_st = sys_lay.staves[0]
-            y_top = float(staff_curves[0][0](sys_lay.x_left, -2))
-            y_bot = float(staff_curves[-1][0](sys_lay.x_left, 2))
+            top_span = _staff_barline_span(getattr(top_st, "staff_lines", 5))
+            bot_span = _staff_barline_span(getattr(sys_lay.staves[-1], "staff_lines", 5))
+            y_top = float(staff_curves[0][0](sys_lay.x_left, top_span[0]))
+            y_bot = float(staff_curves[-1][0](sys_lay.x_left, bot_span[1]))
             glyph_variants.draw_barline(
                 canvas=canvas,
                 x=sys_lay.x_left,
@@ -2950,8 +3022,10 @@ def render_score_handwritten(
                     i0, i1 = idxs[0], idxs[-1]
                     if i0 == 0 and i1 == len(sys_lay.staves) - 1:
                         full_sys_braced = True
-                    by0 = float(staff_curves[i0][0](sys_lay.x_left, -2))
-                    by1 = float(staff_curves[i1][0](sys_lay.x_left, 2))
+                    sp0_b = _staff_barline_span(getattr(sys_lay.staves[i0], "staff_lines", 5))
+                    sp1_b = _staff_barline_span(getattr(sys_lay.staves[i1], "staff_lines", 5))
+                    by0 = float(staff_curves[i0][0](sys_lay.x_left, sp0_b[0]))
+                    by1 = float(staff_curves[i1][0](sys_lay.x_left, sp1_b[1]))
                     glyph_variants.draw_brace(
                         canvas=canvas,
                         x=sys_lay.x_left - sys_lay.staves[i0].sp * 0.7,
@@ -2963,8 +3037,8 @@ def render_score_handwritten(
                         rng=np_rng,
                     )
             if bool(style.get("force_system_brace", False)) and not full_sys_braced:
-                by0 = float(staff_curves[0][0](sys_lay.x_left, -2))
-                by1 = float(staff_curves[-1][0](sys_lay.x_left, 2))
+                by0 = float(staff_curves[0][0](sys_lay.x_left, top_span[0]))
+                by1 = float(staff_curves[-1][0](sys_lay.x_left, bot_span[1]))
                 glyph_variants.draw_brace(
                     canvas=canvas,
                     x=sys_lay.x_left - sys_lay.staves[0].sp * 0.7,
@@ -3131,11 +3205,12 @@ def render_score_handwritten(
 
                 # Left repeat barline if present
                 if meas.left_barline == "repeat_left":
+                    lb_top, lb_bot = _staff_barline_span(getattr(st_lay, "staff_lines", 5))
                     glyph_variants.draw_barline(
                         canvas=canvas,
                         x=bx0 + sp * 0.15,
-                        y_top=float(y_fn_2(bx0, -2)),
-                        y_bot=float(y_fn_2(bx0, 2)),
+                        y_top=float(y_fn_2(bx0, lb_top)),
+                        y_bot=float(y_fn_2(bx0, lb_bot)),
                         sp=sp,
                         kind="repeat-left",
                         color_rgb=ink_rgb,
@@ -3243,6 +3318,7 @@ def render_score_handwritten(
                     )
 
                 # Multi-bar rest shortcut
+                mrep_bars = int(getattr(meas, "measure_repeat", 0) or 0)
                 if meas.multi_bar_rest > 1:
                     _draw_multi_bar_rest(
                         canvas=canvas,
@@ -3258,6 +3334,51 @@ def render_score_handwritten(
                         np_rng=np_rng,
                     )
                     measure_beat_to_x[m_idx] = (lambda _b, x=0.5 * (cursor_x + bx1): x)
+                elif mrep_bars > 0:
+                    # Measure-repeat shorthand ('%' / '//' / '4'): skip drawing notes & render repeat symbol
+                    cx_rep = 0.5 * (cursor_x + bx1)
+                    _draw_ditto_repeat(
+                        canvas,
+                        stroke_engine,
+                        cx_rep,
+                        y_mid(cx_rep),
+                        sp,
+                        mrep_bars,
+                        ink_rgb,
+                        style,
+                        np_rng,
+                    )
+                    layer3_counts["ditto_repeats"] += 1
+                    measure_beat_to_x[m_idx] = (lambda _b, x=cx_rep: x)
+                    for dyn in meas.dynamics:
+                        dy = y_mid(cx_rep) + (sp * 3.25 if dyn.placement != "above" else -sp * 3.15)
+                        _draw_dynamic_marking(canvas, stroke_engine, dyn.text, cx_rep, dy, sp, ink_rgb, style, np_rng)
+                    for tmp in meas.tempos:
+                        tmp_pl = getattr(tmp, "placement", "above")
+                        ty = float(y_fn_2(cx_rep, 2)) + sp * 3.15 if tmp_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 2.15
+                        _draw_tempo_marking(
+                            canvas, stroke_engine, glyph_variants, tmp.text, cx_rep - sp * 0.3, ty, sp,
+                            ink_rgb, style, np_rng, italic=(tmp_pl == "below"), bold=(tmp_pl != "below"),
+                        )
+                    for harm in getattr(meas, "harmonies", []):
+                        h_pl = getattr(harm, "placement", "above")
+                        hy = float(y_fn_2(cx_rep, 2)) + sp * 3.35 if h_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 3.15
+                        _draw_harmony_symbol(canvas, stroke_engine, harm.text, cx_rep, hy, sp, ink_rgb, style, np_rng)
+                        layer3_counts["harmonies"] += 1
+                        if getattr(harm, "frame", None) is not None:
+                            f_ybot = (hy + sp * 2.8) if h_pl == "below" else (hy - sp * 1.35)
+                            glyph_variants.draw_chord_frame(
+                                canvas, harm.frame, cx_rep + sp * 0.5, f_ybot, sp, ink_rgb, style, np_rng
+                            )
+                            layer3_counts["chord_frames"] += 1
+                    for reh in getattr(meas, "rehearsals", []):
+                        r_pl = getattr(reh, "placement", "above")
+                        ry = float(y_fn_2(cx_rep, 2)) + sp * 3.85 if r_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 3.75
+                        _draw_rehearsal_mark(
+                            canvas, stroke_engine, reh.text, getattr(reh, "enclosure", "rectangle"),
+                            cx_rep, ry, sp, ink_rgb, style, np_rng,
+                        )
+                        layer3_counts["rehearsals"] += 1
                 else:
                     # Compute horizontal positions aligned by beat across voices (and correlated across staves)
                     extra_beats = (
@@ -3387,6 +3508,10 @@ def render_score_handwritten(
                     beam_groups: Dict[int, List[Tuple[float, float, float, int, str]]] = {}
                     tuplet_groups: Dict[int, List[Tuple[float, float, float, int, int]]] = {}
                     prev_note_by_voice: Dict[int, Dict[str, Any]] = {}
+                    open_hopo: Dict[int, Tuple[float, float, str]] = {}
+                    n_staff_lines_m = max(1, min(6, int(getattr(st_lay, "staff_lines", 5) or 5)))
+                    tab_line_offsets = _staff_line_offsets(n_staff_lines_m)
+                    is_tab_measure = str(meas.clef or "").upper().startswith("T-")
                     n_meas_in_sys = max(1, sys_lay.measure_end - sys_lay.measure_start)
                     pitch_slop = page_pitch_slop
                     chord_stag = page_chord_stag
@@ -3402,6 +3527,7 @@ def render_score_handwritten(
                         if isinstance(ev, RestEvent):
                             # Shift rests slightly up/down in polyphonic measures;
                             # whole rest hangs cleanly from line 4 (yc - sp) in single-voice measures.
+                            rest_sp = sp * (0.70 if getattr(ev, "is_cue", False) else 1.0)
                             ry = yc
                             if len(meas.voices_present) >= 2:
                                 ry += -sp * 1.1 if (ev.voice % 2 == 1) else sp * 1.1
@@ -3412,7 +3538,7 @@ def render_score_handwritten(
                                 rest_type=ev.duration_kind,
                                 cx=ex,
                                 cy=ry,
-                                sp=sp,
+                                sp=rest_sp,
                                 color_rgb=ink_rgb,
                                 style=style,
                                 rng=np_rng,
@@ -3421,9 +3547,9 @@ def render_score_handwritten(
                                 for d_i in range(ev.dots):
                                     expressive_glyphs.draw_augmentation_dot_variant(
                                         canvas,
-                                        ex + sp * (0.85 + d_i * 0.42),
-                                        ry - sp * 0.35,
-                                        sp,
+                                        ex + rest_sp * (0.85 + d_i * 0.42),
+                                        ry - rest_sp * 0.35,
+                                        rest_sp,
                                         ink_rgb,
                                         style,
                                         np_rng,
@@ -3439,13 +3565,18 @@ def render_score_handwritten(
                                 )
                             continue
 
-                        # NoteEvent / Chord / Grace Note
-                        if not ev.staff_steps:
+                        # NoteEvent / Chord / Grace Note / TAB Event
+                        ev_frets = getattr(ev, "frets", ()) or ()
+                        ev_strings = getattr(ev, "strings", ()) or ()
+                        has_tab_frets = any(f is not None for f in ev_frets)
+                        is_tab_ev = is_tab_measure or (n_staff_lines_m == 6 and has_tab_frets)
+                        if not ev.staff_steps and not has_tab_frets:
                             continue
-                        eff_sp = sp * (0.64 if ev.is_grace else 1.0)
-                        _draw_ledger_lines(
-                            canvas, stroke_engine, ex, yc, sp, ev.staff_steps, ink_rgb, style, np_rng, glyph_mod=glyph_variants
-                        )
+                        eff_sp = sp * (0.64 if ev.is_grace else (0.70 if getattr(ev, "is_cue", False) else 1.0))
+                        if not is_tab_ev:
+                            _draw_ledger_lines(
+                                canvas, stroke_engine, ex, yc, sp, ev.staff_steps, ink_rgb, style, np_rng, glyph_mod=glyph_variants
+                            )
 
                         eff_bg = eff_beam_groups[ev_idx]
                         if ev.is_grace:
@@ -3520,7 +3651,52 @@ def render_score_handwritten(
                                         last_nudged = False
 
                         roll_lean = float(np_rng.normal(0.0, chord_stag * 0.45)) if (chord_stag > 0.0 and n_heads >= 2) else 0.0
-                        for h_i, (st_step, acc_kind) in enumerate(zip(ev.staff_steps, ev.accidentals)):
+                        ev_bends = getattr(ev, "bends", ()) or ()
+                        step_acc_iter = (
+                            list(zip(ev.staff_steps, ev.accidentals))
+                            if ev.staff_steps
+                            else [(4, None) for _ in range(len(ev_frets))]
+                        )
+                        for h_i, (st_step, acc_kind) in enumerate(step_acc_iter):
+                            fret_val = ev_frets[h_i] if h_i < len(ev_frets) else None
+                            str_val = ev_strings[h_i] if h_i < len(ev_strings) else None
+                            if is_tab_ev and fret_val is not None:
+                                if str_val is not None and 1 <= int(str_val) <= n_staff_lines_m:
+                                    ny = float(y_fn_2(ex, tab_line_offsets[int(str_val) - 1]))
+                                else:
+                                    ny = yc - (st_step - 4) * (sp * 0.5)
+                                hx = ex
+                                ys_note.append(ny)
+                                xs_note.append(hx)
+                                step_to_y[st_step] = ny
+                                glyph_variants.draw_fret_number(
+                                    canvas=canvas,
+                                    fret=int(fret_val),
+                                    cx=hx,
+                                    cy=ny,
+                                    sp=eff_sp,
+                                    color_rgb=ink_rgb,
+                                    paper_rgb=paper_rgb,
+                                    style=ev_style,
+                                    rng=np_rng,
+                                )
+                                bend_info = ev_bends[h_i] if h_i < len(ev_bends) else None
+                                if bend_info is not None:
+                                    b_alter, b_pre, b_rel = bend_info
+                                    glyph_variants.draw_bend_arrow(
+                                        canvas=canvas,
+                                        x=hx + eff_sp * 0.45,
+                                        y=ny,
+                                        alter=float(b_alter),
+                                        pre_bend=bool(b_pre),
+                                        release=bool(b_rel),
+                                        sp=eff_sp,
+                                        color_rgb=ink_rgb,
+                                        style=ev_style,
+                                        rng=np_rng,
+                                    )
+                                continue
+
                             # Hard-clamp renderer pitch-slop to ±0.145*sp (+ ±0.025*sp in draw_notehead => <= ±0.17*sp total!)
                             y_slop = float(np.clip(np_rng.normal(0.0, pitch_slop * sp), -0.145 * sp, 0.145 * sp)) if pitch_slop > 0.0 else 0.0
                             ny = yc - (st_step - 4) * (sp * 0.5) + y_slop
@@ -3583,6 +3759,22 @@ def render_score_handwritten(
                                 notehead_shape=nh_shape,
                             )
 
+                            bend_info = ev_bends[h_i] if h_i < len(ev_bends) else None
+                            if bend_info is not None:
+                                b_alter, b_pre, b_rel = bend_info
+                                glyph_variants.draw_bend_arrow(
+                                    canvas=canvas,
+                                    x=hx + eff_sp * 0.55,
+                                    y=ny,
+                                    alter=float(b_alter),
+                                    pre_bend=bool(b_pre),
+                                    release=bool(b_rel),
+                                    sp=eff_sp,
+                                    color_rgb=ink_rgb,
+                                    style=ev_style,
+                                    rng=np_rng,
+                                )
+
                             if ev.dots > 0 and not ev.is_grace:
                                 dot_y = ny - (sp * 0.28 if st_step % 2 == 0 else 0.0)
                                 dot_base_x = max(ex, hx) + sp * 0.95
@@ -3598,6 +3790,28 @@ def render_score_handwritten(
                                         rng=np_rng,
                                     )
 
+                        # Hammer-on / Pull-off (HOPO) arcs
+                        if ys_note:
+                            hopo_y = min(ys_note) - eff_sp * 0.45
+                            for h_num in getattr(ev, "hopo_stops", ()) or ():
+                                if h_num in open_hopo:
+                                    hx0, hy0, hkind = open_hopo.pop(h_num)
+                                    glyph_variants.draw_hopo_arc(
+                                        canvas=canvas,
+                                        x0=hx0,
+                                        y0=hy0,
+                                        x1=ex,
+                                        y1=hopo_y,
+                                        kind=hkind,
+                                        above=True,
+                                        sp=eff_sp,
+                                        color_rgb=ink_rgb,
+                                        style=ev_style,
+                                        rng=np_rng,
+                                    )
+                            for h_num, h_kind in getattr(ev, "hopo_starts", ()) or ():
+                                open_hopo[int(h_num)] = (ex, hopo_y, str(h_kind))
+
                         # Chord roll drag ligature inside multi-note chords
                         if lig_prob > 0.0 and len(ys_note) >= 2 and float(np_rng.random()) < lig_prob * 0.55:
                             for ci in range(len(ys_note) - 1):
@@ -3607,12 +3821,12 @@ def render_score_handwritten(
                                     sp, ink_rgb, ev_style, np_rng, stem_dir=stem_dir,
                                 )
 
-                        # Stem & Flag
+                        # Stem & Flag (skipped on TAB fret-number staves)
                         tip_y = min(ys_note) if stem_dir == 1 else max(ys_note)
                         stem_x = ex + (eff_sp * 0.52 if stem_dir == 1 else -eff_sp * 0.52)
                         far_y = max(ys_note) if stem_dir == 1 else min(ys_note)
                         n_flags_ev = 0
-                        if ev.duration_kind != "whole":
+                        if ev.duration_kind != "whole" and not is_tab_ev:
                             anchor_y = min(ys_note) if stem_dir == 1 else max(ys_note)
                             far_y = max(ys_note) if stem_dir == 1 else min(ys_note)
                             stem_len_mult = glyph_variants.get_stem_length_multiplier(ev_style)
@@ -3728,6 +3942,50 @@ def render_score_handwritten(
                                     _draw_articulation(
                                         canvas, stroke_engine, art, stem_x, trem_y, stem_dir == 1, sp, ink_rgb, style, np_rng
                                     )
+                                elif art == "harmonic":
+                                    # Small open harmonic circle 'o' above notehead
+                                    r_h = max(1.6, sp * 0.26)
+                                    angs_h = np.linspace(0.0, 2.0 * math.pi, 16)
+                                    circ_h = np.column_stack(
+                                        [
+                                            ex + r_h * np.cos(angs_h),
+                                            cur_y_above + r_h * np.sin(angs_h),
+                                        ]
+                                    )
+                                    stroke_engine.draw_calligraphic_polyline(
+                                        canvas, circ_h, ink_rgb, max(0.85, sp * 0.11), style, kind="articulation"
+                                    )
+                                    cur_y_above -= sp * 0.85
+                                elif art in ("breath-mark", "breath_mark"):
+                                    # Handwritten breath comma near top staff line to the right of notehead
+                                    bx_bm = ex + sp * 0.85
+                                    by_bm = float(y_fn_2(bx_bm, -2)) - sp * 0.45
+                                    pts_bm = np.array(
+                                        [
+                                            [bx_bm, by_bm - sp * 0.28],
+                                            [bx_bm + sp * 0.10, by_bm],
+                                            [bx_bm - sp * 0.14, by_bm + sp * 0.36],
+                                        ],
+                                        dtype=np.float64,
+                                    )
+                                    stroke_engine.draw_calligraphic_polyline(
+                                        canvas, pts_bm, ink_rgb, max(0.95, sp * 0.14), style, kind="articulation"
+                                    )
+                                elif art == "caesura":
+                                    # Railroad-track double diagonal slash '//' across top staff line
+                                    cx_cs = ex + sp * 0.95
+                                    cy_cs = float(y_fn_2(cx_cs, -2))
+                                    for d_cs in (-sp * 0.18, sp * 0.18):
+                                        pts_cs = np.array(
+                                            [
+                                                [cx_cs + d_cs - sp * 0.18, cy_cs + sp * 0.55],
+                                                [cx_cs + d_cs + sp * 0.24, cy_cs - sp * 0.72],
+                                            ],
+                                            dtype=np.float64,
+                                        )
+                                        stroke_engine.draw_calligraphic_polyline(
+                                            canvas, pts_cs, ink_rgb, max(0.95, sp * 0.13), style, kind="articulation"
+                                        )
                                 elif art in ("fermata", "trill", "up-bow", "up_bow", "down-bow", "down_bow"):
                                     ay = cur_y_above - (sp * 0.35 if art == "fermata" else sp * 0.2)
                                     _draw_articulation(
@@ -4026,13 +4284,19 @@ def render_score_handwritten(
                             bold=(tmp_pl != "below"),
                         )
 
-                    # Layer-3 Chord Symbols (<harm>)
+                    # Layer-3 Chord Symbols (<harm>) & optional Chord Frame (<frame>)
                     for harm in getattr(meas, "harmonies", []):
                         hx = beat_to_x(harm.beat_offset)
                         h_pl = getattr(harm, "placement", "above")
                         hy = float(y_fn_2(hx, 2)) + sp * 3.35 if h_pl == "below" else float(y_fn_2(hx, -2)) - sp * 3.15
                         _draw_harmony_symbol(canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng)
                         layer3_counts["harmonies"] += 1
+                        if getattr(harm, "frame", None) is not None:
+                            f_ybot = (hy + sp * 2.8) if h_pl == "below" else (hy - sp * 1.35)
+                            glyph_variants.draw_chord_frame(
+                                canvas, harm.frame, hx + sp * 0.5, f_ybot, sp, ink_rgb, style, np_rng
+                            )
+                            layer3_counts["chord_frames"] += 1
 
                     # Layer-3 Rehearsal Marks (<reh>)
                     for reh in getattr(meas, "rehearsals", []):
@@ -4252,6 +4516,54 @@ def render_score_handwritten(
                         kind="volta",
                     )
 
+            # Draw Piano Pedal spans (<pedal>: sustain Ped./*, sostenuto Sost., una-corda)
+            for ped in getattr(part, "pedals", []):
+                if ped.end_measure < m_lo or ped.start_measure >= m_hi:
+                    continue
+                p_starts_here = ped.start_measure in measure_beat_to_x
+                p_ends_here = ped.end_measure in measure_beat_to_x
+                px0 = measure_beat_to_x[ped.start_measure](ped.start_beat) if p_starts_here else (sys_lay.x_left + sp * 2.4)
+                px1 = measure_beat_to_x[ped.end_measure](ped.end_beat) if p_ends_here else (sys_lay.x_right - sp * 0.4)
+                if px1 <= px0 + sp * 0.5:
+                    px1 = min(sys_lay.x_right - sp * 0.3, px0 + sp * 3.0)
+                py = y_mid(0.5 * (px0 + px1)) + sp * 4.25
+                ped_w = max(0.85, sp * 0.11)
+                line_x0 = px0
+                if getattr(ped, "sign", True) and p_starts_here:
+                    ped_lbl = (
+                        "Sost."
+                        if ped.kind == "sostenuto"
+                        else ("una corda" if ped.kind == "una-corda" else "Ped.")
+                    )
+                    line_x0 = _draw_handwritten_text(
+                        canvas, stroke_engine, ped_lbl, px0 - sp * 0.25, py + sp * 0.15,
+                        sp * 0.90, ink_rgb, style, np_rng, italic=True, sp=sp,
+                    ) + sp * 0.25
+                if getattr(ped, "line", True):
+                    if line_x0 < px1 - sp * 0.15:
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas,
+                            np.array([[line_x0, py], [px1, py]], dtype=np.float64),
+                            ink_rgb,
+                            ped_w,
+                            style,
+                            kind="volta",
+                        )
+                    if p_ends_here:
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas,
+                            np.array([[px1, py], [px1, py - sp * 0.65]], dtype=np.float64),
+                            ink_rgb,
+                            ped_w,
+                            style,
+                            kind="volta",
+                        )
+                elif getattr(ped, "sign", True) and p_ends_here:
+                    _draw_handwritten_text(
+                        canvas, stroke_engine, "*", px1 - sp * 0.25, py + sp * 0.15,
+                        sp * 0.95, ink_rgb, style, np_rng, italic=False, sp=sp,
+                    )
+
         # Cross-staff barlines (grand_staff_connected / full_system_connected / mensurstrich_between)
         bar_span_mode = str(style.get("barline_span_mode") or "per_staff").strip().lower()
         if len(sys_lay.staves) >= 2 and bar_span_mode in ("grand_staff_connected", "full_system_connected", "mensurstrich_between"):
@@ -4263,8 +4575,8 @@ def render_score_handwritten(
                             continue
                     x_a = staff_bar_x[s_a][_rel_m] if s_a < len(staff_bar_x) and _rel_m < len(staff_bar_x[s_a]) else bx1
                     x_b = staff_bar_x[s_a + 1][_rel_m] if (s_a + 1) < len(staff_bar_x) and _rel_m < len(staff_bar_x[s_a + 1]) else bx1
-                    y_gap0 = float(staff_curves[s_a][0](x_a, 2))
-                    y_gap1 = float(staff_curves[s_a + 1][0](x_b, -2))
+                    y_gap0 = float(staff_curves[s_a][0](x_a, _staff_barline_span(getattr(st_a, "staff_lines", 5))[1]))
+                    y_gap1 = float(staff_curves[s_a + 1][0](x_b, _staff_barline_span(getattr(st_b, "staff_lines", 5))[0]))
                     if abs(x_b - x_a) <= 0.5:
                         glyph_variants.draw_barline(
                             canvas=canvas, x=0.5 * (x_a + x_b), y_top=y_gap0, y_bot=y_gap1,
@@ -4298,6 +4610,7 @@ def render_score_handwritten(
         rng=np_rng,
         marks_out=manuscript_marks_log,
         clean_paper=clean_paper,
+        allow_non_gt_text=bool(style.get("allow_non_gt_text", False)),
     )
 
     # Optional legacy margin annotations (boxed rehearsal marks & conductor cues)
@@ -4383,6 +4696,62 @@ def render_score_handwritten(
     final_img = canvas.to_pil()
     final_img.save(out_path, compress_level=1)
 
+    def _clean_json_val(v: Any) -> Any:
+        if isinstance(v, (bool, int, float, str)) or v is None:
+            return v
+        if isinstance(v, (np.floating, np.integer)):
+            return v.item()
+        if isinstance(v, (list, tuple)):
+            return [_clean_json_val(x) for x in v]
+        if isinstance(v, dict):
+            return {str(k): _clean_json_val(val) for k, val in v.items()}
+        return str(v)
+
+    l3_script_style_val = _resolve_l3_script_style(style)
+    verso_bleed_val = (
+        float(style["verso_bleed_alpha"])
+        if "verso_bleed_alpha" in style and style["verso_bleed_alpha"] is not None
+        else None
+    )
+    has_verso_bleed_flag = bool(
+        (verso_bleed_val is not None and verso_bleed_val > 0.0)
+        or float(style.get("bleed_through", 0.0) or 0.0) > 0.0
+    )
+    style_metadata: Dict[str, Any] = {
+        "name": display_style_name,
+        "preset_name": str(style.get("modern_preset") or style.get("name") or display_style_name),
+        "modern_preset": style.get("modern_preset"),
+        "era": str(style.get("era") or ""),
+        "era_bucket": style.get("era_bucket"),
+        "subera": style.get("subera"),
+        "substrate": style.get("substrate") or style.get("paper_type"),
+        "paper_type": style.get("paper_type"),
+        "paper_tone": style.get("paper_tone"),
+        "paper_rgb": _clean_json_val(paper_rgb),
+        "stationery": style.get("paper_background_grid") or style.get("stationery") or "none",
+        "binding": str(style.get("paper_binding_mode") or style.get("binding") or "none"),
+        "paper_binding_mode": str(style.get("paper_binding_mode") or style.get("binding") or "none"),
+        "implement": style.get("implement"),
+        "nib_width_px": round(
+            float(style["nib_width_px"]) if style.get("nib_width_px") is not None else float(stroke_scale) * 2.0,
+            2,
+        ),
+        "stroke_scale": round(float(stroke_scale), 4),
+        "slant_deg": round(float(style.get("slant_deg", 0.0) or 0.0), 2),
+        "scribe_id": str(style.get("scribe_id") or style.get("name") or display_style_name),
+        "is_tablet_stylus": bool(is_tablet_stylus),
+        "font_family": str(style.get("font_family") or l3_script_style_val),
+        "l3_script_style": l3_script_style_val,
+        "has_verso_bleed": has_verso_bleed_flag,
+        "bleed_through": round(float(style.get("bleed_through", 0.0) or 0.0), 4),
+        "rehearsal_graphics_density": round(float(style.get("rehearsal_graphics_density", 0.0) or 0.0), 4),
+        "sp_jitter_frac": round(float(style.get("sp_jitter_frac", 0.0) or 0.0), 4),
+        "ink_dip_period": _clean_json_val(style.get("ink_dip_period")),
+        "non_periodic_tile": bool(use_non_periodic_tile),
+        "font_seed": int(style.get("font_seed", seed)),
+    }
+    style_metadata = {k: v for k, v in style_metadata.items() if v is not None}
+
     gt_payload: Dict[str, Any] = {
         "score_title": score.title,
         "source_path": str(score_path),
@@ -4401,12 +4770,13 @@ def render_score_handwritten(
         "hairline_ink_mode": style.get("hairline_ink_mode"),
         "scanner_border_mode": style.get("scanner_border_mode", "none"),
         "n_blank_prerule_staves": sum(len(s.staves) for s in systems if s.is_blank_prerule),
-        "verso_bleed_alpha": float(style["verso_bleed_alpha"]) if "verso_bleed_alpha" in style and style["verso_bleed_alpha"] is not None else None,
+        "verso_bleed_alpha": verso_bleed_val,
         "omit_cont_header_prob": float(eff_omit_cont_prob),
         "omit_cont_header": bool(omit_cont_header_active),
         "omit_continuation_clefs_keys": bool(eff_omit_cont_clefs_keys),
-        "l3_script_style": _resolve_l3_script_style(style),
+        "l3_script_style": l3_script_style_val,
         "layer3_counts": layer3_counts,
+        "style_metadata": style_metadata,
         "systems": gt_systems,
     }
     if manuscript_marks_log:

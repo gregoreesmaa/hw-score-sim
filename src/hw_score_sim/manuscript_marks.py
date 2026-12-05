@@ -194,7 +194,12 @@ def _log_mark(
     text: Optional[str] = None,
     system_index: Optional[int] = None,
     measure_index: Optional[int] = None,
+    allow_non_gt_text: bool = False,
 ) -> None:
+    if layer == "rehearsal_graphics" or (not allow_non_gt_text and layer != "measure_numbers"):
+        assert text is None, (
+            f"Non-GT text leak detected in layer={layer!r}, kind={kind!r}: text={text!r}"
+        )
     marks.append({
         "layer": layer,
         "persona": persona,
@@ -452,6 +457,8 @@ def draw_cancelled_false_start(
     style: Dict[str, Any],
     rng: np.random.Generator,
     marks_out: List[Dict[str, Any]],
+    *,
+    allow_non_gt_text: bool = False,
 ) -> None:
     """Draw a dummy 2-4 note false start and cancel it with one of 7 styles (off-GT only)."""
     ink_rgb = style.get("ink_rgb", (0.14, 0.12, 0.10))
@@ -484,8 +491,9 @@ def draw_cancelled_false_start(
         wy = y_center + 1.15 * sp * np.cos(2.0 * math.pi * 6.0 * t)
         draw_calligraphic_polyline(canvas, np.column_stack((wx, wy)), ink_rgb, lw * 1.35, style, kind="annotation")
     elif cancel_style == "vide_cut_bracket":
-        draw_mark_text(canvas, "[vi-", x0 - 1.2 * sp, y_center - 1.5 * sp, sp * 1.05, ink_rgb, style, rng, bold=True)
-        draw_mark_text(canvas, "-de]", x1 - 0.6 * sp, y_center - 1.5 * sp, sp * 1.05, ink_rgb, style, rng, bold=True)
+        if allow_non_gt_text:
+            draw_mark_text(canvas, "[vi-", x0 - 1.2 * sp, y_center - 1.5 * sp, sp * 1.05, ink_rgb, style, rng, bold=True)
+            draw_mark_text(canvas, "-de]", x1 - 0.6 * sp, y_center - 1.5 * sp, sp * 1.05, ink_rgb, style, rng, bold=True)
         for seg_x in np.linspace(x0 + 0.8 * sp, x1 - 0.8 * sp, 5):
             draw_calligraphic_polyline(canvas, np.array([[seg_x, y_center - 1.8 * sp], [seg_x + 0.45 * sp, y_center - 1.8 * sp]], dtype=np.float64), ink_rgb, lw, style, kind="annotation")
     elif cancel_style == "ink_blot_smear_out":
@@ -498,12 +506,14 @@ def draw_cancelled_false_start(
         ], dtype=np.float64)
         draw_calligraphic_polyline(canvas, box, ink_rgb, lw * 1.1, style, kind="annotation")
         draw_calligraphic_polyline(canvas, np.array([[x0, y_center + 1.5 * sp], [x1, y_center - 1.5 * sp]], dtype=np.float64), ink_rgb, lw * 1.6, style, kind="annotation")
-        draw_mark_text(canvas, "OUT", x1 + 0.3 * sp, y_center + 0.3 * sp, sp * 0.90, ink_rgb, style, rng, bold=True)
+        if allow_non_gt_text:
+            draw_mark_text(canvas, "OUT", x1 + 0.3 * sp, y_center + 0.3 * sp, sp * 0.90, ink_rgb, style, rng, bold=True)
 
     _log_mark(
         marks_out, layer="scratch_out", kind="cancelled_false_start", substyle=cancel_style,
         bbox_xyxy=(x0, y_center - 1.8 * sp, x1, y_center + 1.8 * sp),
         tool="scribe_ink", color_rgb=ink_rgb,
+        allow_non_gt_text=allow_non_gt_text,
     )
 
 
@@ -802,9 +812,11 @@ def _draw_persona_overlays(
     style: Dict[str, Any],
     rng: np.random.Generator,
     marks_out: List[Dict[str, Any]],
+    *,
+    allow_non_gt_text: bool = False,
 ) -> None:
     """Draw persona-specific multi-tool overlays strictly inside safe zones."""
-    if persona == "none" or density <= 0.01 or not active_systems:
+    if not allow_non_gt_text or persona == "none" or density <= 0.01 or not active_systems:
         return
 
     w, h = canvas.width, canvas.height
@@ -830,7 +842,7 @@ def _draw_persona_overlays(
                     draw_mark_text(canvas, lbl, bx - sp * 0.35, y_lane + sp * 0.45, sp * 1.15, t_rgb, t_style, rng, bold=True)
                     guard.reserve(*bbox)
                     _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="rehearsal_box",
-                              substyle=tool, bbox_xyxy=bbox, tool=tool, color_rgb=t_rgb, text=lbl, system_index=sys_lay.system_index)
+                              substyle=tool, bbox_xyxy=bbox, tool=tool, color_rgb=t_rgb, text=lbl, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
 
             # Eyeglasses o--o ("watch the stick!") on a barline
             if len(sys_lay.bar_x_bounds) >= 2 and float(rng.random()) < density * 0.75:
@@ -859,7 +871,7 @@ def _draw_persona_overlays(
                     _, b2 = draw_mark_text(canvas, cue, cx, cy, sp * 1.15, t_rgb, t_style, rng, bold=True)
                     guard.reserve(*b2)
                     _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="conductor_cue",
-                              substyle=tool, bbox_xyxy=b2, tool=tool, color_rgb=t_rgb, text=cue, system_index=sys_lay.system_index)
+                              substyle=tool, bbox_xyxy=b2, tool=tool, color_rgb=t_rgb, text=cue, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
 
     elif persona == "string_section_pencil":
         t_style, t_rgb = _tool_style(style, "graphite_2b")
@@ -903,7 +915,7 @@ def _draw_persona_overlays(
                     _, b2 = draw_mark_text(canvas, "Ped.", px, py, sp * 1.0, t_rgb, t_style, rng, italic=True)
                     guard.reserve(*b2)
                     _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="pedal_mark",
-                              bbox_xyxy=b2, tool="graphite_hard_hb", color_rgb=t_rgb, text="Ped.", system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx)
+                              bbox_xyxy=b2, tool="graphite_hard_hb", color_rgb=t_rgb, text="Ped.", system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx, allow_non_gt_text=allow_non_gt_text)
                     rx = bx1 - sp * 1.2
                     rbbox = (rx, py - sp * 0.9, rx + sp * 0.9, py + sp * 0.2)
                     if guard.is_safe(*rbbox):
@@ -926,7 +938,7 @@ def _draw_persona_overlays(
                 draw_mark_text(canvas, lbl, cx, cy, sp * 1.05, t_rgb, t_style, rng, bold=True)
                 guard.reserve(*bbox)
                 _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="section_header",
-                          bbox_xyxy=bbox, tool="felt_chisel_black", color_rgb=t_rgb, text=lbl, system_index=sys_lay.system_index)
+                          bbox_xyxy=bbox, tool="felt_chisel_black", color_rgb=t_rgb, text=lbl, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
 
     elif persona == "choral_rehearsal":
         t_style, t_rgb = _tool_style(style, "graphite_2b")
@@ -962,7 +974,7 @@ def _draw_persona_overlays(
             draw_mark_text(canvas, lbl, cx - rx * 0.62, cy + sp * 0.32, sp * 0.82, t_rgb, t_style, rng, bold=True)
             guard.reserve(*bbox)
             _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="library_stamp",
-                      substyle=tool, bbox_xyxy=bbox, tool=tool, color_rgb=t_rgb, text=lbl)
+                      substyle=tool, bbox_xyxy=bbox, tool=tool, color_rgb=t_rgb, text=lbl, allow_non_gt_text=allow_non_gt_text)
 
     elif persona == "film_studio_copyist":
         hl_tool = "highlighter_yellow" if float(rng.random()) < 0.68 else "highlighter_green"
@@ -983,7 +995,7 @@ def _draw_persona_overlays(
                 _, b2 = draw_mark_text(canvas, cue, cx, cy, sp * 0.95, t_rgb, t_style, rng, bold=True)
                 guard.reserve(*bbox)
                 _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="studio_timecode",
-                          substyle=hl_tool, bbox_xyxy=bbox, tool=hl_tool, color_rgb=hl_rgb, text=cue, system_index=sys_lay.system_index)
+                          substyle=hl_tool, bbox_xyxy=bbox, tool=hl_tool, color_rgb=hl_rgb, text=cue, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
 
     elif persona == "composer_working_draft":
         t_style, t_rgb = _tool_style(style, "graphite_2b")
@@ -1002,7 +1014,7 @@ def _draw_persona_overlays(
                 _, b2 = draw_mark_text(canvas, cue, cx, cy, sp * 0.92, t_rgb, t_style, rng, italic=True)
                 guard.reserve(*b2)
                 _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="draft_callout",
-                          bbox_xyxy=b2, tool="graphite_2b", color_rgb=t_rgb, text=cue, system_index=sys_lay.system_index)
+                          bbox_xyxy=b2, tool="graphite_2b", color_rgb=t_rgb, text=cue, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
 
 
 def apply_whiteout_or_erased_ghost(
@@ -1246,6 +1258,7 @@ def apply_post_notation_manuscript_marks(
     marks_out: List[Dict[str, Any]],
     *,
     clean_paper: bool = False,
+    allow_non_gt_text: bool = False,
 ) -> Dict[str, Any]:
     """Apply all post-notation living-manuscript layers (100% OMR GT safe) and return summary."""
     guard = SafeZoneGuard.from_systems(canvas.width, canvas.height, systems)
@@ -1258,19 +1271,29 @@ def apply_post_notation_manuscript_marks(
         persona = "none"
     overlay_density = float(np.clip(style.get("overlay_density", 0.0), 0.0, 1.0))
 
-    # Layer 1: Persona Overlays
-    if persona != "none" and overlay_density > 0.01:
-        _draw_persona_overlays(canvas, active_systems, guard, persona, overlay_density, style, rng, marks_out)
+    # Layer 1: Persona Overlays (hard-skipped when not allow_non_gt_text to prevent zero non-GT text leaks)
+    if allow_non_gt_text and persona != "none" and overlay_density > 0.01:
+        _draw_persona_overlays(
+            canvas,
+            active_systems,
+            guard,
+            persona,
+            overlay_density,
+            style,
+            rng,
+            marks_out,
+            allow_non_gt_text=allow_non_gt_text,
+        )
 
     # Layer 1b: Strictly Non-Text Graphical Rehearsal Annotations (SafeZoneGuard-protected, zero non-GT text)
     reh_gfx_density = float(np.clip(style.get("rehearsal_graphics_density", 0.0), 0.0, 1.0))
     if reh_gfx_density > 0.01 and active_systems:
         _draw_non_text_rehearsal_marks(canvas, active_systems, guard, reh_gfx_density, style, rng, marks_out)
 
-    # Layer 3: Handwritten Chord Symbols
+    # Layer 3: Handwritten Chord Symbols (hard-skipped when not allow_non_gt_text)
     chord_prob = float(np.clip(style.get("chord_symbols_prob", 0.0), 0.0, 1.0))
     chord_style = str(style.get("chord_symbol_style") or ("jazz_realbook" if persona == "jazz_realbook_chart" else "none"))
-    if chord_prob > 0.0 and chord_style in _CHORD_VOCABS and active_systems:
+    if allow_non_gt_text and chord_prob > 0.0 and chord_style in _CHORD_VOCABS and active_systems:
         vocab = _CHORD_VOCABS[chord_style]
         t_tool = "felt_chisel_black" if chord_style == "jazz_realbook" else "scribe_ink"
         t_style, t_rgb = _tool_style(style, t_tool)
@@ -1290,11 +1313,14 @@ def apply_post_notation_manuscript_marks(
                     guard.reserve(*b2)
                     _log_mark(marks_out, layer="chord_symbols", persona=persona, kind="chord_symbol",
                               substyle=chord_style, bbox_xyxy=b2, tool=t_tool, color_rgb=t_rgb, text=sym,
-                              system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx)
+                              system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx,
+                              allow_non_gt_text=allow_non_gt_text)
 
-    # Layer 4: Measure Numbers
+    # Layer 4: Measure Numbers (when not allow_non_gt_text, disallow boxed/circled; allow only plain/italic_underlined/none)
     mnum_prob = float(np.clip(style.get("measure_numbers_prob", 0.0), 0.0, 1.0))
     mnum_style = str(style.get("measure_number_style") or "none")
+    if not allow_non_gt_text and mnum_style not in ("none", "plain", "italic_underlined"):
+        mnum_style = "plain" if mnum_style in ("boxed", "circled") else "none"
     if mnum_prob > 0.0 and mnum_style != "none" and mnum_style in MEASURE_NUMBER_STYLES and active_systems:
         ink_rgb = style.get("ink_rgb", (0.14, 0.12, 0.10))
         for sys_lay in active_systems:
@@ -1322,14 +1348,20 @@ def apply_post_notation_manuscript_marks(
                 guard.reserve(*bbox)
                 _log_mark(marks_out, layer="measure_numbers", persona=persona, kind="measure_number",
                           substyle=mnum_style, bbox_xyxy=b2, tool="scribe_ink", color_rgb=ink_rgb, text=mnum,
-                          system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx)
+                          system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx,
+                          allow_non_gt_text=allow_non_gt_text)
 
     # Layer 2: Off-GT Cancellations (strictly on blank prerule staves or bottom unused space)
     scratch_prob = float(np.clip(style.get("scratch_out_prob", 0.0), 0.0, 1.0))
     if scratch_prob > 0.0 and float(rng.random()) < scratch_prob:
-        cancel_style = str(style.get("cancellation_style") or rng.choice(CANCELLATION_STYLES))
-        if cancel_style not in CANCELLATION_STYLES:
-            cancel_style = CANCELLATION_STYLES[0]
+        allowed_cancels = (
+            CANCELLATION_STYLES
+            if allow_non_gt_text
+            else tuple(c for c in CANCELLATION_STYLES if c not in ("vide_cut_bracket", "box_and_strike"))
+        )
+        cancel_style = str(style.get("cancellation_style") or rng.choice(allowed_cancels))
+        if cancel_style not in allowed_cancels:
+            cancel_style = str(rng.choice(allowed_cancels))
         placed = False
         if blank_systems:
             bs = blank_systems[0].staves[0]
@@ -1337,7 +1369,10 @@ def apply_post_notation_manuscript_marks(
             cx0 = bs.x_left + float(rng.uniform(0.08, 0.55)) * (bs.x_right - bs.x_left - span_w)
             bbox = (cx0, bs.y_center - 2.0 * bs.sp, cx0 + span_w, bs.y_center + 2.0 * bs.sp)
             if guard.is_safe(*bbox):
-                draw_cancelled_false_start(canvas, cx0, bs.y_center, span_w, bs.sp, cancel_style, style, rng, marks_out)
+                draw_cancelled_false_start(
+                    canvas, cx0, bs.y_center, span_w, bs.sp, cancel_style, style, rng, marks_out,
+                    allow_non_gt_text=allow_non_gt_text,
+                )
                 guard.reserve(*bbox)
                 placed = True
         if not placed and active_systems:
@@ -1347,7 +1382,10 @@ def apply_post_notation_manuscript_marks(
             cx0 = float(active_systems[-1].x_left) + avg_sp * 2.0
             bbox = (cx0, cand_y - 2.0 * avg_sp, cx0 + span_w, cand_y + 2.0 * avg_sp)
             if cand_y + 2.5 * avg_sp < canvas.height - 16.0 and guard.is_safe(*bbox):
-                draw_cancelled_false_start(canvas, cx0, cand_y, span_w, avg_sp, cancel_style, style, rng, marks_out)
+                draw_cancelled_false_start(
+                    canvas, cx0, cand_y, span_w, avg_sp, cancel_style, style, rng, marks_out,
+                    allow_non_gt_text=allow_non_gt_text,
+                )
                 guard.reserve(*bbox)
 
     # Layer 2b: In-bar / bar-adjacent composer cross-outs & ink corrections (OMR-safe)
@@ -1355,9 +1393,9 @@ def apply_post_notation_manuscript_marks(
     if in_bar_prob > 0.0 and float(rng.random()) < in_bar_prob and active_systems:
         draw_in_bar_crossout(canvas, active_systems, guard, style, rng, marks_out)
 
-    # Layer 6: Caret ^ Insertions & Marginal Callouts
+    # Layer 6: Caret ^ Insertions & Marginal Callouts (hard-skipped when not allow_non_gt_text)
     caret_prob = float(np.clip(style.get("caret_callout_prob", 0.0), 0.0, 1.0))
-    if caret_prob > 0.0 and float(rng.random()) < caret_prob and active_systems:
+    if allow_non_gt_text and caret_prob > 0.0 and float(rng.random()) < caret_prob and active_systems:
         sys_lay = active_systems[int(rng.integers(0, len(active_systems)))]
         top_st = sys_lay.staves[0]
         sp = float(top_st.sp)
@@ -1372,7 +1410,8 @@ def apply_post_notation_manuscript_marks(
             draw_mark_text(canvas, callout, cx + 0.6 * sp, cy - 0.55 * sp, sp * 0.90, ink_rgb, style, rng, italic=True)
             guard.reserve(*bbox)
             _log_mark(marks_out, layer="caret_callout", persona=persona, kind="caret_insertion",
-                      bbox_xyxy=bbox, tool="scribe_ink", color_rgb=ink_rgb, text=callout, system_index=sys_lay.system_index)
+                      bbox_xyxy=bbox, tool="scribe_ink", color_rgb=ink_rgb, text=callout, system_index=sys_lay.system_index,
+                      allow_non_gt_text=allow_non_gt_text)
 
     # Layer 5: Wet-Ink Accidents (Ink Blots, Quill Tests, Palm Smears)
     if not clean_paper:
