@@ -402,22 +402,24 @@ def _get_font_file_index(*, strict_open_fonts: Optional[bool] = None) -> Dict[st
         return cached
 
     idx: Dict[str, str] = {}
-    # 1. Bundled & user-injected SIL OFL 1.1 fonts (always first)
+    # 1. Bundled & user-injected SIL OFL 1.1 fonts (always first, sorted for cross-OS determinism)
     for root_dir in _bundled_open_font_dirs():
         try:
-            for dirpath, _, filenames in os.walk(root_dir):
-                for fn in filenames:
+            for dirpath, dirnames, filenames in os.walk(root_dir):
+                dirnames.sort()
+                for fn in sorted(filenames):
                     low = fn.lower()
                     if low.endswith((".ttf", ".ttc", ".otf")) and low not in idx:
                         idx[low] = os.path.join(dirpath, fn)
         except Exception:
             continue
 
-    # 2. System fonts (filtered to open-licensed fonts only when strict=True)
+    # 2. System fonts (filtered to open-licensed fonts only when strict=True, sorted for determinism)
     for root_dir in _system_font_dirs():
         try:
-            for dirpath, _, filenames in os.walk(root_dir):
-                for fn in filenames:
+            for dirpath, dirnames, filenames in os.walk(root_dir):
+                dirnames.sort()
+                for fn in sorted(filenames):
                     low = fn.lower()
                     if low.endswith((".ttf", ".ttc", ".otf")) and low not in idx:
                         full = os.path.join(dirpath, fn)
@@ -559,15 +561,39 @@ def permute_script_fonts(
             continue
     seen_low = {c.lower() for c in raw_candidates}
     extra_open: List[str] = []
+    # Script-representative codepoint probes & CJK/RTL exclusion tags so CJK/Arabic/Hebrew
+    # fonts injected into fonts_ofl/ never hijack Latin/Cyrillic/Greek runs.
+    _SCRIPT_PROBES: Dict[str, Tuple[int, ...]] = {
+        "latin": (0x0041, 0x0061, 0x0065),
+        "cyrillic": (0x0410, 0x0430, 0x0435),
+        "greek": (0x0391, 0x03B1, 0x03B5),
+        "cjk_jp": (0x3042, 0x30A2),
+        "cjk_kr": (0xAC00, 0xD55C),
+        "cjk_zh": (0x4E2D, 0x6587),
+        "arabic": (0x0627, 0x0628),
+        "hebrew": (0x05D0, 0x05D1),
+    }
+    _NON_EU_FONT_HINTS = (
+        "cjk", "han", "kurenaido", "mashanzheng", "nanumpen", "nanum", "ipa", "wqy",
+        "takao", "arabic", "amiri", "ruqaa", "hebrew", "david",
+    )
+    probes = _SCRIPT_PROBES.get(script, ())
     if open_dirs_resolved:
         for low_name, full_path in sorted(font_index_map.items()):
             if low_name in seen_low:
                 continue
             try:
                 res_p = Path(full_path).resolve()
-                if any(res_p.is_relative_to(od) for od in open_dirs_resolved):
-                    extra_open.append(low_name)
-                    seen_low.add(low_name)
+                if not any(res_p.is_relative_to(od) for od in open_dirs_resolved):
+                    continue
+                if script in ("latin", "cyrillic", "greek") and any(h in low_name for h in _NON_EU_FONT_HINTS):
+                    continue
+                if probes:
+                    cmap = read_sfnt_cmap(full_path, 0)
+                    if not all(cp in cmap for cp in probes):
+                        continue
+                extra_open.append(low_name)
+                seen_low.add(low_name)
             except Exception:
                 continue
     raw_candidates.extend(extra_open)
@@ -649,8 +675,8 @@ def resolve_font_for_char(
         if cp in cmap:
             return (path, 0)
 
-    # Second pass: scan any Noto/CJK/DejaVu/Free font installed under Linux subdirs
-    for low_name, path in font_index_map.items():
+    # Second pass: scan any Noto/CJK/DejaVu/Free font installed under Linux subdirs (sorted)
+    for low_name, path in sorted(font_index_map.items()):
         if strict and not is_open_font_path(path):
             continue
         if any(k in low_name for k in ("noto", "dejavu", "free", "cjk", "arabic", "hebrew", "han", "nanum", "ipa")):
@@ -658,6 +684,76 @@ def resolve_font_for_char(
             if cp in cmap:
                 return (path, 0)
     return None
+
+
+def resolve_font_for_text(
+    text: str,
+    script: str,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+    strict_open_fonts: Optional[bool] = None,
+    seed: Optional[int] = None,
+    preferred_font: Optional[str] = None,
+) -> Optional[Tuple[str, int]]:
+    """Find a font whose ``cmap`` covers ALL non-whitespace codepoints in ``text``.
+
+    Falls back to ``resolve_font_for_char`` on the first non-space character only if no
+    candidate font covers the entire cluster/run.
+    """
+    req_cps = sorted({ord(c) for c in text if not c.isspace()})
+    if not req_cps:
+        return None
+    if len(req_cps) == 1:
+        return resolve_font_for_char(
+            chr(req_cps[0]),
+            script,
+            bold=bold,
+            italic=italic,
+            strict_open_fonts=strict_open_fonts,
+            seed=seed,
+            preferred_font=preferred_font,
+        )
+    strict = is_strict_open_fonts(strict_open_fonts)
+    font_index_map = _get_font_file_index(strict_open_fonts=strict)
+    if not font_index_map:
+        return None
+
+    if preferred_font:
+        pref_str = str(preferred_font).strip()
+        pref_path = pref_str if os.path.isfile(pref_str) else font_index_map.get(Path(pref_str).name.lower())
+        if pref_path and (not strict or is_open_font_path(pref_path)):
+            cmap = read_sfnt_cmap(pref_path, 0)
+            if all(cp in cmap for cp in req_cps):
+                return (pref_path, 0)
+
+    candidates = permute_script_fonts(script, seed, strict_open_fonts=strict)
+    for fn in candidates:
+        path = font_index_map.get(fn.lower())
+        if not path or (strict and not is_open_font_path(path)):
+            continue
+        cmap = read_sfnt_cmap(path, 0)
+        if all(cp in cmap for cp in req_cps):
+            return (path, 0)
+
+    for low_name, path in sorted(font_index_map.items()):
+        if strict and not is_open_font_path(path):
+            continue
+        if any(k in low_name for k in ("noto", "dejavu", "free", "cjk", "arabic", "hebrew", "han", "nanum", "ipa")):
+            cmap = read_sfnt_cmap(path, 0)
+            if all(cp in cmap for cp in req_cps):
+                return (path, 0)
+
+    probe_ch = next((c for c in text if not c.isspace()), text[0])
+    return resolve_font_for_char(
+        probe_ch,
+        script,
+        bold=bold,
+        italic=italic,
+        strict_open_fonts=strict_open_fonts,
+        seed=seed,
+        preferred_font=preferred_font,
+    )
 
 
 def _load_pil_font(font_path: str, font_index: int, px_size: int) -> Optional[ImageFont.FreeTypeFont]:
@@ -972,10 +1068,9 @@ def draw_non_latin_run(
     # For Arabic/Hebrew, keep RTL visual ordering intact by rendering the shaped run
     if is_rtl_script(script):
         vis_text, use_raqm_rtl = prepare_rtl_visual(text, script)
-        # Pick a font that covers the first non-space character in the run
-        probe_ch = next((c for c in vis_text if not c.isspace()), vis_text[0])
-        resolved = resolve_font_for_char(
-            probe_ch,
+        # Pick a font that covers the full RTL run (falling back to first non-space char)
+        resolved = resolve_font_for_text(
+            vis_text,
             script,
             bold=bold,
             italic=italic,
@@ -1049,8 +1144,8 @@ def draw_non_latin_run(
         if base_ch.isspace():
             cursor += size_px * 0.42 * adv_mult
             continue
-        resolved = resolve_font_for_char(
-            base_ch,
+        resolved = resolve_font_for_text(
+            cluster,
             script,
             bold=bold,
             italic=italic,

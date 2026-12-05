@@ -82,6 +82,9 @@ def _infer_paper_tone(meta: Dict[str, Any], st: Dict[str, Any], substrate: str) 
     sepia = str(meta.get("sepia_mode") or "").strip().lower()
     if sepia and sepia != "none":
         return sepia
+    sub_l = substrate.lower()
+    if any(k in sub_l for k in ("eink", "photocopy", "gray", "grey")):
+        return "cool_gray"
     rgb = st.get("paper_rgb")
     if isinstance(rgb, (list, tuple)) and len(rgb) >= 3:
         try:
@@ -101,7 +104,6 @@ def _infer_paper_tone(meta: Dict[str, Any], st: Dict[str, Any], substrate: str) 
             return "off_white"
         except (TypeError, ValueError):
             pass
-    sub_l = substrate.lower()
     if any(k in sub_l for k in ("bright_white", "tablet_white", "white")):
         return "bright_white"
     if any(k in sub_l for k in ("dark",)):
@@ -110,8 +112,6 @@ def _infer_paper_tone(meta: Dict[str, Any], st: Dict[str, Any], substrate: str) 
         return "aged_sepia"
     if any(k in sub_l for k in ("cream", "ivory", "buff")):
         return "warm_cream"
-    if any(k in sub_l for k in ("eink", "photocopy", "gray", "grey")):
-        return "cool_gray"
     return "unknown"
 
 
@@ -869,6 +869,23 @@ def render_sample(
     except Exception:
         pkg_version = "0.10.19"
 
+    post_style_meta = raw_gt.get("style_metadata")
+    effective_style = dict(resolved_style)
+    if isinstance(post_style_meta, dict):
+        effective_style.update(post_style_meta)
+    style_meta_out = _extract_style_metadata(effective_style, display_name)
+    if isinstance(post_style_meta, dict):
+        for k, v in post_style_meta.items():
+            if k not in style_meta_out or style_meta_out[k] in (None, "", "unknown"):
+                style_meta_out[k] = v
+            elif k in (
+                "paper_type", "paper_rgb", "ink_rgb", "implement", "substrate",
+                "paper_binding_mode", "paper_background_grid", "scanner_border_mode",
+                "non_periodic_tile", "l3_script_style", "slant_deg", "stroke_scale",
+                "nib_min_ratio", "modern_preset", "is_tablet_stylus",
+            ):
+                style_meta_out[k] = v
+
     meta: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "coord_system": dict(COORD_SYSTEM),
@@ -881,7 +898,7 @@ def render_sample(
             "score_source": source_label,
             "hw_score_sim_version": str(pkg_version),
         },
-        "style_metadata": _extract_style_metadata(resolved_style, display_name),
+        "style_metadata": style_meta_out,
         "score_title": str(raw_gt.get("score_title", parsed_score.title)),
         "source_path": source_label,
         "xml_sha256": xml_sha256,
@@ -914,7 +931,7 @@ def render_sample(
         meta["manuscript_marks"] = raw_gt["manuscript_marks"]
     if "manuscript_summary" in raw_gt:
         meta["manuscript_summary"] = raw_gt["manuscript_summary"]
-    meta["hw_meta"] = build_hw_meta(meta, resolved_style)
+    meta["hw_meta"] = build_hw_meta(meta, effective_style)
     meta["canonical_row"] = to_canonical_row(
         meta,
         license_id=license_id,

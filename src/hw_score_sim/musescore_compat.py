@@ -13,6 +13,8 @@ Supports MuseScore 3 & 4 XML and MusicXML Partwise 3.1/4.0 with full notation:
 
 from __future__ import annotations
 
+import copy
+import functools
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -846,6 +848,8 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
         active_measure_repeat: Dict[int, int] = {s: 0 for s in range(1, n_staves + 1)}
         active_slash: Dict[int, bool] = {s: False for s in range(1, n_staves + 1)}
         staff_has_unpitched: Dict[int, bool] = {s: False for s in range(1, n_staves + 1)}
+        # Per-staff voice normalization map: (staff, raw_voice_id) -> normalized voice in 1..4
+        staff_voice_map: Dict[Tuple[int, int], int] = {}
 
         divisions = 1
         xml_measures = p_el.findall("measure")
@@ -879,8 +883,8 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
             # Track explicit beam groups per (staff, voice)
             beam_open: Dict[Tuple[int, int], Optional[int]] = {}
             beam_counter = 0
-            # Track active tuplets per (staff, voice)
-            tuplet_active: Dict[Tuple[int, int], Optional[Tuple[int, int, int]]] = {}
+            # Track active tuplets per (staff, voice): (tuplet_id, actual, normal, is_implicit)
+            tuplet_active: Dict[Tuple[int, int], Optional[Tuple[int, int, int, bool]]] = {}
             tuplet_counter = 1
 
             beat_cursor = 0.0
@@ -1439,9 +1443,22 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
 
                     v_txt = child.findtext("voice")
                     try:
-                        voice = max(1, min(4, int(v_txt))) if v_txt else 1
+                        raw_voice = int(v_txt) if v_txt else 1
                     except ValueError:
-                        voice = 1
+                        raw_voice = 1
+                    if 1 <= raw_voice <= 4:
+                        voice = raw_voice
+                    else:
+                        vkey = (s, raw_voice)
+                        if vkey not in staff_voice_map:
+                            used_on_staff = {v for (st_k, _), v in staff_voice_map.items() if st_k == s}
+                            preferred = ((raw_voice - 1) % 4) + 1
+                            if preferred not in used_on_staff:
+                                staff_voice_map[vkey] = preferred
+                            else:
+                                avail = [v for v in (1, 2, 3, 4) if v not in used_on_staff]
+                                staff_voice_map[vkey] = avail[0] if avail else preferred
+                        voice = staff_voice_map[vkey]
 
                     dur_txt = child.findtext("duration")
                     dur_beats = (float(dur_txt) / float(divisions)) if (dur_txt and not is_grace) else 0.0
@@ -1469,22 +1486,38 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             if ttype == "start":
                                 t_id = tuplet_counter
                                 tuplet_counter += 1
-                                tuplet_active[(s, voice)] = (t_id, t_actual or 3, t_normal or 2)
+                                tuplet_active[(s, voice)] = (t_id, t_actual or 3, t_normal or 2, False)
                                 t_pos = "start"
                             elif ttype == "stop":
                                 cur = tuplet_active.pop((s, voice), None)
                                 if cur is not None:
-                                    t_id, t_actual, t_normal = cur
+                                    t_id, t_actual, t_normal, _ = cur
                                 t_pos = "stop"
                     if t_id is None and (s, voice) in tuplet_active and tuplet_active[(s, voice)] is not None:
-                        t_id, ta, tn = tuplet_active[(s, voice)]  # type: ignore[misc]
-                        t_actual = t_actual or ta
-                        t_normal = t_normal or tn
-                        t_pos = "middle"
+                        cur_tid, ta, tn, is_imp = tuplet_active[(s, voice)]  # type: ignore[misc]
+                        if is_imp and (not t_actual or not t_normal or t_actual == t_normal or (t_actual, t_normal) != (ta, tn)):
+                            # Auto-close implicit <time-modification> tuplet when time-modification ends or changes
+                            tuplet_active.pop((s, voice), None)
+                            for prev_ev in reversed(events_by_staff[s]):
+                                if getattr(prev_ev, "tuplet_id", None) == cur_tid:
+                                    if getattr(prev_ev, "tuplet_pos", None) != "start":
+                                        prev_ev.tuplet_pos = "stop"
+                                    break
+                            if t_actual and t_normal and t_actual != t_normal:
+                                t_id = tuplet_counter
+                                tuplet_counter += 1
+                                tuplet_active[(s, voice)] = (t_id, t_actual, t_normal, True)
+                                t_pos = "start"
+                        else:
+                            t_id = cur_tid
+                            t_actual = t_actual or ta
+                            t_normal = t_normal or tn
+                            t_pos = "middle"
                     elif t_id is None and t_actual and t_normal and t_actual != t_normal:
                         # Implicit tuplet via time-modification only
                         t_id = tuplet_counter
-                        tuplet_active[(s, voice)] = (t_id, t_actual, t_normal)
+                        tuplet_counter += 1
+                        tuplet_active[(s, voice)] = (t_id, t_actual, t_normal, True)
                         t_pos = "start"
 
                     # Rest
@@ -1839,6 +1872,16 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         last_note[(s, voice)] = ev_n
                         beat_cursor += dur_beats
 
+            # Auto-close any implicit <time-modification> tuplets still open at end of measure
+            for (ts_s, _ts_v), cur_tup in list(tuplet_active.items()):
+                if cur_tup is not None and cur_tup[3]:
+                    cur_tid = cur_tup[0]
+                    for prev_ev in reversed(events_by_staff[ts_s]):
+                        if getattr(prev_ev, "tuplet_id", None) == cur_tid:
+                            if getattr(prev_ev, "tuplet_pos", None) != "start":
+                                prev_ev.tuplet_pos = "stop"
+                            break
+
             # Finalize measure per staff
             for s in range(1, n_staves + 1):
                 evs = events_by_staff[s]
@@ -1889,6 +1932,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
         open_pedals.clear()
 
         for s in range(1, n_staves + 1):
+            staff_measures[s] = _collapse_multi_bar_rests(staff_measures[s])
             if staff_has_unpitched.get(s, False):
                 for md in staff_measures[s]:
                     if md.clef == "G-2":
@@ -1908,6 +1952,57 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
             parsed_parts.append(pd)
 
     return ParsedScore(title=title, source_path=source_path, parts=parsed_parts)
+
+
+def _collapse_multi_bar_rests(measures: List[MeasureData]) -> List[MeasureData]:
+    """Collapse ``N - 1`` trailing whole-rest measures after a ``<multiple-rest>N</multiple-rest>`` bar.
+
+    Preserves tempo markings, rehearsal marks, and terminal/double/repeat barlines from
+    the collapsed trailing bars onto the multi-bar rest measure.
+    """
+    if not measures:
+        return measures
+    collapsed: List[MeasureData] = []
+    i = 0
+    n = len(measures)
+    while i < n:
+        md = measures[i]
+        collapsed.append(md)
+        mr_n = int(getattr(md, "multi_bar_rest", 0) or 0)
+        if mr_n > 1:
+            to_skip = mr_n - 1
+            j = i + 1
+            while to_skip > 0 and j < n:
+                nxt = measures[j]
+                has_notes = any(isinstance(ev, NoteEvent) for ev in nxt.events)
+                if (
+                    has_notes
+                    or (int(getattr(nxt, "multi_bar_rest", 0) or 0) > 1)
+                    or nxt.clef_change
+                    or nxt.key_change
+                    or nxt.time_change
+                    or nxt.left_barline not in ("none", "single", "")
+                ):
+                    break
+                # Preserve furniture from collapsed bar onto the multi-bar rest
+                if nxt.tempos:
+                    existing_t = {(t.beat_offset, t.text) for t in md.tempos}
+                    for t in nxt.tempos:
+                        if (t.beat_offset, t.text) not in existing_t:
+                            md.tempos.append(t)
+                if nxt.rehearsals:
+                    existing_r = {(r.beat_offset, r.text) for r in md.rehearsals}
+                    for r in nxt.rehearsals:
+                        if (r.beat_offset, r.text) not in existing_r:
+                            md.rehearsals.append(r)
+                if nxt.barline and nxt.barline != "single":
+                    md.barline = nxt.barline
+                j += 1
+                to_skip -= 1
+            i = j
+        else:
+            i += 1
+    return collapsed
 
 
 def _parse_musicxml(path: Path) -> ParsedScore:
@@ -2593,11 +2688,11 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
 # ---------------------------------------------------------------------------
 
 
-def parse_score(path: Union[str, Path]) -> ParsedScore:
-    """Parse a `.musicxml`, `.xml`, `.mxl`, `.mscx`, or `.mscz` score into a `ParsedScore`."""
-    p = Path(path)
-    if not p.exists():
-        raise FileNotFoundError(f"Score file not found: {p}")
+@functools.lru_cache(maxsize=64)
+def _parse_score_cached(resolved_path: str, mtime_ns: int, file_size: int) -> ParsedScore:
+    """Internal LRU-cached score parser keyed by (resolved path, mtime_ns, size)."""
+    _ = (mtime_ns, file_size)
+    p = Path(resolved_path)
     ext = p.suffix.lower()
     if ext == ".mscx":
         return _parse_mscx_xml(p.read_bytes(), str(p))
@@ -2610,6 +2705,18 @@ def parse_score(path: Union[str, Path]) -> ParsedScore:
     if ext in (".musicxml", ".xml", ".mxl"):
         return _parse_musicxml(p)
     raise ValueError(f"Unsupported score extension: {ext}")
+
+
+def parse_score(path: Union[str, Path]) -> ParsedScore:
+    """Parse a `.musicxml`, `.xml`, `.mxl`, `.mscx`, or `.mscz` score into a `ParsedScore`."""
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Score file not found: {p}")
+    st = p.stat()
+    cached = _parse_score_cached(str(p.resolve()), int(st.st_mtime_ns), int(st.st_size))
+    out = copy.deepcopy(cached)
+    out.source_path = str(p)
+    return out
 
 
 # ---------------------------------------------------------------------------

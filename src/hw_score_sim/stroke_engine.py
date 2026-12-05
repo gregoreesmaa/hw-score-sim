@@ -8,8 +8,9 @@ pressure taper/pooling, dry-brush dropout, paper-tooth grain, and ink variation.
 
 from __future__ import annotations
 
+import hashlib
 import math
-from typing import Callable, Optional, Sequence, Union
+from typing import Callable, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from PIL import Image
@@ -252,6 +253,25 @@ class StrokeCanvas:
         self._pool_tile: Optional[np.ndarray] = None
         self._pool_full: Optional[np.ndarray] = None
         self._stroke_count: int = 0
+        # Pure-read salt from initial RNG state (zero draws consumed) so pooling
+        # patterns vary across pages of identical dimensions while staying deterministic.
+        try:
+            _state_digest = hashlib.blake2b(
+                repr(self.rng.bit_generator.state).encode("utf-8"), digest_size=4
+            ).digest()
+            self._pool_instance_salt: int = int.from_bytes(_state_digest, "little") & 0x7FFFFFFF
+        except Exception:
+            self._pool_instance_salt = 0
+        self._impl_cache_key: Optional[Tuple[int, object, object, object]] = None
+        self._impl_cache_val: str = "quill"
+
+    def resolve_implement(self, style: dict) -> str:
+        """Return cached writing implement for ``style`` to avoid per-stroke string scanning."""
+        key = (id(style), style.get("implement"), style.get("pen_type"), style.get("name"))
+        if self._impl_cache_key != key:
+            self._impl_cache_val = _infer_implement(style)
+            self._impl_cache_key = key
+        return self._impl_cache_val
 
     def advance_ink_dip(self, style: dict) -> tuple[float, float]:
         """Advance stateful quill/dip-nib ink depletion sawtooth cycle.
@@ -305,7 +325,13 @@ class StrokeCanvas:
         """Return multi-scale 2-4 px capillary ink-pooling values in [-1, 1] for [y0:y1, x0:x1]."""
         if self._pool_full is None:
             bg_tag = int(round(float(self.bg_rgb.sum()) * 10000.0))
-            seed_val = (self.width * 73856093 ^ self.height * 19349663 ^ bg_tag ^ 0x5F3759DF) & 0x7FFFFFFF
+            seed_val = (
+                self.width * 73856093
+                ^ self.height * 19349663
+                ^ bg_tag
+                ^ self._pool_instance_salt
+                ^ 0x5F3759DF
+            ) & 0x7FFFFFFF
             if self.non_periodic_tile:
                 child_rng = np.random.default_rng(seed_val)
                 if self._pool_tile is None:
@@ -325,6 +351,16 @@ class StrokeCanvas:
                 )
         return self._pool_full[y0:y1, x0:x1]
 
+    def _use_over_blend(self, ink_rgb: np.ndarray) -> bool:
+        """Use Porter-Duff over-blend for light-on-dark (tablet dark mode) or opaque whiteout."""
+        ink_mean = float(ink_rgb.mean())
+        bg_mean = float(self.bg_rgb.mean())
+        if ink_mean > bg_mean + 0.12:
+            return True
+        if ink_mean >= 0.82 and bg_mean >= 0.50:
+            return True
+        return False
+
     def composite_patch(
         self,
         x0: int,
@@ -334,16 +370,50 @@ class StrokeCanvas:
         alpha: np.ndarray,
         ink_rgb: np.ndarray,
     ) -> None:
-        """Alpha-composite an ink patch onto the canvas buffer."""
+        """Composite an ink patch onto the canvas using optical-density multiply darkening."""
         if x1 <= x0 or y1 <= y0:
             return
         a = alpha if alpha.dtype == np.float32 else alpha.astype(np.float32)
         a3 = np.clip(a, np.float32(0.0), np.float32(1.0))[..., None]
         dst = self.buf[y0:y1, x0:x1]
-        # In-place over-blend: dst += (ink_rgb - dst) * a3 (1 temp buffer vs 5-6)
-        diff = ink_rgb[None, None, :] - dst
-        diff *= a3
-        dst += diff
+        if self._use_over_blend(ink_rgb):
+            diff = ink_rgb[None, None, :] - dst
+            diff *= a3
+            dst += diff
+        else:
+            # Optical-density multiply darkening: dst *= 1 - a * (1 - ink)
+            # Matches over-blend on white paper while realistically darkening crossings.
+            att = np.float32(1.0) - ink_rgb[None, None, :]
+            att = np.float32(1.0) - a3 * att
+            dst *= att
+
+    def composite_local_patch(
+        self,
+        x0: int,
+        y0: int,
+        x1: int,
+        y1: int,
+        alpha: np.ndarray,
+        local_ink: np.ndarray,
+        ref_ink_rgb: np.ndarray,
+    ) -> None:
+        """Composite a spatially varying ink patch without lightening darker underlying ink."""
+        if x1 <= x0 or y1 <= y0:
+            return
+        a = alpha if alpha.dtype == np.float32 else alpha.astype(np.float32)
+        a3 = np.clip(a, np.float32(0.0), np.float32(1.0))[..., None]
+        dst = self.buf[y0:y1, x0:x1]
+        if self._use_over_blend(ref_ink_rgb):
+            diff = local_ink - dst
+            diff *= a3
+            dst += diff
+        else:
+            # Optical-density multiply: dst *= 1 - a * (1 - local_ink)
+            # Strictly <= dst for all local_ink in [0, 1], so pool_mod > 0 never lightens crossings.
+            att = np.float32(1.0) - local_ink
+            att *= a3
+            np.subtract(np.float32(1.0), att, out=att)
+            dst *= att
 
     def to_uint8(self) -> np.ndarray:
         """Convert buffer to uint8 RGB ndarray (H, W, 3)."""
@@ -829,10 +899,14 @@ def _stamp_discs_to_canvas(
         sin_s = np.float32(math.sin(stroke_angle_rad))
         perp = -gx_p * sin_s + gy_p * cos_s
         par = gx_p * cos_s + gy_p * sin_s
+        ph1 = np.float32(canvas.rng.uniform(0.0, 2.0 * math.pi))
+        ph2 = np.float32(canvas.rng.uniform(0.0, 2.0 * math.pi))
+        f1 = np.float32(canvas.rng.uniform(2.35, 3.45))
+        f2 = np.float32(canvas.rng.uniform(3.90, 5.20))
         stri = (
             np.float32(0.50)
-            + np.float32(0.32) * np.sin(perp * np.float32(2.85) + par * np.float32(0.09))
-            + np.float32(0.18) * np.sin(perp * np.float32(4.50) - par * np.float32(0.06))
+            + np.float32(0.32) * np.sin(perp * f1 + par * np.float32(0.09) + ph1)
+            + np.float32(0.18) * np.sin(perp * f2 - par * np.float32(0.06) + ph2)
         )
         stri_amp = np.float32(0.24 * p_stri)
         patch *= (np.float32(1.0) - stri_amp) + stri_amp * stri
@@ -884,10 +958,7 @@ def _stamp_discs_to_canvas(
             eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.42 * pool_f) * pool_mod)
         local_ink = np.clip(local_ink, np.float32(0.0), np.float32(1.0))
         eff_alpha = np.clip(eff_alpha, np.float32(0.0), np.float32(1.0))
-        dst = canvas.buf[y0:y1, x0:x1]
-        diff = local_ink - dst
-        diff *= eff_alpha[..., None]
-        dst += diff
+        canvas.composite_local_patch(x0, y0, x1, y1, eff_alpha, local_ink, ink_rgb)
     else:
         patch *= np.float32(stroke_opacity)
         canvas.composite_patch(x0, y0, x1, y1, patch, ink_rgb)
@@ -982,7 +1053,7 @@ def draw_calligraphic_polyline(
     #    + directional upstroke/downstroke nib physics (downstrokes swell, upstrokes thin).
     nib_angle = _get_nib_angle_rad(style)
     min_ratio = _get_min_ratio(style)
-    implement = _infer_implement(style)
+    implement = canvas.resolve_implement(style)
     upstroke_thin = _resolve_upstroke_thin(style, implement, min_ratio)
     nib_aniso_w = float(np.clip(style.get("nib_anisotropy", 0.0), 0.0, 1.0))
     if kind == "beam":
@@ -1657,10 +1728,7 @@ def draw_filled_blob(
             eff_alpha = eff_alpha * (np.float32(1.0) - np.float32(0.42 * ink_pooling) * pool_mod)
         local_ink = np.clip(local_ink, np.float32(0.0), np.float32(1.0))
         eff_alpha = np.clip(eff_alpha, np.float32(0.0), np.float32(1.0))
-        dst = canvas.buf[y0:y1, x0:x1]
-        diff = local_ink - dst
-        diff *= eff_alpha[..., None]
-        dst += diff
+        canvas.composite_local_patch(x0, y0, x1, y1, eff_alpha, local_ink, ink_rgb)
     else:
         patch *= np.float32(stroke_opacity)
         canvas.composite_patch(x0, y0, x1, y1, patch, ink_rgb)

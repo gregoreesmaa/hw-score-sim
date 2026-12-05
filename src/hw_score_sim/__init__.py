@@ -136,8 +136,12 @@ __all__ = [
     "layout_score_pages",
     "export_score_to_musicxml",
     # Generic ML export & in-memory rendering
+    "CANONICAL_ROW_FIELDS",
     "RenderSample",
+    "infer_instrumentation_tier",
+    "normalize_canonical_era",
     "render_sample",
+    "to_canonical_row",
     "to_coco_annotations",
     "to_yolo_labels",
     "export_dataset_sample",
@@ -168,6 +172,8 @@ __all__ = [
     "ALL_NEW_PAUSE_ARCHETYPES",
     "draw_pause_variant",
     "LEDGER_STYLES",
+    "L3_SCRIPT_STYLES",
+    "MODERN_PAD_GRIDS",
     "PAPER_TYPES",
     # v0.3.0 Expressive archetypes, living-manuscript marks, ductus & auto-resolver
     "EXPRESSIVE_REGISTRIES",
@@ -226,6 +232,9 @@ __all__ = [
     "MeasureData",
     "NoteEvent",
     "RestEvent",
+    "FiguredBassEvent",
+    "HarmonyEvent",
+    "RehearsalEvent",
     "StaffLayout",
     "SystemLayout",
 ]

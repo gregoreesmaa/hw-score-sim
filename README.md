@@ -1,6 +1,6 @@
 # `hw-score-sim`
 
-**Turn any MusicXML or MuseScore file into authentic, pixel-accurate handwritten sheet music — 234 historical & modern scribe styles (including 75 flagship Hero Scribes), 250 discrete glyph archetypes (164 structural/note + 86 expressive) + 18 beam modes, 8 living-manuscript annotation personas, 7 micro-motor ductus profiles, infinite interpolated hands, zero MuseScore/LilyPond binaries, 100% MIT-licensed.**
+**Turn any MusicXML or MuseScore file into authentic, pixel-accurate handwritten sheet music — 234 historical & modern scribe styles (including 75 flagship Hero Scribes), 250 discrete glyph archetypes (164 structural/note + 86 expressive) + 18 beam modes, 8 living-manuscript annotation personas, 7 micro-motor ductus profiles, infinite interpolated hands, zero MuseScore/LilyPond binaries, MIT-licensed code + bundled SIL OFL-1.1 multilingual text fonts.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-brightgreen.svg)](pyproject.toml)
@@ -10,7 +10,7 @@
 
 ## Visual Showcase: One Score, Eight Centuries & Media
 
-> Rendered from the **exact same MusicXML excerpt** (`seed=42`) using pure procedural paleography — zero fonts, zero scanned assets, zero external binaries.
+> Rendered from the **exact same MusicXML excerpt** (`seed=42`) using pure procedural paleography for all musical notation — zero music engraving fonts, zero scanned assets, zero external binaries (compact SIL OFL-1.1 fonts are bundled solely for multilingual lyrics/tempo/rehearsal text).
 
 | | | | |
 |:---:|:---:|:---:|:---:|
@@ -115,7 +115,7 @@ for idx in range(5):
 
 | Dimension | `hw-score-sim` | Smashcima | MuseScore / LilyPond |
 |---|---|---|---|
-| **License** | **100% MIT** (code + procedural styles) | Engine MIT, **scanned glyph assets `CC-BY-NC`** | **GPL** binaries |
+| **License** | **MIT** (code + procedural styles) + bundled **SIL OFL-1.1** multilingual text fonts | Engine MIT, **scanned glyph assets `CC-BY-NC`** | **GPL** binaries |
 | **Commercial / Open-Weights ML Training** | Unrestricted | Blocked by `CC-BY-NC` assets | Requires isolating GPL pipeline; engraved look only |
 | **Visual Authenticity** | Procedural nib physics, 234 styles, 164 glyph archetypes + 18 beam modes, 6 paper stocks | Real scanned handwritten cutouts (e.g., MUSCIMA++ / Mashcima) | Publication-grade typeset engraving (uniform fonts) |
 | **Style Diversity** | 234 named styles + **infinite continuous interpolation** | Bound to scanned writer pools | Fixed engraving fonts |
@@ -243,7 +243,7 @@ Explore the `examples/` directory for end-to-end recipes:
 
 ## License & Citation
 
-`hw-score-sim` is released under the **[MIT License](LICENSE)** — free for academic, open-source, and commercial use.
+`hw-score-sim` code and procedural styles are released under the **[MIT License](LICENSE)**, and bundled multilingual text fonts in `src/hw_score_sim/fonts_ofl/` are licensed under **SIL OFL-1.1** — free for academic, open-source, and commercial use.
 
 If you use `hw-score-sim` in your research or OMR training pipeline, please cite:
 
@@ -252,7 +252,7 @@ If you use `hw-score-sim` in your research or OMR training pipeline, please cite
   title        = {hw-score-sim: Procedural Handwritten Sheet-Music Rendering Engine},
   author       = {Gregor Eesmaa and hw-score-sim contributors},
   year         = {2026},
-  version      = {0.3.0},
+  version      = {0.10.19},
   license      = {MIT},
   url          = {https://github.com/gregoreesmaa/hw-score-sim}
 }

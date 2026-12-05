@@ -378,9 +378,9 @@ def apply_historical_era_profile(
     if "rastrum_curve_var" not in out or out["rastrum_curve_var"] is None:
         out["rastrum_curve_var"] = round(float(0.06 + 0.16 * _u01("he_rcurv", name, era)), 4)
 
-    # 3. In-bar cross-outs / ink corrections & off-GT cancellations
-    out["scratch_out_prob"] = float(np.clip(max(float(out.get("scratch_out_prob", 0.0)), 0.25), 0.25, 1.0))
-    out["in_bar_crossout_prob"] = float(np.clip(max(float(out.get("in_bar_crossout_prob", 0.0)), 0.25), 0.25, 1.0))
+    # 3. In-bar cross-outs / ink corrections & off-GT cancellations (VARIANCE.md v4 §3.2: <= 6% cap)
+    out["scratch_out_prob"] = float(np.clip(max(float(out.get("scratch_out_prob", 0.0)), 0.03), 0.0, 0.06))
+    out["in_bar_crossout_prob"] = float(np.clip(max(float(out.get("in_bar_crossout_prob", 0.0)), 0.03), 0.0, 0.06))
 
     # 4. Single-layer calibrated mirrored verso bleed-through (trimmed ~0.5x to cut midgray ghosting:
     #    74% none, 19% subtle 0.04-0.08, 7% moderate 0.12-0.14).
@@ -942,7 +942,7 @@ def apply_dense_archival_profile(
             raise ValueError(f"Unknown archival layout_profile {layout_profile!r}. Valid: {valid}")
 
     spec = _ARCHIVAL_LAYOUT_SPECS[prof_name]
-    staves = int(np.clip(target_staves if target_staves is not None else spec["target_staves"], 6, 20))
+    staves = int(np.clip(target_staves if target_staves is not None else spec["target_staves"], 6, 24))
 
     def _lerp_u(lo: float, hi: float, dom: str) -> float:
         return round(float(lo + (hi - lo) * _u01(dom, name, era)), 4)
@@ -1007,13 +1007,16 @@ def apply_dense_archival_profile(
     if "omit_cont_header_prob" not in style or style.get("omit_cont_header_prob") is None:
         out["omit_cont_header_prob"] = 0.65 if prof_name.startswith("dense_") else 0.35
 
-    # Enable in-bar crossouts (0.06-0.20) on non-fair-copy draft/sketch archival regimes
+    # Enable in-bar crossouts (0.02-0.06, VARIANCE.md v4 §3.2 cap) on non-fair-copy draft/sketch archival regimes
     is_fair_copy = prof_name == "fair_copy_8" or "fair_copy" in name.lower()
     if not is_fair_copy:
         if prof_name == "rushed_sketch_10" or _u01("da_xout_on", name, era) < 0.45:
-            out["in_bar_crossout_prob"] = max(
-                float(out.get("in_bar_crossout_prob", 0.0)),
-                _lerp_u(0.06, 0.20, "da_xout"),
+            out["in_bar_crossout_prob"] = min(
+                0.06,
+                max(
+                    float(out.get("in_bar_crossout_prob", 0.0)),
+                    _lerp_u(0.02, 0.06, "da_xout"),
+                ),
             )
 
     bw_lo, bw_hi = spec["bar_width_var"]
@@ -1938,10 +1941,23 @@ def resolve_page_and_expressive_profile(
     else:
         resolved["margin_annotations_prob"] = 0.0
 
-    scratch_def = 0.0 if (medium == "fair_copy" and tier == 1) else float(np.clip(0.18 * chaos + 0.15 * ers + (0.12 if persona == "composer_working_draft" else 0.0), 0.0, 0.55))
+    scratch_def = (
+        0.0
+        if (medium == "fair_copy" and tier == 1)
+        else round(
+            float(
+                np.clip(
+                    0.03 * chaos + 0.02 * ers + (0.015 if persona == "composer_working_draft" else 0.0),
+                    0.0,
+                    0.06,
+                )
+            ),
+            4,
+        )
+    )
     _set("scratch_out_prob", scratch_def)
     if medium != "fair_copy" and (medium in ("autograph_sketch", "student_everyday") or persona == "composer_working_draft" or tier >= 3):
-        in_bar_def = round(float(0.06 + 0.14 * _u01("inbar_xout", name, raw_era)), 4)
+        in_bar_def = round(float(0.02 + 0.04 * _u01("inbar_xout", name, raw_era)), 4)
     else:
         in_bar_def = 0.0
     _set("in_bar_crossout_prob", in_bar_def)

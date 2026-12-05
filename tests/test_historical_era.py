@@ -82,8 +82,10 @@ class TestHistoricalEraPreset(unittest.TestCase):
         self.assertGreaterEqual(hist_st["bleed_through"], 0.0)
         self.assertLessEqual(hist_st["bleed_through"], 0.25)
         self.assertEqual(hist_st["verso_bleed_strength"], 0.0)
-        self.assertGreaterEqual(hist_st["scratch_out_prob"], 0.25)
-        self.assertGreaterEqual(hist_st["in_bar_crossout_prob"], 0.25)
+        self.assertGreaterEqual(hist_st["scratch_out_prob"], 0.03)
+        self.assertLessEqual(hist_st["scratch_out_prob"], 0.06)
+        self.assertGreaterEqual(hist_st["in_bar_crossout_prob"], 0.03)
+        self.assertLessEqual(hist_st["in_bar_crossout_prob"], 0.06)
         self.assertGreaterEqual(hist_st["ink_var"], 0.18)
         # Aged iron-gall / sepia ink is warm (R >= B) and not pure neon blue
         r, g, b = hist_st["ink_rgb"]
@@ -103,7 +105,8 @@ class TestHistoricalEraPreset(unittest.TestCase):
         self.assertGreaterEqual(st["bleed_through"], 0.0)
         self.assertLessEqual(st["bleed_through"], 0.25)
         self.assertEqual(st["verso_bleed_strength"], 0.0)
-        self.assertGreaterEqual(st["in_bar_crossout_prob"], 0.25)
+        self.assertGreaterEqual(st["in_bar_crossout_prob"], 0.03)
+        self.assertLessEqual(st["in_bar_crossout_prob"], 0.06)
         self.assertEqual(st["chord_symbols_prob"], 0.0)
 
     def test_render_and_cli_historical_era_with_in_bar_crossout(self) -> None:
@@ -112,9 +115,8 @@ class TestHistoricalEraPreset(unittest.TestCase):
             xml_p = pathlib.Path(td) / "hist_study.musicxml"
             xml_p.write_text(xml, encoding="utf-8")
 
-            # Force in-bar cross-out probability to 1.0 to verify OMR-safe rendering & mark logging
+            # Verify OMR-safe rendering & mark logging with historical_era=True (capped <= 0.06)
             custom = get_style("baroque_quill_neat")
-            custom["in_bar_crossout_prob"] = 1.0
             out_p = pathlib.Path(td) / "hist_study.png"
             gt = render_score_handwritten(
                 xml_p,
@@ -130,11 +132,24 @@ class TestHistoricalEraPreset(unittest.TestCase):
             marks = gt.get("manuscript_marks", [])
             kinds = {m.get("kind") for m in marks}
             self.assertNotIn("mirrored_verso_bleed", kinds)
-            self.assertIn("in_bar_crossout", kinds)
             for m in marks:
                 self.assertTrue(m.get("gt_safe", False))
             forbidden = {"studio_timecode", "eyeglasses_cue", "chord_symbol", "section_header"}
             self.assertTrue(kinds.isdisjoint(forbidden), f"Forbidden modern marks: {kinds}")
+
+            # Verify explicit in_bar_crossout_prob=1.0 (without historical_era cap) renders OMR-safe crossouts
+            custom_xout = get_style("baroque_quill_neat")
+            custom_xout["in_bar_crossout_prob"] = 1.0
+            gt_xout = render_score_handwritten(
+                xml_p,
+                custom_xout,
+                pathlib.Path(td) / "hist_study_xout.png",
+                seed=77,
+                page_w=1400,
+                page_h=1800,
+                historical_era=False,
+            )
+            self.assertIn("in_bar_crossout", {m.get("kind") for m in gt_xout.get("manuscript_marks", [])})
 
             # Verify render_sample(..., historical_era=True)
             sample = render_sample(

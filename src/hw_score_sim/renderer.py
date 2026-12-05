@@ -2454,6 +2454,110 @@ def plan_measure_beam_groups(
 # ---------------------------------------------------------------------------
 
 
+def _compute_staggered_accidental_xs(
+    ys: Sequence[float],
+    anchor_x: float,
+    eff_sp: float,
+    base_offset_sp: float,
+    courtesies: Optional[Sequence[bool]] = None,
+) -> List[float]:
+    """Compute non-overlapping x-coordinates for chord accidentals anchored left of ``anchor_x``.
+
+    Places accidentals in columns moving leftward (top-to-bottom engraving order) so
+    accidentals on 2nds through 6ths (vertical distance < 2.55 * eff_sp) never collide.
+    """
+    n = len(ys)
+    if n == 0:
+        return []
+    court_list = list(courtesies) if courtesies is not None else [False] * n
+    if len(court_list) < n:
+        court_list.extend([False] * (n - len(court_list)))
+    # Top-to-bottom (smallest y = highest pitch first)
+    order = sorted(range(n), key=lambda idx: ys[idx])
+    min_v_clearance = 2.55 * eff_sp
+    columns: List[List[float]] = []
+    xs_out: List[float] = [0.0] * n
+    for idx in order:
+        ny = float(ys[idx])
+        is_c = bool(court_list[idx])
+        placed_col = -1
+        for col_i, col_ys in enumerate(columns):
+            if all(abs(ny - py) >= min_v_clearance for py in col_ys):
+                placed_col = col_i
+                col_ys.append(ny)
+                break
+        if placed_col < 0:
+            placed_col = len(columns)
+            columns.append([ny])
+        col_step = eff_sp * (1.28 if is_c else 1.05)
+        base_off = eff_sp * ((base_offset_sp + 0.10) if is_c else base_offset_sp)
+        xs_out[idx] = float(anchor_x) - base_off - float(placed_col) * col_step
+    return xs_out
+
+
+def _separable_conv_rgb_inplace(
+    src: np.ndarray,
+    kx: np.ndarray,
+    ky: np.ndarray,
+    *,
+    strip_h: int = 256,
+    bleed_cb: float = 0.0,
+) -> None:
+    """Memory-lean separable 2D convolution on float32 (H, W, 3) ``src`` in-place.
+
+    Processes row strips so peak extra RAM is a single (H, W, 3) buffer plus a tiny
+    strip scratch (~4 MB) instead of 6-8 simultaneous full-page float32 temporaries.
+    When ``bleed_cb > 0``, applies darkened-only capillary bleed directly into ``src``
+    during the vertical strip pass without allocating full-page ``b_bleed``/``wick``.
+    """
+    h, w, _ = src.shape
+    rx = len(kx) // 2
+    ry = len(ky) // 2
+    tmp = np.empty_like(src)
+    # 1. Horizontal pass in row strips
+    for r0 in range(0, h, strip_h):
+        r1 = min(h, r0 + strip_h)
+        ph = np.pad(src[r0:r1], ((0, 0), (rx, rx), (0, 0)), mode="edge")
+        acc = tmp[r0:r1]
+        np.multiply(ph[:, 0:w, :], kx[0], out=acc)
+        scratch = np.empty_like(acc)
+        for ti in range(1, len(kx)):
+            np.multiply(ph[:, ti : ti + w, :], kx[ti], out=scratch)
+            acc += scratch
+    # 2. Vertical pass in row strips
+    for r0 in range(0, h, strip_h):
+        r1 = min(h, r0 + strip_h)
+        sh = r1 - r0
+        # Build vertical window [r0 - ry .. r1 + ry) with edge clamping
+        v_top = max(0, r0 - ry)
+        v_bot = min(h, r1 + ry)
+        pad_top = max(0, ry - r0)
+        pad_bot = max(0, (r1 + ry) - h)
+        pv = tmp[v_top:v_bot]
+        if pad_top > 0 or pad_bot > 0:
+            pv = np.pad(pv, ((pad_top, pad_bot), (0, 0), (0, 0)), mode="edge")
+        if bleed_cb > 0.0:
+            b_strip = np.multiply(pv[0:sh, :, :], ky[0])
+            scratch = np.empty_like(b_strip)
+            for ti in range(1, len(ky)):
+                np.multiply(pv[ti : ti + sh, :, :], ky[ti], out=scratch)
+                b_strip += scratch
+            dst_s = src[r0:r1]
+            np.subtract(dst_s, b_strip, out=b_strip)
+            np.maximum(b_strip, np.float32(0.0), out=b_strip)
+            b_strip *= np.float32(bleed_cb)
+            dst_s -= b_strip
+            np.clip(dst_s, np.float32(0.0), np.float32(1.0), out=dst_s)
+        else:
+            dst_s = src[r0:r1]
+            np.multiply(pv[0:sh, :, :], ky[0], out=dst_s)
+            scratch = np.empty_like(dst_s)
+            for ti in range(1, len(ky)):
+                np.multiply(pv[ti : ti + sh, :, :], ky[ti], out=scratch)
+                dst_s += scratch
+    del tmp
+
+
 def _apply_optical_scanner_mtf(
     buf: np.ndarray,
     sigma: float,
@@ -2480,80 +2584,28 @@ def _apply_optical_scanner_mtf(
         kb_x /= float(kb_x.sum())
         kb_y = np.exp(-0.5 * (offs_b / np.float32(0.90)) ** 2).astype(np.float32)
         kb_y /= float(kb_y.sum())
-        pb_h = np.pad(buf, ((0, 0), (2, 2), (0, 0)), mode="edge")
-        tmp_b = (
-            kb_x[0] * pb_h[:, :-4, :]
-            + kb_x[1] * pb_h[:, 1:-3, :]
-            + kb_x[2] * pb_h[:, 2:-2, :]
-            + kb_x[3] * pb_h[:, 3:-1, :]
-            + kb_x[4] * pb_h[:, 4:, :]
-        )
-        pb_v = np.pad(tmp_b, ((2, 2), (0, 0), (0, 0)), mode="edge")
-        b_bleed = (
-            kb_y[0] * pb_v[:-4, :, :]
-            + kb_y[1] * pb_v[1:-3, :, :]
-            + kb_y[2] * pb_v[2:-2, :, :]
-            + kb_y[3] * pb_v[3:-1, :, :]
-            + kb_y[4] * pb_v[4:, :, :]
-        )
-        wick = np.maximum(np.float32(0.0), buf - b_bleed)
-        buf -= np.float32(cb) * wick
-        np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
+        _separable_conv_rgb_inplace(buf, kb_x, kb_y, bleed_cb=cb)
     sig = float(np.clip(sigma, 0.0, 2.0))
     if sig > 1e-3:
         if sig > 0.50 and buf.shape[0] >= 7 and buf.shape[1] >= 7:
             offs = np.array([-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0], dtype=np.float32)
-            k = np.exp(-0.5 * (offs / np.float32(sig)) ** 2).astype(np.float32)
-            k /= float(k.sum())
-            p_h = np.pad(buf, ((0, 0), (3, 3), (0, 0)), mode="edge")
-            tmp = (
-                k[0] * p_h[:, :-6, :]
-                + k[1] * p_h[:, 1:-5, :]
-                + k[2] * p_h[:, 2:-4, :]
-                + k[3] * p_h[:, 3:-3, :]
-                + k[4] * p_h[:, 4:-2, :]
-                + k[5] * p_h[:, 5:-1, :]
-                + k[6] * p_h[:, 6:, :]
-            )
-            p_v = np.pad(tmp, ((3, 3), (0, 0), (0, 0)), mode="edge")
-            buf[:] = (
-                k[0] * p_v[:-6, :, :]
-                + k[1] * p_v[1:-5, :, :]
-                + k[2] * p_v[2:-4, :, :]
-                + k[3] * p_v[3:-3, :, :]
-                + k[4] * p_v[4:-2, :, :]
-                + k[5] * p_v[5:-1, :, :]
-                + k[6] * p_v[6:, :, :]
-            )
         else:
             offs = np.array([-2.0, -1.0, 0.0, 1.0, 2.0], dtype=np.float32)
-            k = np.exp(-0.5 * (offs / np.float32(sig)) ** 2).astype(np.float32)
-            k /= float(k.sum())
-            # Horizontal 5-tap pass
-            p_h = np.pad(buf, ((0, 0), (2, 2), (0, 0)), mode="edge")
-            tmp = (
-                k[0] * p_h[:, :-4, :]
-                + k[1] * p_h[:, 1:-3, :]
-                + k[2] * p_h[:, 2:-2, :]
-                + k[3] * p_h[:, 3:-1, :]
-                + k[4] * p_h[:, 4:, :]
-            )
-            # Vertical 5-tap pass
-            p_v = np.pad(tmp, ((2, 2), (0, 0), (0, 0)), mode="edge")
-            buf[:] = (
-                k[0] * p_v[:-4, :, :]
-                + k[1] * p_v[1:-3, :, :]
-                + k[2] * p_v[2:-2, :, :]
-                + k[3] * p_v[3:-1, :, :]
-                + k[4] * p_v[4:, :, :]
-            )
+        k = np.exp(-0.5 * (offs / np.float32(sig)) ** 2).astype(np.float32)
+        k /= float(k.sum())
+        _separable_conv_rgb_inplace(buf, k, k)
     gs = float(np.clip(grain_sigma, 0.0, 0.05))
     lw = float(np.clip(laid_wire_amp, 0.0, 0.025))
     if gs > 1e-5 or lw > 1e-6:
         h_b, w_b = buf.shape[0], buf.shape[1]
-        lum = np.float32(0.299) * buf[:, :, 0] + np.float32(0.587) * buf[:, :, 1] + np.float32(0.114) * buf[:, :, 2]
-        ink_w = np.clip((np.float32(0.70) - lum) * np.float32(2.1), np.float32(0.0), np.float32(1.0))
-        paper_w = np.float32(1.0) - ink_w
+        # Streaming in-place grain accumulation to cut peak RAM ~50% (frees each temporary immediately).
+        ink_w = np.float32(0.299) * buf[:, :, 0]
+        ink_w += np.float32(0.587) * buf[:, :, 1]
+        ink_w += np.float32(0.114) * buf[:, :, 2]
+        np.subtract(np.float32(0.70), ink_w, out=ink_w)
+        ink_w *= np.float32(2.1)
+        np.clip(ink_w, np.float32(0.0), np.float32(1.0), out=ink_w)
+        paper_w = np.subtract(np.float32(1.0), ink_w)
         delta = np.zeros((h_b, w_b), dtype=np.float32)
         if gs > 1e-5:
             noise = rng.standard_normal((h_b, w_b), dtype=np.float32)
@@ -2563,66 +2615,104 @@ def _apply_optical_scanner_mtf(
             w_t2 = float(rng.uniform(0.02, 0.14))
             w_t4 = float(rng.uniform(0.005, 0.05))
             w_ink_hf = float(rng.uniform(3.75, 4.45))
-            amp_paper_hf = np.float32(gs * w_hf1) * paper_w
-            amp_ink_hf = np.float32(gs * w_ink_hf) * ink_w
+
+            # Ink HF contribution
+            tmp_g = noise * ink_w
+            tmp_g *= np.float32(gs * w_ink_hf)
+            delta += tmp_g
+            del tmp_g
+
             # Zero-mean post-PSF capillary drying texture inside dark ink cores (4-12 px native -> 2-5 px at 1024px)
-            # preserves macro block-level ink luminance uniformity while matching authentic quill drying grain.
             b4 = layout_quirks._bilinear_upsample(
                 rng.standard_normal((max(4, h_b // 4), max(4, w_b // 4))).astype(np.float32),
                 h_b,
                 w_b,
             )
+            # Paper t4 contribution from b4 before scaling b4 in-place for ink_blotch
+            t4_mean = np.float32(b4.mean())
+            tmp_g = b4 - t4_mean
+            tmp_g *= paper_w
+            tmp_g *= np.float32(gs * w_t4)
+            delta += tmp_g
+            del tmp_g
+
+            ink_blotch = b4 * np.float32(0.54)
+            del b4
+
             b8 = layout_quirks._bilinear_upsample(
                 rng.standard_normal((max(4, h_b // 8), max(4, w_b // 8))).astype(np.float32),
                 h_b,
                 w_b,
             )
+            ink_blotch += b8 * np.float32(0.32)
+            del b8
+
             b12 = layout_quirks._bilinear_upsample(
                 rng.standard_normal((max(4, h_b // 12), max(4, w_b // 12))).astype(np.float32),
                 h_b,
                 w_b,
             )
-            ink_blotch = np.float32(0.54) * b4 + np.float32(0.32) * b8 + np.float32(0.14) * b12
-            amp_pool = np.float32(gs * 8.20) * ink_w
+            ink_blotch += b12 * np.float32(0.14)
+            del b12
+
+            ink_blotch *= ink_w
+            ink_blotch *= np.float32(gs * 8.20)
+            delta += ink_blotch
+            del ink_blotch
+
             t2 = layout_quirks._bilinear_upsample(
                 rng.standard_normal((max(4, h_b // 2), max(4, w_b // 2))).astype(np.float32),
                 h_b,
                 w_b,
             )
             t2 = t2 - np.float32(t2.mean())
-            amp_t2 = np.float32(gs * w_t2) * paper_w
-            t4 = b4 - np.float32(b4.mean())
-            amp_t4 = np.float32(gs * w_t4) * paper_w
-            # Unit-variance vertically-high-passed horizontal CCD scanline / paper-fiber tooth (v0.10.15):
-            # zero mid-frequency vertical bulge, pure Nyquist vertical HF + 3-4px horizontal scanline correlation
-            # at 1024px -> simultaneously lifts bg_fft_hf_rolloff, paper_grain_aniso, and bg_fft_hv_aniso.
+            t2 *= paper_w
+            t2 *= np.float32(gs * w_t2)
+            delta += t2
+            del t2
+
+            # Unit-variance vertically-high-passed horizontal CCD scanline / paper-fiber tooth (v0.10.15)
             if lw > 1e-6:
                 raw_sc = rng.standard_normal((max(4, h_b // 2), max(4, w_b // 8))).astype(np.float32)
                 raw_sc_hp = raw_sc - np.float32(0.5) * (
                     np.roll(raw_sc, 1, axis=0) + np.roll(raw_sc, -1, axis=0)
                 )
+                del raw_sc
                 n_sc = layout_quirks._bilinear_upsample(raw_sc_hp, h_b, w_b)
+                del raw_sc_hp
                 n_sc = n_sc - np.float32(n_sc.mean())
                 n_sc_sd = float(n_sc.std())
                 if n_sc_sd > 1e-6:
-                    n_sc = n_sc * np.float32(1.0 / n_sc_sd)
+                    n_sc *= np.float32(1.0 / n_sc_sd)
                 lw_scale = float(np.clip(lw / 0.011, 0.55, 1.15))
                 w_sc = float(np.clip(rng.uniform(0.14, 0.28) * lw_scale, 0.10, 0.34))
                 w_iso = float(math.sqrt(max(0.05, 1.0 - w_sc * w_sc)))
-                noise_h = (np.float32(0.76) * noise + np.float32(0.24) * np.roll(noise, 1, axis=1)) * np.float32(
-                    1.0 / math.sqrt(0.76 ** 2 + 0.24 ** 2)
-                )
-                paper_hf = np.float32(w_iso) * noise_h + np.float32(w_sc) * n_sc
-            else:
-                paper_hf = noise
-            delta = delta + paper_hf * amp_paper_hf + noise * amp_ink_hf + ink_blotch * amp_pool + t2 * amp_t2 + t4 * amp_t4
+                noise_h = np.roll(noise, 1, axis=1)
+                noise_h *= np.float32(0.24)
+                noise *= np.float32(0.76)
+                noise += noise_h
+                del noise_h
+                noise *= np.float32(w_iso / math.sqrt(0.76 ** 2 + 0.24 ** 2))
+                n_sc *= np.float32(w_sc)
+                noise += n_sc
+                del n_sc
+            noise *= paper_w
+            noise *= np.float32(gs * w_hf1)
+            delta += noise
+            del noise
         if lw > 1e-6:
             # Faint 1D horizontal laid-wire / flatbed-carriage anisotropy
             wy = rng.standard_normal((max(4, h_b // 2), max(2, w_b // 48))).astype(np.float32)
             wire = layout_quirks._bilinear_upsample(wy, h_b, w_b)
+            del wy
             wire = wire - np.float32(wire.mean())
-            delta = delta + wire * (np.float32(lw) * paper_w)
+            wire *= paper_w
+            wire *= np.float32(lw)
+            delta += wire
+            del wire
+        del ink_w, paper_w
         buf += delta[:, :, None]
+        del delta
         np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
 
 
@@ -3657,6 +3747,7 @@ def render_score_handwritten(
                             if ev.staff_steps
                             else [(4, None) for _ in range(len(ev_frets))]
                         )
+                        pending_accs: List[Tuple[int, float, str, bool]] = []
                         for h_i, (st_step, acc_kind) in enumerate(step_acc_iter):
                             fret_val = ev_frets[h_i] if h_i < len(ev_frets) else None
                             str_val = ev_strings[h_i] if h_i < len(ev_strings) else None
@@ -3726,21 +3817,7 @@ def render_score_handwritten(
                                     if h_i < len(ev.courtesy_accidentals)
                                     else False
                                 )
-                                ax_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp), -0.36, 0.36)) * eff_sp if acc_jit_sp > 0.0 else 0.0
-                                ay_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp * 0.42), -0.14, 0.14)) * eff_sp if acc_jit_sp > 0.0 else 0.0
-                                _draw_double_or_courtesy_accidental(
-                                    canvas=canvas,
-                                    stroke_mod=stroke_engine,
-                                    glyph_mod=glyph_variants,
-                                    acc=acc_kind,
-                                    cx=ex - eff_sp * ((acc_off_sp + 0.10) if is_court else acc_off_sp) + ax_j,
-                                    cy=ny + ay_j,
-                                    sp=eff_sp,
-                                    ink_rgb=ink_rgb,
-                                    style=ev_style,
-                                    np_rng=np_rng,
-                                    courtesy=is_court,
-                                )
+                                pending_accs.append((st_step, ny, acc_kind, is_court))
 
                             nh_shape = (
                                 ev.noteheads[h_i]
@@ -3758,6 +3835,32 @@ def render_score_handwritten(
                                 rng=np_rng,
                                 notehead_shape=nh_shape,
                             )
+
+                        if pending_accs:
+                            acc_anchor_x = min(xs_note) if xs_note else ex
+                            acc_xs = _compute_staggered_accidental_xs(
+                                ys=[item[1] for item in pending_accs],
+                                anchor_x=acc_anchor_x,
+                                eff_sp=eff_sp,
+                                base_offset_sp=acc_off_sp,
+                                courtesies=[item[3] for item in pending_accs],
+                            )
+                            for (_st_step, acc_ny, acc_kind, is_court), acc_cx in zip(pending_accs, acc_xs):
+                                ax_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp), -0.36, 0.36)) * eff_sp if acc_jit_sp > 0.0 else 0.0
+                                ay_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp * 0.42), -0.14, 0.14)) * eff_sp if acc_jit_sp > 0.0 else 0.0
+                                _draw_double_or_courtesy_accidental(
+                                    canvas=canvas,
+                                    stroke_mod=stroke_engine,
+                                    glyph_mod=glyph_variants,
+                                    acc=acc_kind,
+                                    cx=acc_cx + ax_j,
+                                    cy=acc_ny + ay_j,
+                                    sp=eff_sp,
+                                    ink_rgb=ink_rgb,
+                                    style=ev_style,
+                                    np_rng=np_rng,
+                                    courtesy=is_court,
+                                )
 
                             bend_info = ev_bends[h_i] if h_i < len(ev_bends) else None
                             if bend_info is not None:

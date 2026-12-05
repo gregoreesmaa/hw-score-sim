@@ -461,8 +461,13 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
     """Apply realistic, preset-bounded per-page variation (v0.10.9 de-collapsed)."""
     out = copy.deepcopy(spec)
     # Broad handwriting & continuous scribe-DNA jitter (VARIANCE.md v4 §3.2)
-    out["slant_deg"] = round(float(np.clip(0.25 * out["slant_deg"] + rng.uniform(-18.0, 18.0), -16.0, 20.0)), 2)
-    out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(0.88, 1.32), 0.78, 1.52)), 3)
+    out["slant_deg"] = round(float(np.clip(0.25 * out["slant_deg"] + rng.uniform(-24.0, 26.0), -22.0, 26.0)), 2)
+    out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(0.78, 1.42), 0.68, 1.65)), 3)
+    base_nmr = float(out.get("nib_min_ratio", 0.78))
+    if float(rng.random()) < 0.25:
+        out["nib_min_ratio"] = round(float(rng.uniform(0.28, 0.58)), 3)
+    else:
+        out["nib_min_ratio"] = round(float(np.clip(base_nmr * rng.uniform(0.75, 1.15), 0.30, 0.98)), 3)
     out["stroke_opacity"] = round(float(rng.uniform(0.58, 0.95)), 3)
     out["wobble_px"] = round(float(np.clip(out["wobble_px"] * rng.uniform(0.80, 1.38), 0.38, 1.75)), 3)
     out["bar_width_var"] = round(float(rng.uniform(0.08, 0.32)), 4)

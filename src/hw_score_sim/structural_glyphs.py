@@ -1711,8 +1711,12 @@ def _draw_single_bar_stroke(
     pts = np.column_stack((xs, ys))
 
     if cfg["gapped"]:
-        # Render 3 broken vertical segments with crisp dry-lift gaps.
-        splits = [(0.0, 0.34), (0.45, 0.68), (0.78, 1.0)]
+        # Render 3 broken vertical segments with RNG-varied dry-lift gaps.
+        g1_start = float(rng.uniform(0.22, 0.42))
+        g1_end = min(0.58, g1_start + float(rng.uniform(0.06, 0.14)))
+        g2_start = float(rng.uniform(max(g1_end + 0.14, 0.60), 0.78))
+        g2_end = min(0.92, g2_start + float(rng.uniform(0.06, 0.14)))
+        splits = [(0.0, g1_start), (g1_end, g2_start), (g2_end, 1.0)]
         for s0, s1 in splits:
             i0 = int(round(s0 * (n_pts - 1)))
             i1 = max(i0 + 2, int(round(s1 * (n_pts - 1))) + 1)

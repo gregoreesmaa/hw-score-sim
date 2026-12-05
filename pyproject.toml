@@ -60,4 +60,12 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-hw_score_sim = ["style_packs/*.json", "fonts_ofl/*.ttf", "fonts_ofl/*.txt"]
+hw_score_sim = ["py.typed", "style_packs/*.json", "fonts_ofl/*.ttf", "fonts_ofl/*.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"

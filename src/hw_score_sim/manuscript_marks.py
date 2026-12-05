@@ -432,8 +432,20 @@ def apply_pre_ink_manuscript_layers(
                 if x1 <= x0 or y1 <= y0:
                     continue
                 yy, xx = np.ogrid[y0:y1, x0:x1]
-                r2 = ((yy - sy) ** 2 + (xx - sx) ** 2) / (rad * rad + 1e-6)
-                alpha = np.exp(-0.5 * r2).astype(np.float32) * float(rng.uniform(0.08, 0.22))
+                ax_r = rad * float(rng.uniform(0.80, 1.25))
+                ay_r = rad * float(rng.uniform(0.80, 1.25))
+                r2 = ((yy - sy) ** 2) / (ay_r * ay_r + 1e-6) + ((xx - sx) ** 2) / (ax_r * ax_r + 1e-6)
+                tooth_f = canvas.get_tooth_patch(x0, y0, x1, y1)
+                fiber_mod = np.clip(
+                    np.float32(0.55) + np.float32(0.90) * tooth_f,
+                    np.float32(0.25),
+                    np.float32(1.35),
+                )
+                alpha = np.clip(
+                    np.exp(-0.5 * r2).astype(np.float32) * fiber_mod * np.float32(rng.uniform(0.08, 0.22)),
+                    np.float32(0.0),
+                    np.float32(0.45),
+                )
                 canvas.composite_patch(x0, y0, x1, y1, alpha, fox_rgb)
             _log_mark(
                 marks_out, layer="wet_ink_wear", kind="foxing_cluster",

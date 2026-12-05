@@ -15,7 +15,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from . import catalog, modern_presets, renderer, sampler, stroke_engine, structural_glyphs as sg, styles
+from . import __version__, catalog, modern_presets, renderer, sampler, stroke_engine, structural_glyphs as sg, styles
 
 
 SHOWCASE_MUSICXML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -74,6 +74,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="hw-score-sim",
         description="Render a MusicXML or MuseScore (.mscx/.mscz) file in handwritten styles.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     parser.add_argument("--input", help="Path to .musicxml, .mxl, .mscx, or .mscz")
     parser.add_argument(
@@ -570,8 +575,9 @@ def gallery_main(argv: Optional[Sequence[str]] = None) -> int:
                 jobs.append((idx, "beam", name, str(xml_path), str(out_dir), args.seed + idx))
                 idx += 1
             t0 = time.time()
+            chunk_sz = max(1, len(jobs) // max(1, int(args.workers) * 4))
             with concurrent.futures.ProcessPoolExecutor(max_workers=args.workers) as ex:
-                results = list(ex.map(_render_stems_flags_job, jobs))
+                results = list(ex.map(_render_stems_flags_job, jobs, chunksize=chunk_sz))
 
         ok = [r for r in results if r[4]]
         fail = [r for r in results if not r[4]]
@@ -625,8 +631,9 @@ def gallery_main(argv: Optional[Sequence[str]] = None) -> int:
             jobs.append((i, sc, sname, mode, args.seed + i, str(out_dir), args.page_w, args.page_h))
 
         t0 = time.time()
+        chunk_sz = max(1, len(jobs) // max(1, int(args.workers) * 4))
         with concurrent.futures.ProcessPoolExecutor(max_workers=args.workers) as ex:
-            results = list(ex.map(_render_score_gallery_job, jobs))
+            results = list(ex.map(_render_score_gallery_job, jobs, chunksize=chunk_sz))
 
     ok = [r for r in results if r[4]]
     fail = [r for r in results if not r[4]]

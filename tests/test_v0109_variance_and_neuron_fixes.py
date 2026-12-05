@@ -265,4 +265,5 @@ def test_v0109_continuous_aspect_sp_margins_max_parts_and_crossouts(tmp_path: Pa
     assert min(mls) < 0.035 and max(mls) > 0.075
     assert min(mts) < 0.035 and max(mts) > 0.080
     assert min(bps_vals) <= 4 and max(bps_vals) >= 9
-    assert any(0.06 <= x <= 0.20 for x in xout_vals)
+    assert any(0.02 <= x <= 0.06 for x in xout_vals)
+    assert all(x <= 0.06 for x in xout_vals)
