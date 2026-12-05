@@ -5,6 +5,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-brightgreen.svg)](pyproject.toml)
 [![Zero External Binaries](https://img.shields.io/badge/binaries-none%20%28pure%20NumPy%20%2B%20Pillow%29-orange.svg)](ARCHITECTURE.md)
+[![Hugging Face Dataset](https://img.shields.io/badge/HF%20Dataset-synthetic--handwritten--music--5k-yellow.svg)](https://huggingface.co/datasets/gregoreesmaa/synthetic-handwritten-music-5k)
+
+> **Public Showcase Dataset:** Explore **[`gregoreesmaa/synthetic-handwritten-music-5k`](https://huggingface.co/datasets/gregoreesmaa/synthetic-handwritten-music-5k)** on Hugging Face — **5,000 paired `image` + `bekern` handwritten pages** generated with `hw-score-sim` + [`doc-photo-degrade`](https://github.com/gregoreesmaa/doc-photo-degrade).
 
 ---
 
@@ -51,6 +54,10 @@ pip install -e ".[dev]"
 Render any `.musicxml`, `.mxl`, `.mscx`, or `.mscz` score across one or more scribe styles — no MuseScore or LilyPond installation required:
 
 ```bash
+# Check installed version (or invoke via `python -m hw_score_sim`)
+hw-score-sim --version
+python -m hw_score_sim --list-styles
+
 # Render a score in three iconic styles (PNG + companion JSON ground truth)
 hw-score-sim \
   --input my_score.musicxml \
@@ -117,10 +124,20 @@ for idx in range(5):
 |---|---|---|---|
 | **License** | **MIT** (code + procedural styles) + bundled **SIL OFL-1.1** multilingual text fonts | Engine MIT, **scanned glyph assets `CC-BY-NC`** | **GPL** binaries |
 | **Commercial / Open-Weights ML Training** | Unrestricted | Blocked by `CC-BY-NC` assets | Requires isolating GPL pipeline; engraved look only |
-| **Visual Authenticity** | Procedural nib physics, 234 styles, 164 glyph archetypes + 18 beam modes, 6 paper stocks | Real scanned handwritten cutouts (e.g., MUSCIMA++ / Mashcima) | Publication-grade typeset engraving (uniform fonts) |
-| **Style Diversity** | 234 named styles + **infinite continuous interpolation** | Bound to scanned writer pools | Fixed engraving fonts |
-| **Runtime Dependencies** | Pure Python (`numpy`, `pillow`) — **zero external binaries** | Python + external asset downloads | Headless Qt/GUI or LilyPond binary installs |
-| **Ground Truth** | Exact Bezier staves, glyph bboxes, COCO, YOLO, MusicXML | Pixel masks & MuNG graphs | External alignment or SVG scraping required |
+| **Visual Authenticity** | Procedural nib physics (optical-density multiply ink compositing, RNG-salted pooling, stochastic barline gaps/pencil striation/foxing, non-periodic paper tooth), 234 styles, 250 glyph archetypes + 18 beam modes, 6 paper stocks + modern stationery/spiral/tablet stylus presets | Real scanned handwritten cutouts (e.g., MUSCIMA++ / Mashcima) | Publication-grade typeset engraving (uniform fonts) |
+| **Style Diversity** | 234 named styles + **infinite continuous interpolation** + 18c–21c era controls | Bound to scanned writer pools | Fixed engraving fonts |
+| **Runtime Dependencies** | Pure Python (`numpy`, `pillow`) — **zero external binaries**, PEP 561 `py.typed`, streaming in-place MTF/grain (~50% lower peak RAM), `parse_score` LRU cache | Python + external asset downloads | Headless Qt/GUI or LilyPond binary installs |
+| **Ground Truth** | Exact Bezier staves, glyph bboxes, 12-key `hw_meta` + post-resolution `style_metadata`, `allow_non_gt_text=False`, COCO, YOLO, MusicXML | Pixel masks & MuNG graphs | External alignment or SVG scraping required |
+
+---
+
+## Key Capabilities & `VARIANCE.md v4` Compliance
+
+- **Full Notation & Multi-Part Coverage:** Up to `max_parts=24` with `hideEmptyStaves` cutaway & `part_indices`, 6-line guitar TAB (fret numerals, HOPO arcs, bend arrows), `<harmony><frame>` chord boxes, extended notehead shapes (`nh-slash`, `nh-diamond`, `nh-triangle`, `nh-square`), percussion clefs & 1–4 line staves, `<multiple-rest>N</multiple-rest>` trailing-bar collapse, per-staff voice normalization (`5..8` → `1..4`), staggered chord accidental columns, and implicit tuplet auto-close.
+- **Physical Ink, Paper & Modern Media:** Optical-density multiply ink compositing, RNG-salted ink pooling, stochastic barline gaps / pencil striation / foxing, default non-periodic paper-tooth tiling, archival optical MTF & capillary bleed, plus 20c–21c presets including `modern_tablet_stylus`.
+- **Zero-Tofu Multilingual Text & Strict GT Hygiene:** Bundled compact **SIL OFL-1.1** fonts with sorted script-safe permutation covering Latin, Cyrillic, Greek, CJK, Hebrew, and Arabic; strict `allow_non_gt_text=False` default, `scratch_out_prob <= 0.06`, and 12-key `hw_meta` + post-resolution `style_metadata` emission.
+- **Performance, Typing & CI:** Streaming in-place MTF/grain (~50% lower peak RAM), `parse_score` LRU cache, PEP 561 `py.typed`, `python -m hw_score_sim` & `--version`, and `pytest` CI (`409 passed, 0 failed`).
+- **Open Hugging Face Dataset:** **[`gregoreesmaa/synthetic-handwritten-music-5k`](https://huggingface.co/datasets/gregoreesmaa/synthetic-handwritten-music-5k)** — 5,000 paired `image` + `bekern` handwritten pages generated with `hw-score-sim` + `doc-photo-degrade`.
 | **Best Use Case** | Large-scale permissive handwritten OMR pretraining & domain randomization | Academic-only benchmarks matching MUSCIMA++ writers | Typeset sheet music publishing |
 
 ---
@@ -218,7 +235,7 @@ You do **not** need to write a single line of Python to contribute a new histori
 }
 ```
 
-Drop your `.json` file into `src/hw_score_sim/style_packs/`, preview it with `hw-score-gallery`, run `python -m unittest discover -s tests`, and open a PR! See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide.
+Drop your `.json` file into `src/hw_score_sim/style_packs/`, preview it with `hw-score-gallery`, run `pytest -q`, and open a PR! See [CONTRIBUTING.md](CONTRIBUTING.md) for the full guide.
 
 ---
 

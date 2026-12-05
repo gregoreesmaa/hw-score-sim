@@ -6,6 +6,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [Unreleased] — 2026-12-05
+
+### Added
+
+- **Full `VARIANCE.md v4` Compliance (`dc2b776` + `461f8b5`):**
+  - **Guitar TAB & Chord Diagrams:** 6-line guitar TAB staves (`T-4`/`T-5`/`T-6` TAB clef), handwritten fret numerals, HOPO arcs, bend arrows, and `<harmony><frame>` guitar chord boxes.
+  - **Orchestral & Multi-Part Scale:** Increased `max_parts=24`, added `hideEmptyStaves` cutaway support and `part_indices` tracking, plus 1/2/4-bar measure repeats, cue notes, and pedal markings.
+  - **Extended Noteheads & Modern Media:** Added `nh-slash`, `nh-diamond`, `nh-triangle`, and `nh-square` noteheads; activated `modern_tablet_stylus` preset with pre-ink stylus guard.
+  - **Strict Ground-Truth Hygiene & Metadata:** Default `allow_non_gt_text=False` (zero stealth text leakage), `scratch_out_prob <= 0.06` cap, 12-key `hw_meta` + post-resolution `style_metadata` emission, and T1–T6 instrumentation tier inference.
+  - **Multilingual OFL Text Permutation:** Sorted, script-safe permutation across bundled SIL OFL-1.1 fonts (zero-tofu Latin, Cyrillic, Greek, CJK, Hebrew, and Arabic).
+- **Packaging, Typing & CLI Ergonomics:**
+  - Added PEP 561 `py.typed` marker, `python -m hw_score_sim` (`__main__.py`), and `--version` CLI flag.
+  - Switched CI and release workflows to `pytest -q` (`409 passed, 0 failed`).
+  - Documented accurate MIT code + bundled SIL OFL-1.1 text fonts licensing.
+- **Public Hugging Face Showcase Dataset:**
+  - Linked [`gregoreesmaa/synthetic-handwritten-music-5k`](https://huggingface.co/datasets/gregoreesmaa/synthetic-handwritten-music-5k) (`5,000` paired `image` + `bekern` handwritten pages generated with `hw-score-sim` + `doc-photo-degrade`).
+
+### Changed & Fixed
+
+- **Visual Realism & Layout (`461f8b5`):**
+  - Optical-density multiply ink compositing and RNG-salted ink pooling on `StrokeCanvas`.
+  - Stochastic barline gaps, pencil striation, and foxing variation; smooth C¹ `advance_ink_dip` modulation.
+  - Staggered chord accidental columns to prevent accidental collisions.
+  - `<multiple-rest>N</multiple-rest>` trailing-bar collapse, per-staff voice normalization (`5..8` → `1..4`), and implicit tuplet auto-close in `musescore_compat.py`.
+- **Performance:**
+  - Streaming in-place MTF/grain processing (~50% lower peak RAM on full-page renders).
+  - LRU caching on `parse_score` for repeated multi-style renders of the same score.
+  - Default `non_periodic_tile=True` eliminating 256 px periodic paper-tooth tiling.
+
+---
+
+## [0.10.0 – 0.10.19] — 2026-11-25 to 2026-12-04
+
+### Added & Improved
+
+- **Archival Optical & Ink Physics:** Flatbed optical PSF/MTF softness, directional capillary ink-edge bleed, along-stroke ink-load modulation, post-PSF anisotropic paper tooth, laid-wire ribbing, warm oxidized iron-gall chroma, copy-stand illumination, organic scanner-bed framing, and full-leaf blank preruling.
+- **20c–21c Modern Presets (`modern_presets.py`):** Dedicated contemporary pen/pencil/marker/stationery/spiral/tablet presets, `--era` and `--modern-era-ratio` CLI controls, and 55% 20c–21c era-balanced synthesis.
+- **Percussion & Extended Notation:** Percussion clefs, 1–4 line staves, C-1 clef, non-text rehearsal marks, figured bass, harmony degrees, visual-to-MusicXML parity fixes, and 14-field canonical ML export (`to_canonical_row`).
+- **Bundled Multilingual SIL OFL-1.1 Fonts (`fonts_ofl/`, `unicode_text.py`):** Script-aware Non-Latin Unicode handwriting support (Cyrillic, Greek, CJK, Hebrew, Arabic) with zero-tofu cmap verification and NFC normalization.
+- **Realism Calibration & Benchmarks (`realism_bench.py`, `realism_bench_t2.py`):** Multi-round calibration of handwritten lyrics/text, glyph/rest morphology, modern preset optics/warmth, and verso bleed bounds.
+
+---
+
 ## [0.3.0] — 2026-11-24
 
 ### Added

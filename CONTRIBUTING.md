@@ -8,7 +8,7 @@ Whether you are a musicologist modeling a 17th-century copyist hand, a jazz arra
 
 ## Ground Rules
 
-- **100% MIT & Procedural-Only:** Every contribution (code, JSON style packs, and glyph generators) is licensed under the [MIT License](LICENSE). Do **not** submit scanned glyph cutouts, traced proprietary fonts, or assets derived from `CC-BY-NC` or `GPL` datasets.
+- **Permissive & Procedural-Only:** Every code, JSON style pack, and glyph generator contribution is licensed under the [MIT License](LICENSE) (bundled multilingual text fonts in `src/hw_score_sim/fonts_ofl/` are licensed under **SIL OFL-1.1**). Do **not** submit scanned glyph cutouts, traced proprietary fonts, or assets derived from `CC-BY-NC` or `GPL` datasets.
 - **Deterministic by Default:** Never rely on unseeded global `random` or `np.random` calls. Always thread the caller-provided `rng` (`numpy.random.Generator` or `random.Random`) through every new function.
 
 ---
@@ -24,12 +24,12 @@ pip install -e ".[dev]"
 Run the full test suite and linter before opening a PR:
 
 ```bash
-# Standard library unittest runner (zero extra deps)
-python -m unittest discover -s tests -v
-
-# Or pytest + ruff
+# Primary CI test runner + linter
 pytest -q
 ruff check src tests
+
+# Alternative stdlib unittest runner
+python -m unittest discover -s tests -v
 ```
 
 ---
@@ -85,7 +85,7 @@ hw-score-gallery --mode scores --prefix my_custom --count 4 --out-dir tmp_galler
 
 ### 4. Verify & Open a PR
 
-Run `python -m unittest discover -s tests -v` to confirm `test_styles.py` and `test_style_architecture.py` pass with your new style, and attach a sample PNG screenshot in your PR description!
+Run `pytest -q` to confirm `test_styles.py` and `test_style_architecture.py` pass with your new style, and attach a sample PNG screenshot in your PR description!
 
 ---
 
