@@ -1215,6 +1215,13 @@ def draw_calligraphic_polyline(
             pool_strengths = np.clip(end_mass, 0.0, 1.0).astype(np.float32)
         else:
             pool_strengths = np.clip(pool_strengths + end_mass.astype(np.float32), 0.0, 1.0)
+        # Round 11 (Historical-ONLY when ink_mass >= 0.45): 4-8 px liquid iron-gall mid-stroke flow undulation
+        # (pools darkly at endpoints/junctions while drying slightly lighter in mid-stroke -> lifts ink_pool_s4_var).
+        if ink_mass >= 0.45 and len(res_pts) >= 5 and total_len > 8.0:
+            fl_knots = max(4, int(total_len / 6.0) + 2)
+            fl_wave = _smooth_1d_noise(rng, len(res_pts), fl_knots)
+            mid_mask = np.sin(math.pi * t)
+            alphas *= np.clip(1.0 + (0.14 * ink_mass) * fl_wave - (0.09 * ink_mass) * mid_mask, 0.74, 1.15)
 
     # 5. Dry-brush / ink-skip dropout along stroke (coupled to hairline & upstroke zones).
     ink_dropout = float(np.clip(float(style.get("ink_dropout", 0.05)) + dip_extra_drop, 0.0, 0.95))
