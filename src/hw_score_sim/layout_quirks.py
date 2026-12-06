@@ -21,9 +21,9 @@ PAPER_TYPES: tuple[str, ...] = (
 )
 
 _PAPER_TYPE_TINTS: dict[str, tuple[float, float, float]] = {
-    "aged_rag": (0.84, 0.76, 0.635),
+    "aged_rag": (0.855, 0.78, 0.66),
     "bright_white": (0.968, 0.960, 0.948),
-    "cream_manuscript": (0.935, 0.870, 0.775),
+    "cream_manuscript": (0.95, 0.882, 0.785),
     "spiral_notebook": (0.962, 0.964, 0.960),
     "ozalid_blue": (0.85, 0.89, 0.95),
     "soviet_green_tint": (0.85, 0.92, 0.85),
@@ -749,11 +749,10 @@ def make_manuscript_paper(
             img[:, :mx_l, :] = bed_rgb[None, None, :] + bed_noise_l
             img[:, width - mx_r :, :] = bed_rgb[None, None, :] + bed_noise_r
 
-    # 11. Balanced 2-3 px isotropic cotton-fiber tooth (scales proportionally with paper_mottle
-    # so the paper mid-HF/LF spectral ratio remains neutral under optical PSF softness).
+    # 11. Balanced 2-5 px isotropic cotton-fiber tooth (fills mid-to-HF spectrum cleanly without blur)
     if paper_mottle > 0.0 or paper_grain > 0.0:
         tooth_scale = float(min(paper_mottle, 0.25) * (0.55 + 0.45 * min(mottle_lum_scale, 1.0)))
-        tooth_amp = float(0.145 * tooth_scale + 0.085 * paper_grain)
+        tooth_amp = float(0.165 * tooth_scale + 0.105 * paper_grain)
         if tooth_amp > 1e-6:
             tooth_seed = (
                 int(round(float(page_rgb[0]) * 1_000_000.0))
@@ -764,6 +763,7 @@ def make_manuscript_paper(
             tooth_rng = np.random.default_rng(tooth_seed)
             t2_h, t2_w = max(32, height // 2), max(32, width // 2)
             t3_h, t3_w = max(24, height // 3), max(24, width // 3)
+            t5_h, t5_w = max(16, height // 5), max(16, width // 5)
             tooth_2px = _bilinear_upsample(
                 tooth_rng.standard_normal((t2_h, t2_w)).astype(np.float32),
                 height,
@@ -774,7 +774,12 @@ def make_manuscript_paper(
                 height,
                 width,
             )
-            cotton_tooth = np.float32(0.58) * tooth_2px + np.float32(0.42) * tooth_3px
+            tooth_5px = _bilinear_upsample(
+                tooth_rng.standard_normal((t5_h, t5_w)).astype(np.float32),
+                height,
+                width,
+            )
+            cotton_tooth = np.float32(0.46) * tooth_2px + np.float32(0.34) * tooth_3px + np.float32(0.20) * tooth_5px
             cotton_tooth -= np.float32(cotton_tooth.mean())
             img += (cotton_tooth * np.float32(tooth_amp))[:, :, None]
 

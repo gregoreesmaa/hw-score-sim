@@ -1528,11 +1528,18 @@ def draw_notehead(
         return
 
     if arch == "broad_nib_lozenge":
-        # Calligraphic broad-nib sheared parallelogram lozenge.
-        rx = sp * 0.64 * size_j * rx_mult
-        ry = sp * 0.38 * size_j * ry_mult
-        shear = rx * 0.40
-        rad = math.radians(float(rng.normal(base_angle * 0.45, 5.5)))
+        # Calligraphic broad-nib sheared lozenge — compact & solidly filled (never hollow giant parallelograms).
+        rx = sp * 0.54 * size_j * rx_mult
+        ry = sp * 0.39 * size_j * ry_mult
+        shear = rx * 0.24
+        angle_l = float(rng.normal(base_angle * 0.45, 5.0))
+        rad = math.radians(angle_l)
+        local_style = dict(style)
+        local_style["taper_start"] = 0.04
+        local_style["taper_end"] = 0.05
+        local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.70)
+        # Solid interior core so filled lozenge noteheads carry real ink mass and never look hollow
+        draw_filled_blob(canvas, nx, ny, rx * 0.90, ry * 0.92, angle_l, color_rgb, local_style, hollow=False)
         verts = np.array([
             [-rx + shear, -ry],
             [rx + shear, -ry],
@@ -1540,23 +1547,10 @@ def draw_notehead(
             [-rx - shear, ry],
             [-rx + shear, -ry],
         ], dtype=np.float64)
-        verts += rng.normal(0.0, 0.025 * sp, size=verts.shape)
-        local_style = dict(style)
-        local_style["taper_start"] = 0.04
-        local_style["taper_end"] = 0.05
-        local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.70)
+        verts += rng.normal(0.0, 0.02 * sp, size=verts.shape)
         draw_calligraphic_polyline(
-            canvas, _rot_pts(verts, nx, ny, rad), color_rgb, max(0.80, sp * 0.22 * size_j * stroke_mult), local_style, kind="notehead_lozenge"
+            canvas, _rot_pts(verts, nx, ny, rad), color_rgb, max(0.80, sp * 0.20 * size_j * stroke_mult), local_style, kind="notehead_lozenge"
         )
-        n_bars = 1 if fill_density < 0.60 else (2 if fill_density < 1.15 else 3)
-        for k in range(n_bars):
-            frac = 0.0 if n_bars == 1 else (k / (n_bars - 1) - 0.5) * 1.1
-            y_bar = frac * ry
-            x_shift = -frac * shear
-            bar = np.array([[-rx * 0.85 + x_shift, y_bar], [rx * 0.85 + x_shift, y_bar]], dtype=np.float64)
-            draw_calligraphic_polyline(
-                canvas, _rot_pts(bar, nx, ny, rad), color_rgb, max(0.80, sp * 0.36 * size_j * stroke_mult * fill_w), local_style, kind="notehead_lozenge"
-            )
         return
 
     if arch == "ink_blot":

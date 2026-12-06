@@ -174,7 +174,7 @@ def layout_score_pages(
     has_explicit_sp = ("sp" in style and style["sp"] is not None) or (
         "staff_space" in style and style["staff_space"] is not None
     )
-    sp_base = float(style.get("sp", style.get("staff_space", 14.5 if page_h >= 1500 else 16.0)))
+    sp_base = float(style.get("sp", style.get("staff_space", 12.2 if page_h >= 1500 else 16.0)))
     if has_explicit_sp:
         if n_staves >= 5:
             sp = min(sp_base, 10.5)
@@ -188,15 +188,15 @@ def layout_score_pages(
             sp = sp_base
     else:
         if n_staves >= 5:
-            sp = min(sp_base, 9.8)
+            sp = min(sp_base, 9.4)
         elif n_staves == 4:
-            sp = min(sp_base, 10.8)
+            sp = min(sp_base, 10.2)
         elif n_staves == 3:
-            sp = min(sp_base, 11.8)
+            sp = min(sp_base, 10.8)
         elif n_staves == 2:
-            sp = min(sp_base, 12.6)
+            sp = min(sp_base, 11.4)
         else:
-            sp = min(sp_base, 13.5 if page_h >= 1500 else 16.0)
+            sp = min(sp_base, 12.2 if page_h >= 1500 else 16.0)
 
     sp_scale_mult = float(np.clip(style.get("sp_scale_mult", 1.0), 0.58, 1.55))
     sp = float(np.clip(sp * sp_scale_mult, 8.0, 26.0))
@@ -301,9 +301,10 @@ def layout_score_pages(
         # Uniform pre-ruled archival grid (e.g. 12 staves on landscape quartet sheet):
         # minimal/zero extra white gap between consecutive systems so <sys> boundaries
         # are signaled by left-margin braces alone.
-        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 20))
+        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 24))
         staff_step = avail_h / float(target_staves)
-        sp = float(np.clip(staff_step / 8.0, 5.5, 18.0))
+        sp_div_dl = 8.8 if n_staves >= 8 else 8.0
+        sp = float(np.clip(staff_step / sp_div_dl, 5.5, 18.0))
         staff_h = 4.0 * sp
         uniform_gap = max(min_gap_sp * sp, staff_step - staff_h)
         intra_gap = uniform_gap if n_staves > 1 else 0.0
@@ -3054,8 +3055,11 @@ def render_score_handwritten(
                 staff_lw = min(staff_lw, float(max_staff_lw))
             draw_staff_rgb = staff_ink_rgb
             if sys_lay.is_blank_prerule:
+                # Real pre-ruled manuscript paper uses the same rastrum ink across active & unused staves
+                _is_mod = str(style.get("name") or "").startswith("modern_") or bool(style.get("modern_preset"))
+                _bw = 0.82 if _is_mod else 0.94
                 draw_staff_rgb = tuple(
-                    round(float(0.82 * staff_ink_rgb[c] + 0.18 * paper_rgb[c]), 4)
+                    round(float(_bw * staff_ink_rgb[c] + (1.0 - _bw) * paper_rgb[c]), 4)
                     for c in range(3)
                 )
             n_staff_lines = max(1, min(6, int(getattr(st_lay, "staff_lines", 5) or 5)))
