@@ -1401,15 +1401,15 @@ def draw_staff_line(
         s_wave = _smooth_1d_noise(s_rng, n, s_knots)
         mg = float(np.clip(style.get("staff_micro_gap_strength", 0.0) or 0.0, 0.0, 1.0))
         if mg > 1e-4:
-            col_alpha *= np.clip(1.0 + (0.095 + 0.16 * mg) * s_wave, 0.56, 1.12).astype(np.float32)
-            # Subtle dry-nib / paper-tooth micro-thins every ~18-28 px (breaks 30+ px unbroken
-            # digital horizontal runs in bin_h_run_p90 while preserving 100% 5-line readability).
+            col_alpha *= np.clip(1.0 + (0.095 + 0.12 * mg) * s_wave, 0.68, 1.12).astype(np.float32)
+            # Subtle dry-nib / paper-tooth micro-thins every ~18-28 px (gentle <=18% local dip
+            # preserves full ink mass & cc_area_log_iqr while breaking flat digital horizontal runs).
             idx_arr_mg = np.arange(n, dtype=np.float32)
             pos = float(s_rng.uniform(10.0, 24.0))
             notch_acc = np.zeros(n, dtype=np.float32)
             while pos < n - 8.0:
-                sigma_g = float(s_rng.uniform(1.3, 2.8))
-                depth_g = float(s_rng.uniform(0.55, 0.84)) * mg
+                sigma_g = float(s_rng.uniform(1.3, 2.6))
+                depth_g = float(s_rng.uniform(0.32, 0.54)) * mg
                 lo_g = max(0, int(pos - 3.5 * sigma_g))
                 hi_g = min(n, int(pos + 3.5 * sigma_g) + 1)
                 if hi_g > lo_g:
@@ -1417,8 +1417,8 @@ def draw_staff_line(
                     g_val = np.exp(np.float32(-0.5) * (d_g / np.float32(sigma_g)) ** 2) * np.float32(depth_g)
                     notch_acc[lo_g:hi_g] = np.maximum(notch_acc[lo_g:hi_g], g_val)
                 pos += float(s_rng.uniform(16.0, 30.0))
-            col_alpha *= np.clip(np.float32(1.0) - notch_acc, np.float32(0.16), np.float32(1.0))
-            radii *= np.clip(1.0 - 0.30 * notch_acc.astype(np.float64), 0.65, 1.0)
+            col_alpha *= np.clip(np.float32(1.0) - notch_acc, np.float32(0.62), np.float32(1.0))
+            radii *= np.clip(1.0 - 0.18 * notch_acc.astype(np.float64), 0.80, 1.0)
         else:
             col_alpha *= np.clip(1.0 + 0.095 * s_wave, 0.72, 1.08).astype(np.float32)
 

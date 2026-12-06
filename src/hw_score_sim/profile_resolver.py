@@ -2148,14 +2148,14 @@ def resolve_page_and_expressive_profile(
 
         nh_sc = float(resolved.get("notehead_scale", st.get("notehead_scale", 1.0)))
         resolved["notehead_scale"] = round(
-            float(np.clip(nh_sc if nh_sc >= 1.16 else (1.16 + 0.18 * _u01("r6_nhs", name, raw_era)), 1.16, 1.38)), 4
+            float(np.clip(nh_sc if nh_sc >= 1.20 else (1.20 + 0.18 * _u01("r8_nhs", name, raw_era)), 1.20, 1.42)), 4
         )
 
         nh_asp = float(resolved.get("notehead_aspect", st.get("notehead_aspect", 1.0)))
         resolved["notehead_aspect"] = round(float(np.clip(nh_asp, 0.80, 1.22)), 4)
 
         nh_fd = float(resolved.get("notehead_fill_density", st.get("notehead_fill_density", 1.0)))
-        resolved["notehead_fill_density"] = round(float(max(1.18, min(1.42, nh_fd))), 4)
+        resolved["notehead_fill_density"] = round(float(max(1.20, min(1.44, nh_fd))), 4)
 
         nh_arch = str(resolved.get("notehead_archetype") or st.get("notehead_archetype") or "").strip().lower()
         if nh_arch == "hairline_dash":
@@ -2163,14 +2163,14 @@ def resolve_page_and_expressive_profile(
 
         bm_sc = resolved.get("beam_thickness_scale", st.get("beam_thickness_scale"))
         if bm_sc is None:
-            resolved["beam_thickness_scale"] = round(float(1.36 + 0.24 * _u01("r6_bm", name, raw_era)), 4)
+            resolved["beam_thickness_scale"] = round(float(1.42 + 0.24 * _u01("r8_bm", name, raw_era)), 4)
         else:
-            resolved["beam_thickness_scale"] = round(float(np.clip(max(float(bm_sc), 1.34), 1.34, 1.64)), 4)
+            resolved["beam_thickness_scale"] = round(float(np.clip(max(float(bm_sc), 1.40), 1.40, 1.70)), 4)
 
-        # Broad rastrum / hand-ruled staff lines (~2.3-3.1 px at sp=10-11, major dark-ink area contributor)
+        # Broad rastrum / hand-ruled staff lines (compensates subtle micro-gap modulation -> lifts ink_frac >= 15%)
         slw_cur = resolved.get("staff_line_width_ratio", st.get("staff_line_width_ratio"))
-        if slw_cur is None or float(slw_cur) < 0.170:
-            resolved["staff_line_width_ratio"] = round(float(0.170 + 0.038 * _u01("r6_slw", name, raw_era)), 4)
+        if slw_cur is None or float(slw_cur) < 0.182:
+            resolved["staff_line_width_ratio"] = round(float(0.182 + 0.036 * _u01("r8_slw", name, raw_era)), 4)
 
         # Organic hand-ruled rastrum micro-wobble & folio staff curvature (breaks flat horizontal staff periodicity)
         rw_cur = float(resolved.get("rastrum_wobble", st.get("rastrum_wobble", 0.0)))
@@ -2234,9 +2234,9 @@ def resolve_page_and_expressive_profile(
         if feath_cur <= 0.55:
             resolved["ink_feather"] = round(float(np.clip(max(feath_cur, feath_floor), 0.04, 0.11)), 4)
 
-        # Round 7 structural realism: dry-rastrum staff micro-gap modulation + broad-nib calligraphic taper
+        # Round 8 structural polish: gentler dry-rastrum micro-gap [0.22, 0.36] + full broad-nib calligraphic taper
         if resolved.get("staff_micro_gap_strength") is None and st.get("staff_micro_gap_strength") is None:
-            resolved["staff_micro_gap_strength"] = round(float(0.48 + 0.28 * _u01("r7_smg", name, raw_era)), 4)
+            resolved["staff_micro_gap_strength"] = round(float(0.22 + 0.14 * _u01("r8_smg", name, raw_era)), 4)
         if resolved.get("calligraphic_taper_strength") is None and st.get("calligraphic_taper_strength") is None:
             resolved["calligraphic_taper_strength"] = round(float(0.58 + 0.34 * _u01("r7_ct", name, raw_era)), 4)
         na_cur = float(resolved.get("nib_anisotropy", st.get("nib_anisotropy", 0.0)) or 0.0)

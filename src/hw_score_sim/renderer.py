@@ -3002,7 +3002,7 @@ def render_score_handwritten(
         # Draw 5-line curved staves (rastrum coherent or independent lines)
         ruling_mode = str(style.get("staff_ruling_mode") or "independent_lines").strip().lower()
         use_rastrum = (ruling_mode != "independent_lines") or (float(style.get("rastrum_wobble", 0.0)) > 0.0)
-        staff_lw_ratio = float(np.clip(style.get("staff_line_width_ratio", 0.085), 0.045, 0.210))
+        staff_lw_ratio = float(np.clip(style.get("staff_line_width_ratio", 0.085), 0.045, 0.225))
         # Shared system-level baseline tilt/bow applied across all staves in this system
         # (+ small per-staff residual ±0.15 deg, ±1.5 px), keeping st_lay.ctrl_pts exact.
         use_shared_sys_curve = (
