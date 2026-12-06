@@ -2546,68 +2546,81 @@ def draw_ledger_line(
     w_base = max(0.95, sp * 0.095 * float(style.get("stroke_scale", 1.0)))
     local_style = dict(style)
 
+    # Round 14A (Historical-ONLY): organic hand-drawn ledger dash length, asymmetry & tilt jitter
+    lj = float(np.clip(style.get("ledger_jitter_strength", 0.0) or 0.0, 0.0, 1.0))
+    len_mult = float(rng.uniform(1.0 - 0.22 * lj, 1.0 + 0.24 * lj)) if lj > 1e-4 else 1.0
+    x_eff = x + (float(rng.uniform(-0.18 * lj, 0.18 * lj)) * sp if lj > 1e-4 else 0.0)
+    tilt_extra_rad = math.radians(float(rng.uniform(-4.5 * lj, 4.5 * lj))) if lj > 1e-4 else 0.0
+
+    def _emit_ledger(pts_in: np.ndarray, lw: float) -> None:
+        if abs(tilt_extra_rad) > 1e-5:
+            pts_use = _rot_pts(pts_in - np.array([[x_eff, y]]), x_eff, y, tilt_extra_rad)
+        else:
+            pts_use = pts_in
+        draw_calligraphic_polyline(canvas, pts_use, color_rgb, lw, local_style, kind="ledger")
+
     if lstyle == "crisp":
-        half_w = sp * 0.92
+        half_w = sp * 0.92 * len_mult
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.40)
         pts = np.array(
             [
-                [x - half_w, y + float(rng.uniform(-0.25, 0.25))],
-                [x, y + float(rng.uniform(-0.20, 0.20))],
-                [x + half_w, y + float(rng.uniform(-0.25, 0.25))],
+                [x_eff - half_w, y + float(rng.uniform(-0.25, 0.25))],
+                [x_eff, y + float(rng.uniform(-0.20, 0.20))],
+                [x_eff + half_w, y + float(rng.uniform(-0.25, 0.25))],
             ],
             dtype=np.float64,
         )
-        draw_calligraphic_polyline(canvas, pts, color_rgb, w_base, local_style, kind="ledger")
+        _emit_ledger(pts, w_base)
 
     elif lstyle == "wide_sweep":
-        half_w = sp * 1.48
+        half_w = sp * 1.48 * len_mult
         bow = float(rng.uniform(-0.10, 0.10)) * sp
         local_style["taper_start"] = 0.20
         local_style["taper_end"] = 0.20
         pts = _eval_quad(
-            np.array([x - half_w, y + bow * 0.4]),
-            np.array([x, y - bow]),
-            np.array([x + half_w, y + bow * 0.4]),
+            np.array([x_eff - half_w, y + bow * 0.4]),
+            np.array([x_eff, y - bow]),
+            np.array([x_eff + half_w, y + bow * 0.4]),
             n=12,
         )
-        draw_calligraphic_polyline(canvas, pts, color_rgb, w_base * 1.05, local_style, kind="ledger")
+        _emit_ledger(pts, w_base * 1.05)
 
     elif lstyle == "slanted":
-        half_w = sp * 1.05
+        half_w = sp * 1.05 * len_mult
         tilt_rad = math.radians(float(rng.uniform(-15.0, -10.0)))
         dx = half_w * math.cos(tilt_rad)
         dy = half_w * math.sin(tilt_rad)
-        pts = np.array([[x - dx, y - dy], [x, y], [x + dx, y + dy]], dtype=np.float64)
-        draw_calligraphic_polyline(canvas, pts, color_rgb, w_base * 1.05, local_style, kind="ledger")
+        pts = np.array([[x_eff - dx, y - dy], [x_eff, y], [x_eff + dx, y + dy]], dtype=np.float64)
+        _emit_ledger(pts, w_base * 1.05)
 
     elif lstyle == "short_tick":
-        half_w = sp * 0.60
+        half_w = sp * 0.60 * len_mult
         local_style["taper_start"] = 0.04
         local_style["taper_end"] = 0.04
         pts = np.array(
             [
-                [x - half_w, y + float(rng.uniform(-0.35, 0.35))],
-                [x + half_w, y + float(rng.uniform(-0.35, 0.35))],
+                [x_eff - half_w, y + float(rng.uniform(-0.35, 0.35))],
+                [x_eff + half_w, y + float(rng.uniform(-0.35, 0.35))],
             ],
             dtype=np.float64,
         )
-        draw_calligraphic_polyline(canvas, pts, color_rgb, w_base * 1.32, local_style, kind="ledger")
+        _emit_ledger(pts, w_base * 1.32)
 
     else:  # "wavy"
-        half_w = sp * 1.14
+        half_w = sp * 1.14 * len_mult
         amp = sp * 0.12
         ctrl = np.array(
             [
-                [x - half_w, y + amp * 0.6],
-                [x - half_w * 0.45, y - amp],
-                [x, y + amp * 0.2],
-                [x + half_w * 0.45, y + amp],
-                [x + half_w, y - amp * 0.6],
+                [x_eff - half_w, y + amp * 0.6],
+                [x_eff - half_w * 0.45, y - amp],
+                [x_eff, y + amp * 0.2],
+                [x_eff + half_w * 0.45, y + amp],
+                [x_eff + half_w, y - amp * 0.6],
             ],
             dtype=np.float64,
         )
         pts = _eval_catmull_rom(ctrl, samples_per_seg=6)
-        draw_calligraphic_polyline(canvas, pts, color_rgb, w_base * 1.02, local_style, kind="ledger")
+        _emit_ledger(pts, w_base * 1.02)
 
 
 def draw_ledger_lines(
