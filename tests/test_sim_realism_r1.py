@@ -35,14 +35,16 @@ def test_dense_landscape_borderless_by_default() -> None:
 
 def test_physical_ink_mass_and_capillary_floor() -> None:
     ligeti = resolve_page_and_expressive_profile(get_style("wild_20c_ligeti_rapidograph_hairline"))
-    assert ligeti["stroke_scale"] >= 1.44
-    assert 1.14 <= ligeti["notehead_scale"] <= 1.36
+    assert ligeti["stroke_scale"] >= 1.48
+    assert 1.16 <= ligeti["notehead_scale"] <= 1.38
     assert 0.80 <= ligeti["notehead_aspect"] <= 1.22
-    assert ligeti["notehead_fill_density"] >= 1.16
+    assert ligeti["notehead_fill_density"] >= 1.18
     assert ligeti.get("notehead_archetype") != "hairline_dash"
-    assert 0.06 <= ligeti["ink_feather"] <= 0.16
-    assert ligeti["beam_thickness_scale"] >= 1.32
-    assert ligeti["staff_line_width_ratio"] >= 0.165
+    assert 0.04 <= ligeti["ink_feather"] <= 0.12
+    assert ligeti["edge_crispness"] >= 0.52
+    assert ligeti["rastrum_wobble"] >= 0.95
+    assert ligeti["beam_thickness_scale"] >= 1.34
+    assert ligeti["staff_line_width_ratio"] >= 0.170
     assert ligeti["bar_width_var"] >= 0.19
     assert ligeti["stem_len_jitter_frac"] >= 0.10
     assert ligeti["paper_laid_orientation"] == "isotropic"
@@ -52,12 +54,12 @@ def test_physical_ink_mass_and_capillary_floor() -> None:
     evans = resolve_page_and_expressive_profile(get_style("hero_bill_evans_jazz_pencil"))
     ir, ig, ib = evans["ink_rgb"]
     ilum = 0.299 * ir + 0.587 * ig + 0.114 * ib
-    assert ilum <= 0.16
-    assert evans["ink_dropout"] <= 0.12
+    assert ilum <= 0.14
+    assert evans["ink_dropout"] <= 0.09
 
     mahler = resolve_page_and_expressive_profile(get_style("wild_rom_mahler_conductor_blue"))
     assert mahler["notehead_aspect"] <= 1.22
-    assert mahler["notehead_scale"] <= 1.36
+    assert mahler["notehead_scale"] <= 1.38
 
     # Tablet stylus stays crisp
     tablet = resolve_page_and_expressive_profile(MODERN_PRESETS["modern_tablet_stylus"])
