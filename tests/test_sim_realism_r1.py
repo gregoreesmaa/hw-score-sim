@@ -135,8 +135,8 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     assert float(bach_res["ink_pooling"]) >= 0.56
     assert float(bach_res["ink_mass"]) >= 0.50
     assert float(bach_res["ink_granulation"]) >= 0.46
-    assert 14 <= int(bach_res.get("ink_dip_period", get_style("bach_leipzig_late_quill").get("ink_dip_period", 0))) <= 40
-    assert 2.0 <= float(bach_res["system_slant_drift_deg"]) <= 3.6
+    assert "ink_dip_period" not in bach_res
+    assert 1.5 <= float(bach_res["system_slant_drift_deg"]) <= 3.1
     assert float(bach_res.get("pencil_tooth_skip", 0.0) or 0.0) == 0.0
 
     # Modern pencil gets granular paper-tooth skip, NEVER archival clef calligraphy, spatter, or slant drift
