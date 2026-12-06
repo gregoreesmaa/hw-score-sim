@@ -562,10 +562,16 @@ def apply_dense_landscape_profile(
 
     if clean_paper:
         out["scanner_margin_frac"] = 0.0
+        out["scanner_border_mode"] = "none"
     elif scanner_margin_frac is not None:
         out["scanner_margin_frac"] = round(float(np.clip(scanner_margin_frac, 0.0, 0.05)), 4)
     elif "scanner_margin_frac" not in out or out["scanner_margin_frac"] is None:
-        out["scanner_margin_frac"] = round(float(0.018 + 0.016 * _u01("dl_scan", name, era)), 4)
+        sbm_dl = str(out.get("scanner_border_mode") or "none").strip().lower()
+        if sbm_dl in ("subtle_edge", "asymmetric_dark", "parchment_mount"):
+            out["scanner_margin_frac"] = round(float(0.018 + 0.016 * _u01("dl_scan", name, era)), 4)
+        else:
+            # Stay borderless on clean landscape renders unless a scanner border mode is active
+            out["scanner_margin_frac"] = 0.0
 
     return out
 
@@ -2102,6 +2108,80 @@ def resolve_page_and_expressive_profile(
     _set("accidental_x_offset_sp", _jitter(1.25, 1.02, 1.55, 0.24, "accoff", name, raw_era))
     _set("accidental_x_jitter_sp", float(np.clip(0.20 * chaos, 0.0, 0.28)))
     _set("omit_cont_header_prob", 0.35 if historical_clean else 0.0)
+
+    # ------------------------------------------------------------------
+    # Physical Ink Mass, Contrast & Capillary Edge Realism Floor (Round 1)
+    # Prevents gossamer/invisible hairline strokes, hollow speck noteheads,
+    # and razor-sharp zero-feather vector edges while preserving style variety
+    # and 100% GT legibility.
+    # ------------------------------------------------------------------
+    _is_tablet = bool(st.get("is_tablet_stylus", False)) or bool(resolved.get("is_tablet_stylus", False)) or (
+        str(resolved.get("paper_background_grid") or st.get("paper_background_grid") or "").strip().lower() == "digital_tablet"
+    )
+    _is_faint_req = str(resolved.get("ink_contrast_mode") or st.get("ink_contrast_mode") or "").strip().lower() == "faint_pencil"
+    _is_modern_preset = name.startswith("modern_") or bool(st.get("modern_preset") or resolved.get("modern_preset"))
+    if not _is_tablet and not _is_faint_req and not _is_modern_preset:
+        ss_raw = float(resolved.get("stroke_scale", st.get("stroke_scale", 1.0)))
+        if ss_raw < 0.92:
+            ss_new = 0.94 + 0.14 * _u01("r1_ss", name, raw_era)
+        elif ss_raw < 1.28:
+            ss_new = min(1.48, ss_raw * 1.15)
+        else:
+            ss_new = min(1.60, ss_raw)
+        resolved["stroke_scale"] = round(float(ss_new), 4)
+
+        nh_sc = float(resolved.get("notehead_scale", st.get("notehead_scale", 1.0)))
+        resolved["notehead_scale"] = round(float(np.clip(nh_sc if nh_sc >= 0.92 else (0.94 + 0.10 * _u01("r1_nhs", name, raw_era)), 0.92, 1.24)), 4)
+
+        nh_asp = float(resolved.get("notehead_aspect", st.get("notehead_aspect", 1.0)))
+        resolved["notehead_aspect"] = round(float(np.clip(nh_asp, 0.76, 1.24)), 4)
+
+        nh_fd = float(resolved.get("notehead_fill_density", st.get("notehead_fill_density", 1.0)))
+        resolved["notehead_fill_density"] = round(float(max(0.98, min(1.30, nh_fd))), 4)
+
+        nh_arch = str(resolved.get("notehead_archetype") or st.get("notehead_archetype") or "").strip().lower()
+        if nh_arch == "hairline_dash":
+            resolved["notehead_archetype"] = "compact"
+
+        bm_sc = resolved.get("beam_thickness_scale", st.get("beam_thickness_scale"))
+        if bm_sc is None:
+            resolved["beam_thickness_scale"] = round(float(1.10 + 0.12 * _u01("r1_bm", name, raw_era)), 4)
+        else:
+            resolved["beam_thickness_scale"] = round(float(np.clip(float(bm_sc), 1.02, 1.45)), 4)
+
+        # Richer iron-gall / carbon ink contrast (eliminate pale ghost ink while preserving hue)
+        ink_raw = resolved.get("ink_rgb", st.get("ink_rgb"))
+        if isinstance(ink_raw, (list, tuple)) and len(ink_raw) >= 3:
+            ir, ig, ib = float(ink_raw[0]), float(ink_raw[1]), float(ink_raw[2])
+            ilum = 0.299 * ir + 0.587 * ig + 0.114 * ib
+            ichroma = max(ir, ig, ib) - min(ir, ig, ib)
+            if ilum > 0.23 and (ichroma < 0.25 or ilum > 0.30):
+                tgt_lum = 0.125 + 0.065 * _u01("r1_ilum", name, raw_era)
+                scale_i = tgt_lum / max(ilum, 1e-4)
+                resolved["ink_rgb"] = (
+                    round(float(np.clip(ir * scale_i, 0.02, 0.45)), 4),
+                    round(float(np.clip(ig * scale_i, 0.02, 0.45)), 4),
+                    round(float(np.clip(ib * scale_i, 0.02, 0.45)), 4),
+                )
+
+        drop_cur = float(resolved.get("ink_dropout", st.get("ink_dropout", 0.06)))
+        resolved["ink_dropout"] = round(float(min(drop_cur, 0.15)), 4)
+
+        # Capillary paper-fiber feathering floor (natural stroke edge gradient tails)
+        feath_floor = 0.24 if impl in ("quill", "fountain_pen", "felt_tip") else 0.18
+        feath_cur = float(resolved.get("ink_feather", st.get("ink_feather", 0.0)))
+        resolved["ink_feather"] = round(float(np.clip(max(feath_cur, feath_floor), 0.0, 0.55)), 4)
+
+        # Gentle macro illumination gradient on archival/paper sheets (stays within [0.020, 0.045])
+        if resolved.get("paper_illum_grad") is None and st.get("paper_illum_grad") is None:
+            resolved["paper_illum_grad"] = round(
+                float(0.022 + 0.021 * _u01("r1_illum", name, raw_era)), 4
+            )
+
+        # Full-page vertical fill on pre-ruled manuscript paper (non-GT blank staves below short scores)
+        bp_cur = resolved.get("blank_prerule_prob", st.get("blank_prerule_prob"))
+        if bp_cur is None or float(bp_cur) > 0.0:
+            resolved["blank_prerule_prob"] = round(float(max(float(bp_cur or 0.0), 0.78)), 4)
 
     if clean_paper:
         resolved["paper_binding_mode"] = "none"

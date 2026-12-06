@@ -21,12 +21,12 @@ PAPER_TYPES: tuple[str, ...] = (
 )
 
 _PAPER_TYPE_TINTS: dict[str, tuple[float, float, float]] = {
-    "aged_rag": (0.89, 0.80, 0.67),
-    "bright_white": (0.975, 0.968, 0.955),
-    "cream_manuscript": (0.95, 0.882, 0.785),
-    "spiral_notebook": (0.97, 0.972, 0.970),
-    "ozalid_blue": (0.86, 0.90, 0.96),
-    "soviet_green_tint": (0.86, 0.93, 0.86),
+    "aged_rag": (0.84, 0.76, 0.635),
+    "bright_white": (0.968, 0.960, 0.948),
+    "cream_manuscript": (0.935, 0.870, 0.775),
+    "spiral_notebook": (0.962, 0.964, 0.960),
+    "ozalid_blue": (0.85, 0.89, 0.95),
+    "soviet_green_tint": (0.85, 0.92, 0.85),
 }
 
 
@@ -108,7 +108,7 @@ def make_manuscript_paper(
             width,
         )
         fine_noise += iso_rag * np.float32(paper_grain * 0.15 * flatbed_lowf_scale)
-        # Moderately elongated laid rag-fiber bundles (~2:1 aspect balances FFT H/V spectrum without stripe artifacts)
+        # Moderately elongated laid rag-fiber bundles (balanced FFT H/V spectrum without over-anisotropic striping)
         laid_h = max(32, height // 2)
         laid_w = max(20, width // 4)
         laid_fibers = _bilinear_upsample(
@@ -116,7 +116,7 @@ def make_manuscript_paper(
             height,
             width,
         )
-        fine_noise += laid_fibers * np.float32(paper_grain * 0.165 * flatbed_lowf_scale)
+        fine_noise += laid_fibers * np.float32(paper_grain * 0.138 * flatbed_lowf_scale)
         # Balanced multi-harmonic horizontal laid-wire ribs with organic handmade phase jitter
         laid_period = float(rng.uniform(4.2, 7.6))
         laid_phase = float(rng.uniform(0.0, 2.0 * np.pi))
@@ -133,7 +133,7 @@ def make_manuscript_paper(
             np.float32(0.78) * np.sin(theta)
             + np.float32(0.22) * np.sin(np.float32(2.0) * theta + np.float32(0.7 * laid_phase))
         )
-        laid_2d = (laid_wave * np.float32(paper_grain * 0.082 * (0.55 + 0.45 * flatbed_lowf_scale))).astype(np.float32)
+        laid_2d = (laid_wave * np.float32(paper_grain * 0.064 * (0.55 + 0.45 * flatbed_lowf_scale))).astype(np.float32)
         fine_noise += laid_2d
         # Faint vertical chain-line ribs perpendicular to laid wires (damped in flatbed archival scan mode)
         chain_period = float(rng.uniform(40.0, 68.0))
@@ -261,14 +261,22 @@ def make_manuscript_paper(
     img[:, :, 0] -= vignette * 0.72
     img[:, :, 1] -= vignette * 0.92
     img[:, :, 2] -= vignette * 1.18
-    illum_grad = float(np.clip(style.get("paper_illum_grad", 0.0), 0.0, 0.15))
+    raw_illum_grad = style.get("paper_illum_grad")
+    if raw_illum_grad is None:
+        # Respect flatbed damping (vignette_scale) when paper_illum_grad is not explicitly set
+        illum_grad = 0.0
+    else:
+        illum_grad = float(np.clip(raw_illum_grad, 0.0, 0.15))
     if illum_grad > 1e-5:
         phi_g = float(rng.uniform(0.0, 2.0 * np.pi))
         dir_field = (np.float32(np.cos(phi_g)) * xn + np.float32(np.sin(phi_g)) * yn) * np.float32(illum_grad)
-        # Gentle smooth directional shading + slight soft bow (mimics overhead copy-stand lamp / folio curvature)
-        img[:, :, 0] += dir_field * np.float32(0.95)
-        img[:, :, 1] += dir_field * np.float32(1.00)
-        img[:, :, 2] += dir_field * np.float32(1.08)
+        # Add subtle low-frequency 2D folio-curvature bow so macro paper gradient matches real scans
+        bow_amp = np.float32(illum_grad * (0.35 if paper_type in ("bright_white", "spiral_notebook") else 0.55))
+        bow_field = bow_amp * ((xn * xn - np.float32(0.33)) + np.float32(0.65) * (yn * yn - np.float32(0.33)))
+        macro_field = dir_field - bow_field
+        img[:, :, 0] += macro_field * np.float32(0.95)
+        img[:, :, 1] += macro_field * np.float32(1.00)
+        img[:, :, 2] += macro_field * np.float32(1.08)
 
     # 4. Reverse-side bleed-through ghosting (horizontally-mirrored [and optionally inverted] verso staves, noteheads, stems, beams & barlines)
     verso_alpha_cfg = style.get("verso_bleed_alpha")

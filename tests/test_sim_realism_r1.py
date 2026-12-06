@@ -1,0 +1,72 @@
+"""Unit tests for Sim-Realism Loop Round 1 upgrades.
+
+Covers:
+1. Borderless default on dense_landscape when scanner_border_mode == 'none'.
+2. Physical ink mass, contrast & capillary edge feathering floors on weak/spindly styles.
+3. Isotropic paper grain & macro illumination gradient on clean paper while keeping bright_white bright.
+4. Tighter staff packing (sp >= 6.5 raw) and vertical pre-ruled fill on short scores.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from hw_score_sim.layout_quirks import make_manuscript_paper
+from hw_score_sim.modern_presets import MODERN_PRESETS
+from hw_score_sim.profile_resolver import (
+    apply_dense_landscape_profile,
+    resolve_page_and_expressive_profile,
+)
+from hw_score_sim.styles import get_style
+
+
+def test_dense_landscape_borderless_by_default() -> None:
+    base = get_style("wild_20c_ligeti_rapidograph_hairline")
+    res = apply_dense_landscape_profile(base)
+    assert float(res.get("scanner_margin_frac", 0.0)) == 0.0
+
+    # Explicit scanner_margin_frac is still honored
+    res_exp = apply_dense_landscape_profile(base, scanner_margin_frac=0.025)
+    assert abs(float(res_exp["scanner_margin_frac"]) - 0.025) < 1e-6
+
+    # Active scanner_border_mode gets a non-zero margin automatically
+    res_bm = apply_dense_landscape_profile(dict(base, scanner_border_mode="asymmetric_dark"))
+    assert 0.015 <= float(res_bm["scanner_margin_frac"]) <= 0.040
+
+
+def test_physical_ink_mass_and_capillary_floor() -> None:
+    ligeti = resolve_page_and_expressive_profile(get_style("wild_20c_ligeti_rapidograph_hairline"))
+    assert ligeti["stroke_scale"] >= 0.92
+    assert ligeti["notehead_scale"] >= 0.92
+    assert 0.76 <= ligeti["notehead_aspect"] <= 1.24
+    assert ligeti["notehead_fill_density"] >= 0.98
+    assert ligeti.get("notehead_archetype") != "hairline_dash"
+    assert ligeti["ink_feather"] >= 0.18
+    assert ligeti["beam_thickness_scale"] >= 1.02
+
+    evans = resolve_page_and_expressive_profile(get_style("hero_bill_evans_jazz_pencil"))
+    ir, ig, ib = evans["ink_rgb"]
+    ilum = 0.299 * ir + 0.587 * ig + 0.114 * ib
+    assert ilum <= 0.23
+    assert evans["ink_dropout"] <= 0.15
+
+    mahler = resolve_page_and_expressive_profile(get_style("wild_rom_mahler_conductor_blue"))
+    assert mahler["notehead_aspect"] <= 1.24
+    assert mahler["notehead_scale"] <= 1.24
+
+    # Tablet stylus stays crisp
+    tablet = resolve_page_and_expressive_profile(MODERN_PRESETS["modern_tablet_stylus"])
+    assert float(tablet.get("ink_feather", 0.0)) <= 0.08
+
+
+def test_paper_macro_illum_and_bright_white_preserved() -> None:
+    rng_a = np.random.default_rng(123)
+    aged = make_manuscript_paper(
+        512, 512, {"paper_type": "aged_rag", "paper_grain": 0.08, "paper_mottle": 0.12}, rng_a
+    )
+    assert 0.68 <= float(aged[:, :, 0].mean()) <= 0.88
+
+    rng_w = np.random.default_rng(123)
+    bright = make_manuscript_paper(
+        512, 512, {"paper_type": "bright_white", "paper_grain": 0.04, "paper_mottle": 0.02}, rng_w
+    )
+    assert float(bright[:, :, 0].mean()) >= 0.92

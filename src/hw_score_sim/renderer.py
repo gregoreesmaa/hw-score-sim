@@ -171,17 +171,32 @@ def layout_score_pages(
     hide_empty_staves = bool(getattr(score, "hide_empty_staves", False) or style.get("hide_empty_staves", False))
     sp_jitter_frac = float(np.clip(style.get("sp_jitter_frac", 0.0), 0.0, 0.12))
 
-    sp_base = float(style.get("sp", style.get("staff_space", 16.0)))
-    if n_staves >= 5:
-        sp = min(sp_base, 10.5)
-    elif n_staves == 4:
-        sp = min(sp_base, 12.0)
-    elif n_staves == 3:
-        sp = min(sp_base, 13.5)
-    elif n_staves == 2:
-        sp = min(sp_base, 15.0)
+    has_explicit_sp = ("sp" in style and style["sp"] is not None) or (
+        "staff_space" in style and style["staff_space"] is not None
+    )
+    sp_base = float(style.get("sp", style.get("staff_space", 14.5 if page_h >= 1500 else 16.0)))
+    if has_explicit_sp:
+        if n_staves >= 5:
+            sp = min(sp_base, 10.5)
+        elif n_staves == 4:
+            sp = min(sp_base, 12.0)
+        elif n_staves == 3:
+            sp = min(sp_base, 13.5)
+        elif n_staves == 2:
+            sp = min(sp_base, 15.0)
+        else:
+            sp = sp_base
     else:
-        sp = sp_base
+        if n_staves >= 5:
+            sp = min(sp_base, 9.8)
+        elif n_staves == 4:
+            sp = min(sp_base, 10.8)
+        elif n_staves == 3:
+            sp = min(sp_base, 11.8)
+        elif n_staves == 2:
+            sp = min(sp_base, 12.6)
+        else:
+            sp = min(sp_base, 13.5 if page_h >= 1500 else 16.0)
 
     sp_scale_mult = float(np.clip(style.get("sp_scale_mult", 1.0), 0.58, 1.55))
     sp = float(np.clip(sp * sp_scale_mult, 8.0, 26.0))
