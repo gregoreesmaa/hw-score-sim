@@ -3258,13 +3258,21 @@ def render_score_handwritten(
         time_adv_sp_base = float(np.clip(float(style.get("time_adv_sp", 2.10)) * hdr_mult, 1.50, 2.80))
 
         # Build ramped bar_style for last 1-2 measures in each system (system-level cramming)
+        # plus optional intra-page system-to-system slant drift (Historical-ONLY hand-flow drift).
+        sys_slant_drift = float(np.clip(style.get("system_slant_drift_deg", 0.0) or 0.0, 0.0, 6.0))
+        sys_slant_delta = float(np_rng.uniform(-sys_slant_drift, sys_slant_drift)) if sys_slant_drift > 1e-4 else 0.0
+        base_slant_sys = float(style.get("slant_deg", 0.0) or 0.0)
         bar_styles_sys: List[Dict[str, Any]] = []
         for rel_m in range(n_sys_bars):
-            if n_sys_bars >= 2 and rel_m >= n_sys_bars - 2 and sys_lay.sys_cram_strength > 1e-4:
-                ramp = 1.0 if rel_m == n_sys_bars - 1 else 0.5
+            need_cram = n_sys_bars >= 2 and rel_m >= n_sys_bars - 2 and sys_lay.sys_cram_strength > 1e-4
+            if need_cram or abs(sys_slant_delta) > 1e-4:
                 bs = dict(style)
-                bs["end_bar_cram"] = float(np.clip(base_end_cram_s + 0.35 * ramp * sys_lay.sys_cram_strength, 0.0, 0.80))
-                bs["bar_end_panic_strength"] = float(np.clip(base_panic_s + 0.45 * ramp * sys_lay.sys_cram_strength, 0.0, 0.85))
+                if abs(sys_slant_delta) > 1e-4:
+                    bs["slant_deg"] = float(np.clip(base_slant_sys + sys_slant_delta, -28.0, 28.0))
+                if need_cram:
+                    ramp = 1.0 if rel_m == n_sys_bars - 1 else 0.5
+                    bs["end_bar_cram"] = float(np.clip(base_end_cram_s + 0.35 * ramp * sys_lay.sys_cram_strength, 0.0, 0.80))
+                    bs["bar_end_panic_strength"] = float(np.clip(base_panic_s + 0.45 * ramp * sys_lay.sys_cram_strength, 0.0, 0.85))
                 bar_styles_sys.append(bs)
             else:
                 bar_styles_sys.append(style)

@@ -2339,12 +2339,18 @@ def resolve_page_and_expressive_profile(
         if resolved.get("ink_spatter_specks") is None and st.get("ink_spatter_specks") is None:
             resolved["ink_spatter_specks"] = int(45 + 95 * _u01("r5_spatter", name, raw_era))
 
-        # Organic multi-bar strip cadence (Tier-3 SystemStripCNN: width jitter, end-of-line cram, stem/phrase variance)
+        # Organic multi-bar strip cadence (Tier-3 SystemStripCNN: width jitter, end-of-line cram, stem/phrase variance,
+        # quill ink-dip depletion cycle & subtle intra-page system-to-system slant drift — Historical-ONLY).
         bwv_cur = float(resolved.get("bar_width_var", st.get("bar_width_var", 0.12)))
         if bwv_cur > 0.0 and bwv_cur < 0.19:
             resolved["bar_width_var"] = round(float(0.19 + 0.14 * _u01("r4_bwv", name, raw_era)), 4)
         if resolved.get("sys_cram_strength") is None and st.get("sys_cram_strength") is None:
-            resolved["sys_cram_strength"] = round(float(0.12 + 0.20 * _u01("r4_cram", name, raw_era)), 4)
+            resolved["sys_cram_strength"] = round(float(0.24 + 0.20 * _u01("r12_cram", name, raw_era)), 4)
+        dip_cur = int(round(float(resolved.get("ink_dip_period", st.get("ink_dip_period", 0)) or 0)))
+        if dip_cur <= 0:
+            resolved["ink_dip_period"] = int(round(14 + 14 * _u01("r12_dip", name, raw_era)))
+        if resolved.get("system_slant_drift_deg") is None and st.get("system_slant_drift_deg") is None:
+            resolved["system_slant_drift_deg"] = round(float(2.0 + 1.5 * _u01("r12_sdrift", name, raw_era)), 4)
         slj_cur = float(resolved.get("stem_len_jitter_frac", st.get("stem_len_jitter_frac", 0.05)))
         resolved["stem_len_jitter_frac"] = round(float(np.clip(max(slj_cur, 0.10 + 0.09 * _u01("r4_slj", name, raw_era)), 0.10, 0.24)), 4)
         resolved["phrase_arc_mod"] = round(float(np.clip(max(float(resolved.get("phrase_arc_mod", 0.12)), 0.15 + 0.14 * _u01("r4_parc", name, raw_era)), 0.14, 0.34)), 4)
