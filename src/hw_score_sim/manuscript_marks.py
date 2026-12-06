@@ -639,6 +639,187 @@ def draw_in_bar_crossout(
     return False
 
 
+def draw_inline_bar_crossout(
+    canvas: StrokeCanvas,
+    active_systems: Sequence[Any],
+    guard: SafeZoneGuard,
+    style: Dict[str, Any],
+    rng: np.random.Generator,
+    marks_out: List[Dict[str, Any]],
+) -> bool:
+    """Draw a brief scribbled-over rejected bar segment on/adjacent to an active staff.
+
+    Prefers the active staff's own horizontal plane (a hand-extended rejected bar stub
+    immediately past the right barline or in an indented left-margin lead-in) and falls
+    back to a compact mini-staff rejected bar immediately adjacent to an active bar when
+    margins are too tight. Strictly OMR GT-safe: never overlaps protected notation bboxes
+    and never modifies GT ``bekern``.
+    """
+    if not active_systems:
+        return False
+
+    ink_rgb = style.get("ink_rgb", (0.16, 0.12, 0.09))
+    staff_ink_rgb = style.get("staff_ink_rgb", ink_rgb)
+    cancel_style = str(
+        rng.choice(
+            [
+                "tight_scribble_hatch",
+                "heavy_x_cross",
+                "double_diagonal_slash",
+                "wavy_loop_cancel",
+                "dense_crosshatch",
+            ]
+        )
+    )
+
+    # Tuple: (x0, y_center, span_w, sp_loc, s_idx, m_idx, connect_from_x, connect_to_x)
+    on_staff_candidates: List[Tuple[float, float, float, float, int, Optional[int], Optional[float], Optional[float]]] = []
+    adjacent_candidates: List[Tuple[float, float, float, float, int, Optional[int], Optional[float], Optional[float]]] = []
+
+    for sys_lay in active_systems:
+        if not sys_lay.staves:
+            continue
+        for st in sys_lay.staves:
+            sp = float(st.sp)
+            span_w = sp * float(rng.uniform(3.4, 5.8))
+            yc = float(st.y_center)
+            # Priority 1a: on-staff right-margin rejected bar immediately past last barline
+            rx0 = float(st.x_right) + 0.90 * sp
+            if rx0 + span_w < canvas.width - 8.0:
+                on_staff_candidates.append(
+                    (rx0, yc, span_w, sp, sys_lay.system_index, None, float(st.x_right), rx0 + span_w)
+                )
+            # Priority 1b: on-staff left-margin false-start stub on indented systems
+            lx1 = float(st.x_left) - 0.95 * sp
+            lx0 = lx1 - span_w
+            if lx0 > 8.0:
+                on_staff_candidates.append(
+                    (lx0, yc, span_w, sp, sys_lay.system_index, None, lx0, float(st.x_left))
+                )
+
+        # Priority 2 fallback: compact mini-staff rejected bar adjacent to an interior bar
+        top_st = sys_lay.staves[0]
+        bot_st = sys_lay.staves[-1]
+        sp_t = float(top_st.sp)
+        span_adj = sp_t * float(rng.uniform(3.2, 5.0))
+        sp_mini = sp_t * 0.62
+        for b_idx, (bx0, bx1) in enumerate(sys_lay.bar_x_bounds):
+            bw = bx1 - bx0
+            if bw >= span_adj * 0.75:
+                cx0 = bx0 + max(0.0, (bw - span_adj) * 0.5)
+                adjacent_candidates.append(
+                    (cx0, float(top_st.y_center) - 4.30 * sp_t, span_adj, sp_mini, sys_lay.system_index, sys_lay.measure_start + b_idx, None, None)
+                )
+                adjacent_candidates.append(
+                    (cx0, float(bot_st.y_center) + 4.30 * sp_t, span_adj, sp_mini, sys_lay.system_index, sys_lay.measure_start + b_idx, None, None)
+                )
+
+    ordered: List[Tuple[float, float, float, float, int, Optional[int], Optional[float], Optional[float]]] = []
+    if on_staff_candidates:
+        for idx in rng.permutation(len(on_staff_candidates)):
+            ordered.append(on_staff_candidates[int(idx)])
+    if adjacent_candidates:
+        for idx in rng.permutation(len(adjacent_candidates)):
+            ordered.append(adjacent_candidates[int(idx)])
+
+    for x0, yc, span_w, sp_loc, s_idx, m_idx, conn_x0, conn_x1 in ordered:
+        bbox = (x0, yc - 2.05 * sp_loc, x0 + span_w, yc + 2.05 * sp_loc)
+        if not guard.is_safe(*bbox):
+            continue
+
+        x1 = x0 + span_w
+        lw = max(0.95, sp_loc * 0.135)
+        staff_lw = max(0.75, sp_loc * 0.085)
+
+        # 1. Draw the 5 mini staff lines across the rejected bar segment
+        sx0 = x0 if conn_x0 is None else min(x0, conn_x0)
+        sx1 = x1 if conn_x1 is None else max(x1, conn_x1)
+        for li in (-2, -1, 0, 1, 2):
+            ly = yc + li * sp_loc
+            pts = np.array(
+                [
+                    [sx0, ly + float(rng.normal(0.0, 0.04 * sp_loc))],
+                    [0.5 * (sx0 + sx1), ly + float(rng.normal(0.0, 0.05 * sp_loc))],
+                    [sx1, ly + float(rng.normal(0.0, 0.06 * sp_loc))],
+                ],
+                dtype=np.float64,
+            )
+            draw_calligraphic_polyline(canvas, pts, staff_ink_rgb, staff_lw, style, kind="staff")
+
+        # 2. Opening (if detached) & closing vertical barlines
+        bar_xs = [x1] if conn_x0 is not None else [x0, x1]
+        for bx in bar_xs:
+            bpts = np.array(
+                [[bx, yc - 2.15 * sp_loc], [bx + float(rng.normal(0.0, 0.06 * sp_loc)), yc + 2.15 * sp_loc]],
+                dtype=np.float64,
+            )
+            draw_calligraphic_polyline(canvas, bpts, ink_rgb, lw * 0.95, style, kind="barline")
+
+        # 3. Draw 2-4 dummy notes with stems (and an optional connecting beam) inside the rejected bar
+        n_dummy = int(rng.integers(2, 5))
+        nxs = np.linspace(x0 + 0.55 * sp_loc, x1 - 0.55 * sp_loc, n_dummy)
+        stem_tips: List[Tuple[float, float]] = []
+        stem_up = bool(rng.random() < 0.55)
+        for nx in nxs:
+            ny = yc + float(rng.uniform(-1.3, 1.3)) * sp_loc
+            draw_filled_blob(canvas, float(nx), ny, sp_loc * 0.44, sp_loc * 0.30, -24.0, ink_rgb, style)
+            sx = float(nx + (0.34 * sp_loc if stem_up else -0.34 * sp_loc))
+            sy_tip = float(ny + (-2.2 * sp_loc if stem_up else 2.2 * sp_loc))
+            draw_calligraphic_polyline(
+                canvas,
+                np.array([[sx, ny], [sx, sy_tip]], dtype=np.float64),
+                ink_rgb,
+                lw * 0.85,
+                style,
+                kind="stem",
+            )
+            stem_tips.append((sx, sy_tip))
+        if len(stem_tips) >= 2 and float(rng.random()) < 0.70:
+            beam_pts = np.array([stem_tips[0], stem_tips[-1]], dtype=np.float64)
+            draw_calligraphic_polyline(canvas, beam_pts, ink_rgb, lw * 2.1, style, kind="beam")
+
+        # 4. Dense composer ink cross-out over the rejected bar segment
+        if cancel_style == "tight_scribble_hatch":
+            n_zags = int(rng.integers(12, 20))
+            zx = np.linspace(x0, x1, n_zags)
+            zy = yc + np.where(np.arange(n_zags) % 2 == 0, -1.75 * sp_loc, 1.75 * sp_loc) + rng.normal(0.0, 0.22 * sp_loc, n_zags)
+            draw_calligraphic_polyline(canvas, np.column_stack((zx, zy)), ink_rgb, lw * 1.5, style, kind="annotation")
+        elif cancel_style == "heavy_x_cross":
+            draw_calligraphic_polyline(canvas, np.array([[x0, yc - 1.85 * sp_loc], [x1, yc + 1.85 * sp_loc]], dtype=np.float64), ink_rgb, lw * 1.75, style, kind="annotation")
+            draw_calligraphic_polyline(canvas, np.array([[x0, yc + 1.85 * sp_loc], [x1, yc - 1.85 * sp_loc]], dtype=np.float64), ink_rgb, lw * 1.75, style, kind="annotation")
+            draw_calligraphic_polyline(canvas, np.array([[x0, yc], [x1, yc + float(rng.uniform(-0.2, 0.2)) * sp_loc]], dtype=np.float64), ink_rgb, lw * 1.35, style, kind="annotation")
+        elif cancel_style == "double_diagonal_slash":
+            for off in (-0.35 * sp_loc, 0.35 * sp_loc):
+                pts = np.array([[x0 + off, yc + 1.8 * sp_loc], [x1 + off, yc - 1.8 * sp_loc]], dtype=np.float64)
+                draw_calligraphic_polyline(canvas, pts, ink_rgb, lw * 1.55, style, kind="annotation")
+        elif cancel_style == "dense_crosshatch":
+            for frac in np.linspace(0.05, 0.92, int(rng.integers(5, 8))):
+                hx = x0 + float(frac) * span_w
+                pts = np.array([[hx - 0.45 * sp_loc, yc + 1.85 * sp_loc], [hx + 0.55 * sp_loc, yc - 1.85 * sp_loc]], dtype=np.float64)
+                draw_calligraphic_polyline(canvas, pts, ink_rgb, lw * 1.25, style, kind="annotation")
+            draw_calligraphic_polyline(canvas, np.array([[x0, yc - 0.35 * sp_loc], [x1, yc + 0.35 * sp_loc]], dtype=np.float64), ink_rgb, lw * 1.45, style, kind="annotation")
+        else:  # wavy_loop_cancel
+            t = np.linspace(0.0, 1.0, 64)
+            wx = x0 + t * span_w + 0.45 * sp_loc * np.sin(2.0 * math.pi * 6.0 * t)
+            wy = yc + 1.45 * sp_loc * np.cos(2.0 * math.pi * 6.0 * t)
+            draw_calligraphic_polyline(canvas, np.column_stack((wx, wy)), ink_rgb, lw * 1.4, style, kind="annotation")
+
+        guard.reserve(*bbox)
+        _log_mark(
+            marks_out,
+            layer="scratch_out",
+            kind="inline_bar_crossout",
+            substyle=cancel_style,
+            bbox_xyxy=bbox,
+            tool="scribe_ink",
+            color_rgb=ink_rgb,
+            system_index=s_idx,
+            measure_index=m_idx,
+        )
+        return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Layer 5b: Palm Smears, Capillary Ink Blots, Quill Tests, Dog-Ear Wear
 # ---------------------------------------------------------------------------
@@ -1404,6 +1585,11 @@ def apply_post_notation_manuscript_marks(
     in_bar_prob = float(np.clip(style.get("in_bar_crossout_prob", 0.0), 0.0, 1.0))
     if in_bar_prob > 0.0 and float(rng.random()) < in_bar_prob and active_systems:
         draw_in_bar_crossout(canvas, active_systems, guard, style, rng, marks_out)
+
+    # Layer 2c: Inline on-staff struck-out rejected bar segment (OMR-safe, zero GT bekern change)
+    inline_bar_prob = float(np.clip(style.get("inline_bar_crossout_prob", 0.0), 0.0, 1.0))
+    if inline_bar_prob > 0.0 and float(rng.random()) < inline_bar_prob and active_systems:
+        draw_inline_bar_crossout(canvas, active_systems, guard, style, rng, marks_out)
 
     # Layer 6: Caret ^ Insertions & Marginal Callouts (hard-skipped when not allow_non_gt_text)
     caret_prob = float(np.clip(style.get("caret_callout_prob", 0.0), 0.0, 1.0))

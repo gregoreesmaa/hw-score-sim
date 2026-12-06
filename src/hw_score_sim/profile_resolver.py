@@ -228,6 +228,7 @@ def sanitize_historical_clean_style(
     out["chord_symbols_prob"] = 0.0
     out["chord_symbol_style"] = "none"
     out["scratch_out_prob"] = 0.0
+    out["inline_bar_crossout_prob"] = 0.0
     out["caret_callout_prob"] = 0.0
     out["margin_annotations_prob"] = 0.0
     _enforce("page_furniture_mode", HISTORICAL_CLEAN_FURNITURE, "hc_furn")
@@ -378,9 +379,17 @@ def apply_historical_era_profile(
     if "rastrum_curve_var" not in out or out["rastrum_curve_var"] is None:
         out["rastrum_curve_var"] = round(float(0.06 + 0.16 * _u01("he_rcurv", name, era)), 4)
 
-    # 3. In-bar cross-outs / ink corrections & off-GT cancellations (VARIANCE.md v4 §3.2: <= 6% cap)
+    # 3. In-bar cross-outs / ink corrections, inline struck-out bars & colla parte (18c-19c archival)
     out["scratch_out_prob"] = float(np.clip(max(float(out.get("scratch_out_prob", 0.0)), 0.03), 0.0, 0.06))
     out["in_bar_crossout_prob"] = float(np.clip(max(float(out.get("in_bar_crossout_prob", 0.0)), 0.03), 0.0, 0.06))
+    cur_inline = float(out.get("inline_bar_crossout_prob", 0.0) or 0.0)
+    if cur_inline > 0.0:
+        out["inline_bar_crossout_prob"] = round(float(np.clip(cur_inline, 0.0, 0.06)), 4)
+    cur_cp = float(out.get("colla_parte_prob", 0.0) or 0.0)
+    if cur_cp < 0.04:
+        out["colla_parte_prob"] = round(float(0.04 + 0.04 * _u01("he_colla_parte", name, era)), 4)
+    else:
+        out["colla_parte_prob"] = round(float(np.clip(cur_cp, 0.04, 0.08)), 4)
 
     # 4. Single-layer calibrated mirrored verso bleed-through (trimmed ~0.5x to cut midgray ghosting:
     #    74% none, 19% subtle 0.04-0.08, 7% moderate 0.12-0.14).
@@ -548,6 +557,8 @@ def apply_dense_landscape_profile(
     out["dog_ear_prob"] = 0.0  # avoid painting corner fold over dark scanner-bed border
     if "omit_cont_header_prob" not in style or style.get("omit_cont_header_prob") is None:
         out["omit_cont_header_prob"] = 0.50
+    if "colla_parte_prob" not in style or style.get("colla_parte_prob") is None:
+        out["colla_parte_prob"] = round(float(0.04 + 0.04 * _u01("dl_colla_parte", name, era)), 4)
 
     if clean_paper:
         out["scanner_margin_frac"] = 0.0
@@ -1009,6 +1020,13 @@ def apply_dense_archival_profile(
 
     # Enable in-bar crossouts (0.02-0.06, VARIANCE.md v4 §3.2 cap) on non-fair-copy draft/sketch archival regimes
     is_fair_copy = prof_name == "fair_copy_8" or "fair_copy" in name.lower()
+    is_messy_archival = (
+        not is_fair_copy
+        and (
+            prof_name == "rushed_sketch_10"
+            or any(k in name.lower() for k in ("sketch", "draft", "hurried", "rushed", "scribble", "beethoven", "debussy"))
+        )
+    )
     if not is_fair_copy:
         if prof_name == "rushed_sketch_10" or _u01("da_xout_on", name, era) < 0.45:
             out["in_bar_crossout_prob"] = min(
@@ -1018,6 +1036,18 @@ def apply_dense_archival_profile(
                     _lerp_u(0.02, 0.06, "da_xout"),
                 ),
             )
+    if is_messy_archival:
+        if "inline_bar_crossout_prob" not in style or style.get("inline_bar_crossout_prob") is None:
+            out["inline_bar_crossout_prob"] = _lerp_u(0.04, 0.06, "da_inline_xout")
+        if "inter_staff_collision_relax_sp" not in style or style.get("inter_staff_collision_relax_sp") is None:
+            out["inter_staff_collision_relax_sp"] = _lerp_u(0.35, 0.65, "da_vcol_relax")
+        if "right_margin_staff_overhang_prob" not in style or style.get("right_margin_staff_overhang_prob") is None:
+            out["right_margin_staff_overhang_prob"] = _lerp_u(0.40, 0.70, "da_rm_ovh_p")
+        if "right_margin_staff_overhang_sp" not in style or style.get("right_margin_staff_overhang_sp") is None:
+            out["right_margin_staff_overhang_sp"] = _lerp_u(1.2, 3.0, "da_rm_ovh_sp")
+    # 18c-19c archival colla parte shorthand ('c.B.', 'come sopra', 'unis.') in empty bars
+    if "colla_parte_prob" not in style or style.get("colla_parte_prob") is None:
+        out["colla_parte_prob"] = _lerp_u(0.04, 0.08, "da_colla_parte")
 
     bw_lo, bw_hi = spec["bar_width_var"]
     out["bar_width_var"] = _lerp_u(bw_lo, bw_hi, "da_bwv")
@@ -1961,6 +1991,27 @@ def resolve_page_and_expressive_profile(
     else:
         in_bar_def = 0.0
     _set("in_bar_crossout_prob", in_bar_def)
+
+    is_messy_draft = bool(
+        medium == "autograph_sketch"
+        or persona == "composer_working_draft"
+        or (medium != "fair_copy" and tier >= 4)
+        or any(k in name.lower() for k in ("sketch", "draft", "hurried", "rushed", "scribble", "beethoven", "debussy"))
+    )
+    inline_xout_def = round(float(0.035 + 0.025 * _u01("inline_xout", name, raw_era)), 4) if is_messy_draft else 0.0
+    _set("inline_bar_crossout_prob", inline_xout_def)
+    _set(
+        "inter_staff_collision_relax_sp",
+        round(float(0.35 + 0.30 * _u01("vcol_relax", name, raw_era)), 4) if is_messy_draft else 0.0,
+    )
+    _set(
+        "right_margin_staff_overhang_prob",
+        round(float(0.35 + 0.35 * _u01("rm_ovh_p", name, raw_era)), 4) if is_messy_draft else 0.0,
+    )
+    _set(
+        "right_margin_staff_overhang_sp",
+        round(float(1.2 + 2.0 * _u01("rm_ovh_sp", name, raw_era)), 4) if is_messy_draft else 0.0,
+    )
     _set("cancellation_style", _pick_weighted("cancel", name, raw_era, [
         ("tight_scribble_hatch", 0.22), ("double_diagonal_slash", 0.18), ("heavy_x_cross", 0.16),
         ("wavy_loop_cancel", 0.14), ("vide_cut_bracket", 0.10), ("ink_blot_smear_out", 0.10), ("box_and_strike", 0.10),
@@ -2003,6 +2054,12 @@ def resolve_page_and_expressive_profile(
     else:
         _set("l3_script_style", "modern_mixed")
     _set("custodes_prob", 0.35 if era in ("renaissance", "baroque") else 0.0)
+    colla_parte_def = (
+        round(float(0.04 + 0.04 * _u01("colla_parte", name, raw_era)), 4)
+        if era in ("baroque", "classical", "romantic")
+        else 0.0
+    )
+    _set("colla_parte_prob", colla_parte_def)
     _set("iron_gall_corrosion_prob", 0.06 if (paper == "aged_rag" and era in ("renaissance", "baroque", "classical", "romantic")) else 0.0)
     _set("whiteout_pasteover_prob", 0.03 if not is_hist_era else 0.0)
 

@@ -242,6 +242,8 @@ def layout_score_pages(
     )
     intra_gap_mult = float(np.clip(style.get("intra_gap_mult", 1.0), 0.52, 1.85))
     inter_gap_mult = float(np.clip(style.get("inter_system_gap_mult", 1.0), 0.42, 2.20))
+    vcol_relax_sp = float(np.clip(style.get("inter_staff_collision_relax_sp", 0.0), 0.0, 0.9))
+    min_gap_sp = max(1.6, 2.4 - vcol_relax_sp)
     vr_mode = str(style.get("vertical_rhythm_mode") or "uniform").strip().lower()
     intra_gap = ((6.6 if has_lyrics else 5.9) * sp * intra_gap_mult) if n_staves > 1 else 0.0
     inter_system_gap = ((7.4 if has_lyrics else 6.6) * sp if n_staves == 1 else 5.6 * sp) * inter_gap_mult
@@ -249,26 +251,29 @@ def layout_score_pages(
     # Wire vertical_rhythm_mode into base inter/intra system vertical spacing
     if vr_mode == "crushed_collision_sketch":
         crushed_base = rng.uniform(2.6, 4.4) if n_staves == 1 else rng.uniform(3.2, 4.8)
-        inter_system_gap = max(2.4 * sp, crushed_base * sp * min(1.05, inter_gap_mult))
+        inter_system_gap = max(min_gap_sp * sp, crushed_base * sp * min(1.05, inter_gap_mult))
         if n_staves > 1:
-            intra_gap = max(2.4 * sp, min(intra_gap, rng.uniform(3.4, 5.0) * sp * intra_gap_mult))
+            intra_gap = max(min_gap_sp * sp, min(intra_gap, rng.uniform(3.4, 5.0) * sp * intra_gap_mult))
     elif vr_mode == "progressive_squeeze_panic":
         # Pack 7-12 systems/page smoothly with monotonic top-to-bottom squeeze
         if n_staves == 1 and total_measures >= 20:
             sp = min(sp, max(8.0, float(page_h) / 145.0))
             staff_h = 4.0 * sp
         squeeze_base = rng.uniform(4.2, 5.8) if n_staves == 1 else rng.uniform(4.4, 6.0)
-        inter_system_gap = max(2.4 * sp, squeeze_base * sp * min(1.10, inter_gap_mult))
+        inter_system_gap = max(min_gap_sp * sp, squeeze_base * sp * min(1.10, inter_gap_mult))
         if n_staves > 1:
-            intra_gap = max(2.4 * sp, min(intra_gap, 5.4 * sp * intra_gap_mult))
+            intra_gap = max(min_gap_sp * sp, min(intra_gap, 5.4 * sp * intra_gap_mult))
     elif vr_mode == "grouped_choir_versus_piano":
         if n_staves > 1:
-            intra_gap = max(2.4 * sp, intra_gap * 0.86)
-        inter_system_gap = max(2.4 * sp, inter_system_gap * 1.12)
+            intra_gap = max(min_gap_sp * sp, intra_gap * 0.86)
+        inter_system_gap = max(min_gap_sp * sp, inter_system_gap * 1.12)
     elif vr_mode == "airy_conductor_justified":
-        inter_system_gap = max(2.4 * sp, inter_system_gap * 1.16)
+        inter_system_gap = max(min_gap_sp * sp, inter_system_gap * 1.16)
     elif vr_mode == "jumbo_beginner_primer":
-        inter_system_gap = max(2.4 * sp, inter_system_gap * 1.08)
+        inter_system_gap = max(min_gap_sp * sp, inter_system_gap * 1.08)
+
+    if vcol_relax_sp > 0.0 and n_staves > 1:
+        intra_gap = max(min_gap_sp * sp, intra_gap * (1.0 - 0.18 * vcol_relax_sp))
 
     system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
 
@@ -285,10 +290,10 @@ def layout_score_pages(
         staff_step = avail_h / float(target_staves)
         sp = float(np.clip(staff_step / 8.0, 5.5, 18.0))
         staff_h = 4.0 * sp
-        uniform_gap = max(2.4 * sp, staff_step - staff_h)
+        uniform_gap = max(min_gap_sp * sp, staff_step - staff_h)
         intra_gap = uniform_gap if n_staves > 1 else 0.0
         gap_ratio = float(np.clip(style.get("dense_inter_gap_ratio", 1.0), 0.85, 1.25))
-        inter_system_gap = max(2.4 * sp, uniform_gap * gap_ratio)
+        inter_system_gap = max(min_gap_sp * sp, uniform_gap * gap_ratio)
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
     elif is_dense_archival:
         # Dense archival manuscript layout (6-20 staves/page, oblong or portrait):
@@ -302,13 +307,13 @@ def layout_score_pages(
         sp_ceil = min(32.0, max(sp_ceil_1024, sp_ceil_1024 * scale_1024))
         sp = float(np.clip(staff_step / sp_div, sp_floor, sp_ceil))
         staff_h = 4.0 * sp
-        base_gap = max(2.4 * sp, staff_step - staff_h)
-        intra_gap = max(2.4 * sp, base_gap * 0.92) if n_staves > 1 else 0.0
+        base_gap = max(min_gap_sp * sp, staff_step - staff_h)
+        intra_gap = max(min_gap_sp * sp, base_gap * (0.92 - 0.12 * vcol_relax_sp)) if n_staves > 1 else 0.0
         inter_mult = float(np.clip(style.get("dense_archival_inter_gap_mult", 1.18), 0.95, 1.35))
-        inter_system_gap = max(2.4 * sp, base_gap * (inter_mult if n_staves > 1 else 1.0))
+        inter_system_gap = max(min_gap_sp * sp, base_gap * (inter_mult if n_staves > 1 else 1.0))
         if vr_mode == "crushed_collision_sketch":
             tight_arch = rng.uniform(2.6, 4.4) if n_staves == 1 else rng.uniform(3.2, 4.8)
-            inter_system_gap = max(2.4 * sp, min(inter_system_gap, tight_arch * sp))
+            inter_system_gap = max(min_gap_sp * sp, min(inter_system_gap, tight_arch * sp))
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
     elif n_staves > 1 and system_h > avail_h * 0.94:
         # Ensure 5-6 staff systems still fit cleanly inside available vertical page height (e.g. landscape).
@@ -476,20 +481,20 @@ def layout_score_pages(
                     x_right = x_left + eff_short * (x_right - x_left)
 
             # Bounded cross-system extent check for active systems > 0:
-            # allows stem-tip/beam/lyric near-collisions & kiss-overlaps up to 0.35*sp
-            # while enforcing hard legibility floor (center-to-center >= 6.4*sp).
+            # allows stem-tip/beam/lyric near-collisions & kiss-overlaps up to (0.35 + vcol_relax_sp)*sp
+            # while enforcing hard legibility floor (center-to-center >= (4.0 + min_gap_sp)*sp).
             cur_top_ext_sp, cur_bot_ext_sp = _estimate_system_vertical_extents(parts, m_start, m_end)
             if active_sys_count > 0 and systems:
                 prev_active = next((s for s in reversed(systems) if not s.is_blank_prerule), None)
                 if prev_active is not None and prev_active.staves:
                     prev_bot_y = prev_active.staves[-1].y_center
-                    min_legible_y = prev_bot_y + 6.4 * sp
+                    min_legible_y = prev_bot_y + (4.0 + min_gap_sp) * sp
                     if y_cursor < min_legible_y:
                         y_cursor = min_legible_y
                     elif vr_mode not in ("crushed_collision_sketch", "progressive_squeeze_panic"):
-                        # Allow kiss-overlaps up to 0.35*sp before gently nudging down
+                        # Allow kiss-overlaps up to (0.35 + vcol_relax_sp)*sp before gently nudging down
                         overlap_px = (prev_bot_y + prev_bot_ext_sp * sp) - (y_cursor - cur_top_ext_sp * sp)
-                        max_kiss_px = 0.35 * sp
+                        max_kiss_px = (0.35 + vcol_relax_sp) * sp
                         if overlap_px > max_kiss_px:
                             nudge = min(overlap_px - max_kiss_px, 1.25 * sp)
                             if y_cursor + nudge + system_h - staff_h * 0.5 <= page_h - margin_bottom:
@@ -655,8 +660,8 @@ def layout_score_pages(
                 y_frac = float(np.clip((y_cursor - margin_top) / max(1.0, avail_h), 0.0, 1.0))
                 squeeze_mult = 1.15 - 0.60 * y_frac
                 step_gap = step_gap * squeeze_mult
-            # Hard legibility floor: center-to-center staff spacing >= 6.4*sp (staff_h = 4.0*sp -> gap >= 2.4*sp)
-            step_gap = max(2.4 * sp, step_gap)
+            # Hard legibility floor: center-to-center staff spacing >= (4.0 + min_gap_sp)*sp
+            step_gap = max(min_gap_sp * sp, step_gap)
             y_cursor += sys_h_here + step_gap
 
             # Optional inter-system unused pre-ruled staff in historical_clean mode
@@ -2916,6 +2921,7 @@ def render_score_handwritten(
         "custodes": 0,
         "ditto_repeats": 0,
         "colla_parte": 0,
+        "right_staff_overhang": 0,
         "iron_gall_corrosion": 0,
     }
     if not clean_paper and not is_tablet_stylus:
@@ -2991,6 +2997,16 @@ def render_score_handwritten(
         else:
             staff_curve_style = style
 
+        overhang_prob = float(np.clip(style.get("right_margin_staff_overhang_prob", 0.0), 0.0, 1.0))
+        overhang_sp = float(np.clip(style.get("right_margin_staff_overhang_sp", 0.0), 0.0, 4.5))
+        sys_do_overhang = (
+            (not sys_lay.is_blank_prerule)
+            and overhang_prob > 0.0
+            and overhang_sp > 0.05
+            and float(np_rng.random()) < overhang_prob
+        )
+        sys_overhang_frac = float(np_rng.uniform(0.45, 1.0)) if sys_do_overhang else 0.0
+
         for st_lay in sys_lay.staves:
             y_fn_2, ctrl_pts, sp_eff = _get_staff_curve(
                 layout_quirks,
@@ -3052,6 +3068,38 @@ def render_score_handwritten(
                         style=style,
                     )
 
+            overhang_drawn_px = 0.0
+            if sys_do_overhang:
+                ext_target = sp_eff * overhang_sp * sys_overhang_frac
+                x_ext_base = min(float(page_w - 6.0), float(st_lay.x_right) + ext_target)
+                if x_ext_base > float(st_lay.x_right) + 2.0:
+                    overhang_rgb = tuple(
+                        round(float(0.55 * ink_rgb[c] + 0.45 * draw_staff_rgb[c]), 4)
+                        for c in range(3)
+                    )
+                    overhang_style = dict(style)
+                    overhang_style["wobble_px"] = max(float(style.get("wobble_px", 0.7)), 1.05)
+                    overhang_style["rastrum_wobble"] = 0.0
+                    overhang_style["staff_lr_fade"] = max(float(style.get("staff_lr_fade", 0.0)), 0.25)
+                    for line_idx in line_offsets:
+                        lx0_ext = max(float(st_lay.x_left), float(st_lay.x_right) - 0.15 * sp_eff)
+                        lx1_ext = min(
+                            float(page_w - 4.0),
+                            x_ext_base + float(np_rng.uniform(-0.35, 0.45)) * sp_eff,
+                        )
+                        if lx1_ext > lx0_ext + 2.0:
+                            stroke_engine.draw_staff_line(
+                                canvas=canvas,
+                                x0=lx0_ext,
+                                x1=lx1_ext,
+                                y_fn=(lambda x, fn=y_fn_2, li=line_idx: fn(x, li)),
+                                color_rgb=overhang_rgb,
+                                base_width=staff_lw * float(np_rng.uniform(0.92, 1.15)),
+                                style=overhang_style,
+                            )
+                    overhang_drawn_px = x_ext_base - float(st_lay.x_right)
+                    layer3_counts["right_staff_overhang"] += 1
+
             sys_gt_staves.append(
                 {
                     "part_index": st_lay.part_index,
@@ -3060,6 +3108,7 @@ def render_score_handwritten(
                     "sp": round(float(sp_eff), 3),
                     "x_left": round(float(st_lay.x_left), 2),
                     "x_right": round(float(st_lay.x_right), 2),
+                    "right_overhang_px": round(float(overhang_drawn_px), 2),
                     "y_center": round(float(st_lay.y_center), 2),
                     "ctrl_pts": [[round(c[0], 2), round(c[1], 2)] for c in ctrl_pts],
                     "is_blank_prerule": sys_lay.is_blank_prerule,
