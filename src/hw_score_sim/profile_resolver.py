@@ -2226,14 +2226,22 @@ def resolve_page_and_expressive_profile(
         op_cur = float(resolved.get("stroke_opacity", st.get("stroke_opacity", 0.96)))
         resolved["stroke_opacity"] = round(float(max(op_cur, 0.96)), 4)
 
-        # Crisp nib edge acutance + tight capillary feathering (0.04-0.11 -> lifts edge_acutance_95_50 & grad_mag_q75)
+        # Balanced nib edge acutance (0.22-0.44 prevents DINOv2 ringing) + tight capillary feathering (0.04-0.11)
         ec_cur = float(resolved.get("edge_crispness", st.get("edge_crispness", 0.0)))
-        if ec_cur < 0.52:
-            resolved["edge_crispness"] = round(float(0.52 + 0.30 * _u01("r6_ec", name, raw_era)), 4)
+        resolved["edge_crispness"] = round(float(np.clip(ec_cur if 0.22 <= ec_cur <= 0.44 else (0.22 + 0.22 * _u01("r7_ec", name, raw_era)), 0.22, 0.44)), 4)
         feath_floor = 0.06 if impl in ("quill", "fountain_pen", "felt_tip") else 0.04
         feath_cur = float(resolved.get("ink_feather", st.get("ink_feather", 0.0)))
         if feath_cur <= 0.55:
             resolved["ink_feather"] = round(float(np.clip(max(feath_cur, feath_floor), 0.04, 0.11)), 4)
+
+        # Round 7 structural realism: dry-rastrum staff micro-gap modulation + broad-nib calligraphic taper
+        if resolved.get("staff_micro_gap_strength") is None and st.get("staff_micro_gap_strength") is None:
+            resolved["staff_micro_gap_strength"] = round(float(0.48 + 0.28 * _u01("r7_smg", name, raw_era)), 4)
+        if resolved.get("calligraphic_taper_strength") is None and st.get("calligraphic_taper_strength") is None:
+            resolved["calligraphic_taper_strength"] = round(float(0.58 + 0.34 * _u01("r7_ct", name, raw_era)), 4)
+        na_cur = float(resolved.get("nib_anisotropy", st.get("nib_anisotropy", 0.0)) or 0.0)
+        if na_cur < 0.42:
+            resolved["nib_anisotropy"] = round(float(0.42 + 0.26 * _u01("r7_na", name, raw_era)), 4)
 
         # Gentle macro illumination gradient on archival/paper sheets (eased ~25% to hit bg_lowfreq_grad_mag ~0.014)
         if resolved.get("paper_illum_grad") is None and st.get("paper_illum_grad") is None:

@@ -2969,10 +2969,11 @@ def draw_slur_or_tie(
     n_pts = max(16, int(span / 4.5))
     curve = _eval_cubic(p0, p1, p2, p3, n=n_pts)
 
-    thin_w = max(0.85, sp * float(style.get("slur_stroke_ratio", 0.13)))
+    thin_w = max(0.80, sp * float(style.get("slur_stroke_ratio", 0.13)))
     local_style = dict(style)
-    local_style["taper_start"] = 0.24
-    local_style["taper_end"] = 0.24
+    local_style["taper_start"] = 0.28
+    local_style["taper_end"] = 0.28
+    local_style["nib_anisotropy"] = max(float(style.get("nib_anisotropy", 0.0) or 0.0), 0.45)
     draw_calligraphic_polyline(
         canvas,
         curve,
@@ -2980,7 +2981,7 @@ def draw_slur_or_tie(
         thin_w,
         local_style,
         kind="slur",
-        width_profile=lambda t_arr: 0.72 + 0.95 * np.sin(math.pi * t_arr),
+        width_profile=lambda t_arr: 0.36 + 1.54 * np.power(np.clip(np.sin(math.pi * t_arr), 0.0, 1.0), 1.15),
     )
 
 

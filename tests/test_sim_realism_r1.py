@@ -41,8 +41,11 @@ def test_physical_ink_mass_and_capillary_floor() -> None:
     assert ligeti["notehead_fill_density"] >= 1.18
     assert ligeti.get("notehead_archetype") != "hairline_dash"
     assert 0.04 <= ligeti["ink_feather"] <= 0.12
-    assert ligeti["edge_crispness"] >= 0.52
+    assert 0.22 <= ligeti["edge_crispness"] <= 0.44
     assert ligeti["rastrum_wobble"] >= 0.95
+    assert 0.48 <= ligeti["staff_micro_gap_strength"] <= 0.78
+    assert 0.58 <= ligeti["calligraphic_taper_strength"] <= 0.94
+    assert ligeti["nib_anisotropy"] >= 0.42
     assert ligeti["beam_thickness_scale"] >= 1.34
     assert ligeti["staff_line_width_ratio"] >= 0.170
     assert ligeti["bar_width_var"] >= 0.19
@@ -97,3 +100,25 @@ def test_paper_laid_orientations_and_dark_historical_iron_gall() -> None:
     lum = 0.299 * r + 0.587 * g + 0.114 * b
     assert 0.05 <= lum <= 0.19
     assert hist["stroke_opacity"] >= 0.92
+
+
+def test_dry_rastrum_micro_gaps_and_calligraphic_taper() -> None:
+    from hw_score_sim.stroke_engine import StrokeCanvas, draw_calligraphic_polyline, draw_staff_line
+
+    c_solid = StrokeCanvas(300, 60, (0.95, 0.93, 0.88), rng=np.random.default_rng(42))
+    c_gap = StrokeCanvas(300, 60, (0.95, 0.93, 0.88), rng=np.random.default_rng(42))
+    draw_staff_line(c_solid, 10.0, 290.0, lambda x: np.full_like(x, 30.0, dtype=np.float64), (0.12, 0.10, 0.08), 2.2, {"staff_micro_gap_strength": 0.0})
+    draw_staff_line(c_gap, 10.0, 290.0, lambda x: np.full_like(x, 30.0, dtype=np.float64), (0.12, 0.10, 0.08), 2.2, {"staff_micro_gap_strength": 0.70})
+    row_solid = c_solid.buf[30, 20:280, :].mean(axis=1)
+    row_gap = c_gap.buf[30, 20:280, :].mean(axis=1)
+    # Micro-gap modulation increases horizontal luminance variance along the line while keeping it clearly visible
+    assert float(row_gap.std()) > float(row_solid.std()) * 1.4
+    assert float(row_gap.mean()) < 0.75
+
+    # Calligraphic taper on beam & barline renders cleanly and deterministically
+    pts = np.array([[20.0, 20.0], [220.0, 26.0]], dtype=np.float64)
+    c_b1 = StrokeCanvas(260, 60, (0.95, 0.93, 0.88), rng=np.random.default_rng(9))
+    c_b2 = StrokeCanvas(260, 60, (0.95, 0.93, 0.88), rng=np.random.default_rng(9))
+    draw_calligraphic_polyline(c_b1, pts, (0.08, 0.07, 0.06), 5.0, {"calligraphic_taper_strength": 0.8, "nib_anisotropy": 0.5}, kind="beam")
+    draw_calligraphic_polyline(c_b2, pts, (0.08, 0.07, 0.06), 5.0, {"calligraphic_taper_strength": 0.8, "nib_anisotropy": 0.5}, kind="beam")
+    assert np.array_equal(c_b1.buf, c_b2.buf)

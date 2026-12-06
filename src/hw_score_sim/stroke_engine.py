@@ -1094,6 +1094,22 @@ def draw_calligraphic_polyline(
         wp = np.asarray(width_profile(t), dtype=np.float64)
         wp = np.where(np.isfinite(wp), np.clip(wp, 0.10, 3.50), 1.0)
         widths = widths * wp
+    else:
+        ct = float(np.clip(style.get("calligraphic_taper_strength", 0.0) or 0.0, 0.0, 1.0))
+        if ct > 1e-4 and total_len > 6.0:
+            if kind == "beam":
+                # Broad-nib beam: start-of-stroke landing pool + subtle mid-stroke thinning + lift taper
+                beam_taper = (
+                    1.0
+                    + (0.16 * ct) * np.exp(-0.5 * (t / 0.14) ** 2)
+                    - (0.14 * ct) * np.sin(math.pi * t)
+                    - (0.10 * ct) * (t * t)
+                )
+                widths = widths * np.clip(beam_taper, 0.65, 1.30)
+            elif kind == "barline":
+                # Hand-drawn barline: firmer top attack tapering smoothly toward bottom lift-off
+                bar_taper = 1.0 + (0.15 * ct) * (1.0 - 2.0 * t) + (0.06 * ct) * np.sin(2.0 * math.pi * t)
+                widths = widths * np.clip(bar_taper, 0.68, 1.28)
     alphas = np.ones_like(t)
 
     # Optional ink-pool swell at endpoints (fountain pen / quill landing & lift).
@@ -1376,12 +1392,35 @@ def draw_staff_line(
     if abs(lr_fade) > 1e-4:
         col_alpha *= np.clip(1.0 - lr_fade * t, 0.22, 1.15).astype(np.float32)
 
-    # Organic rastrum ink-density undulation along the staff line (deterministic local RNG so canvas.rng stays intact).
+    # Organic rastrum ink-density undulation + optional dry-rastrum micro-gap modulation
+    # (deterministic local RNG so canvas.rng stays intact).
     if not pre_ruled and n > 24:
         s_seed = (int(ix0) * 73856093 ^ int(round(float(ys[0]) * 8.0)) * 19349663 ^ n * 83492791 ^ 0x51A7F00D) & 0x7FFFFFFF
+        s_rng = np.random.default_rng(s_seed)
         s_knots = max(4, int(round(n / 22.0)) + 2)
-        s_wave = _smooth_1d_noise(np.random.default_rng(s_seed), n, s_knots)
-        col_alpha *= np.clip(1.0 + 0.095 * s_wave, 0.72, 1.08).astype(np.float32)
+        s_wave = _smooth_1d_noise(s_rng, n, s_knots)
+        mg = float(np.clip(style.get("staff_micro_gap_strength", 0.0) or 0.0, 0.0, 1.0))
+        if mg > 1e-4:
+            col_alpha *= np.clip(1.0 + (0.095 + 0.16 * mg) * s_wave, 0.56, 1.12).astype(np.float32)
+            # Subtle dry-nib / paper-tooth micro-thins every ~18-28 px (breaks 30+ px unbroken
+            # digital horizontal runs in bin_h_run_p90 while preserving 100% 5-line readability).
+            idx_arr_mg = np.arange(n, dtype=np.float32)
+            pos = float(s_rng.uniform(10.0, 24.0))
+            notch_acc = np.zeros(n, dtype=np.float32)
+            while pos < n - 8.0:
+                sigma_g = float(s_rng.uniform(1.3, 2.8))
+                depth_g = float(s_rng.uniform(0.55, 0.84)) * mg
+                lo_g = max(0, int(pos - 3.5 * sigma_g))
+                hi_g = min(n, int(pos + 3.5 * sigma_g) + 1)
+                if hi_g > lo_g:
+                    d_g = idx_arr_mg[lo_g:hi_g] - np.float32(pos)
+                    g_val = np.exp(np.float32(-0.5) * (d_g / np.float32(sigma_g)) ** 2) * np.float32(depth_g)
+                    notch_acc[lo_g:hi_g] = np.maximum(notch_acc[lo_g:hi_g], g_val)
+                pos += float(s_rng.uniform(16.0, 30.0))
+            col_alpha *= np.clip(np.float32(1.0) - notch_acc, np.float32(0.16), np.float32(1.0))
+            radii *= np.clip(1.0 - 0.30 * notch_acc.astype(np.float64), 0.65, 1.0)
+        else:
+            col_alpha *= np.clip(1.0 + 0.095 * s_wave, 0.72, 1.08).astype(np.float32)
 
     dry_skip_prob = float(np.clip(style.get("staff_dry_skip_prob", 0.0), 0.0, 0.65))
     if dry_skip_prob > 0.0 and n > 60 and float(rng.random()) < dry_skip_prob:
