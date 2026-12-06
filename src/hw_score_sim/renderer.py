@@ -261,8 +261,8 @@ def layout_score_pages(
     min_gap_sp = max(1.6, 2.4 - vcol_relax_sp)
     vr_mode = str(style.get("vertical_rhythm_mode") or "uniform").strip().lower()
     if page_h >= 1500 and not has_explicit_sp:
-        intra_gap = ((6.0 if has_lyrics else 5.3) * sp * intra_gap_mult) if n_staves > 1 else 0.0
-        inter_system_gap = ((5.8 if has_lyrics else 5.0) * sp if n_staves == 1 else 4.7 * sp) * inter_gap_mult
+        intra_gap = ((5.6 if has_lyrics else 4.9) * sp * intra_gap_mult) if n_staves > 1 else 0.0
+        inter_system_gap = ((5.2 if has_lyrics else 4.6) * sp if n_staves == 1 else 4.3 * sp) * inter_gap_mult
     else:
         intra_gap = ((6.6 if has_lyrics else 5.9) * sp * intra_gap_mult) if n_staves > 1 else 0.0
         inter_system_gap = ((7.4 if has_lyrics else 6.6) * sp if n_staves == 1 else 5.6 * sp) * inter_gap_mult
@@ -3002,7 +3002,7 @@ def render_score_handwritten(
         # Draw 5-line curved staves (rastrum coherent or independent lines)
         ruling_mode = str(style.get("staff_ruling_mode") or "independent_lines").strip().lower()
         use_rastrum = (ruling_mode != "independent_lines") or (float(style.get("rastrum_wobble", 0.0)) > 0.0)
-        staff_lw_ratio = float(np.clip(style.get("staff_line_width_ratio", 0.085), 0.045, 0.165))
+        staff_lw_ratio = float(np.clip(style.get("staff_line_width_ratio", 0.085), 0.045, 0.210))
         # Shared system-level baseline tilt/bow applied across all staves in this system
         # (+ small per-staff residual ±0.15 deg, ±1.5 px), keeping st_lay.ctrl_pts exact.
         use_shared_sys_curve = (

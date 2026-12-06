@@ -127,7 +127,7 @@ def make_manuscript_paper(
                 height,
                 width,
             )
-            fine_noise += laid_fibers * np.float32(paper_grain * 0.145 * flatbed_lowf_scale)
+            fine_noise += laid_fibers * np.float32(paper_grain * 0.175 * flatbed_lowf_scale)
             laid_period = float(rng.uniform(4.2, 7.6))
             laid_phase = float(rng.uniform(0.0, 2.0 * np.pi))
             x_idx = np.arange(width, dtype=np.float32)
@@ -143,7 +143,7 @@ def make_manuscript_paper(
                 np.float32(0.78) * np.sin(theta)
                 + np.float32(0.22) * np.sin(np.float32(2.0) * theta + np.float32(0.7 * laid_phase))
             )
-            laid_2d = (laid_wave * np.float32(paper_grain * 0.068 * (0.55 + 0.45 * flatbed_lowf_scale))).astype(np.float32)
+            laid_2d = (laid_wave * np.float32(paper_grain * 0.088 * (0.55 + 0.45 * flatbed_lowf_scale))).astype(np.float32)
             fine_noise += laid_2d
             chain_period = float(rng.uniform(40.0, 68.0))
             y_idx = np.arange(height, dtype=np.float32)
@@ -807,6 +807,7 @@ def make_manuscript_paper(
             t2_h, t2_w = max(32, height // 2), max(32, width // 2)
             t3_h, t3_w = max(24, height // 3), max(24, width // 3)
             t5_h, t5_w = max(16, height // 5), max(16, width // 5)
+            t8_h, t8_w = max(12, height // 8), max(12, width // 8)
             tooth_2px = _bilinear_upsample(
                 tooth_rng.standard_normal((t2_h, t2_w)).astype(np.float32),
                 height,
@@ -822,12 +823,18 @@ def make_manuscript_paper(
                 height,
                 width,
             )
+            tooth_8px = _bilinear_upsample(
+                tooth_rng.standard_normal((t8_h, t8_w)).astype(np.float32),
+                height,
+                width,
+            )
             tooth_1px = tooth_rng.standard_normal((height, width)).astype(np.float32)
             cotton_tooth = (
                 np.float32(0.05) * tooth_1px
-                + np.float32(0.45) * tooth_2px
-                + np.float32(0.32) * tooth_3px
+                + np.float32(0.38) * tooth_2px
+                + np.float32(0.27) * tooth_3px
                 + np.float32(0.18) * tooth_5px
+                + np.float32(0.12) * tooth_8px
             )
             cotton_tooth -= np.float32(cotton_tooth.mean())
             img += (cotton_tooth * np.float32(tooth_amp))[:, :, None]
