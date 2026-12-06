@@ -1056,14 +1056,26 @@ def draw_calligraphic_polyline(
     implement = canvas.resolve_implement(style)
     upstroke_thin = _resolve_upstroke_thin(style, implement, min_ratio)
     nib_aniso_w = float(np.clip(style.get("nib_anisotropy", 0.0), 0.0, 1.0))
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
     if kind == "beam":
         # Beams are dragged broadly but retain authentic oblique broad-nib modulation.
         min_ratio = max(min_ratio * (1.0 - 0.24 * nib_aniso_w), 0.50)
     elif kind in ("flag", "slur", "tie", "notehead", "notehead_quill_dab", "notehead_dense", "notehead_scribble"):
         min_ratio = max(0.18, min_ratio * (1.0 - 0.34 * nib_aniso_w))
+    elif kind in ("clef", "accidental") and ac_clef > 1e-4:
+        # Round 10A (Historical-ONLY): broad-nib quill angle contrast on clefs & accidentals
+        # (thick oblique downstrokes + delicate hairline upstroke connectors)
+        min_ratio = max(0.20, min_ratio * (1.0 - 0.42 * max(nib_aniso_w, 0.45) * ac_clef))
     nib_factor = min_ratio + (1.0 - min_ratio) * np.abs(np.sin(theta - nib_angle))
     # Image y grows downward: sin(theta) > 0 on downstrokes, < 0 on upstrokes.
     down_bias = np.sin(theta)
+    if kind in ("clef", "accidental") and ac_clef > 1e-4:
+        swell_k = 0.32 if kind == "clef" else 0.24
+        nib_factor = nib_factor * np.clip(
+            1.0 + ac_clef * (swell_k * np.maximum(down_bias, 0.0) - 0.28 * np.maximum(-down_bias, 0.0)),
+            0.55,
+            1.36,
+        )
     if upstroke_thin > 1e-4:
         dir_factor = np.clip(
             1.0 + upstroke_thin * (0.45 * np.maximum(down_bias, 0.0) - np.maximum(-down_bias, 0.0)),
@@ -1163,6 +1175,15 @@ def draw_calligraphic_polyline(
             alphas = np.minimum(1.0, alphas + 0.22 * g_glob)
             g_ps = np.clip(0.55 * g_glob, 0.0, 1.0).astype(np.float32)
             pool_strengths = g_ps if pool_strengths is None else np.clip(pool_strengths + g_ps, 0.0, 1.0)
+
+    # 4c. Round 10B (Modern-ONLY): graphite pencil paper-tooth granular micro-skip along the stroke.
+    pts_skip = float(np.clip(style.get("pencil_tooth_skip", 0.0) or 0.0, 0.0, 1.0))
+    if implement == "pencil" and pts_skip > 1e-4 and len(res_pts) >= 4:
+        sk_knots = max(4, int(total_len / 3.5) + 2)
+        sk_wave = _smooth_1d_noise(rng, len(res_pts), sk_knots)
+        # Positive peaks skim across paper valleys (subtle granular lead skip, 100% legible)
+        sk_mod = np.clip(1.0 - (0.34 * pts_skip) * np.maximum(sk_wave, 0.0), 0.56, 1.0)
+        alphas *= sk_mod
         if curv_raw is not None:
             turn_glob = np.clip((curv_raw - 0.22) / 0.35, 0.0, 1.0)
             if float(np.max(turn_glob)) > 1e-4:

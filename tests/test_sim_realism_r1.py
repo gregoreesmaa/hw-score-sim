@@ -125,6 +125,49 @@ def test_variance_v5_anti_mode_collapse_across_234_styles() -> None:
     assert bb > br + 0.15, f"Blue ballpoint lost blue chroma: {bp['ink_rgb']}"
 
 
+def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None:
+    """Round 10A/10B strict isolation: archival clef calligraphy ONLY on 18c-19c; modern micro-physics ONLY on modern."""
+    from hw_score_sim.modern_presets import get_modern_preset
+    from hw_score_sim.stroke_engine import StrokeCanvas, draw_calligraphic_polyline
+
+    bach_res = resolve_page_and_expressive_profile(get_style("bach_leipzig_late_quill"))
+    assert 0.65 <= float(bach_res["archival_clef_calligraphy"]) <= 0.96
+    assert float(bach_res.get("pencil_tooth_skip", 0.0) or 0.0) == 0.0
+
+    # Modern pencil gets granular paper-tooth skip, NEVER archival clef calligraphy or spatter
+    pen_raw = get_modern_preset("modern_pencil_hb", jitter=False)
+    pen_res = resolve_page_and_expressive_profile(pen_raw)
+    assert 0.45 <= float(pen_res["pencil_tooth_skip"]) <= 0.78
+    assert float(pen_res.get("archival_clef_calligraphy", 0.0) or 0.0) == 0.0
+    assert int(pen_res.get("ink_spatter_specks", 0) or 0) == 0
+
+    # Modern ballpoint gets landing bead + dry-start micro-physics, NEVER archival clef calligraphy
+    bp_raw = get_modern_preset("modern_ballpoint_blue", jitter=False)
+    bp_res = resolve_page_and_expressive_profile(bp_raw)
+    assert float(bp_res["ballpoint_glob_prob"]) >= 0.45
+    assert float(bp_res.get("archival_clef_calligraphy", 0.0) or 0.0) == 0.0
+
+    # Sharpie/marker gets ink-junction pooling, NEVER archival spatter
+    sh_raw = get_style("nashville_session_sharpie")
+    sh_res = resolve_page_and_expressive_profile(sh_raw)
+    assert float(sh_res["ink_pooling"]) >= 0.42
+    assert float(sh_res.get("archival_clef_calligraphy", 0.0) or 0.0) == 0.0
+
+    # Smoke-test both new stroke_engine hooks deterministically
+    pts = np.array([[20.0, 20.0], [80.0, 50.0], [140.0, 20.0]], dtype=np.float64)
+    c1 = StrokeCanvas(180, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(5))
+    c2 = StrokeCanvas(180, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(5))
+    draw_calligraphic_polyline(c1, pts, (0.08, 0.06, 0.04), 3.0, {"archival_clef_calligraphy": 0.85, "nib_anisotropy": 0.55}, kind="clef")
+    draw_calligraphic_polyline(c2, pts, (0.08, 0.06, 0.04), 3.0, {"archival_clef_calligraphy": 0.85, "nib_anisotropy": 0.55}, kind="clef")
+    assert np.array_equal(c1.buf, c2.buf)
+
+    cp1 = StrokeCanvas(180, 80, (0.97, 0.97, 0.96), rng=np.random.default_rng(6))
+    cp2 = StrokeCanvas(180, 80, (0.97, 0.97, 0.96), rng=np.random.default_rng(6))
+    draw_calligraphic_polyline(cp1, pts, (0.32, 0.33, 0.35), 2.2, {"implement": "pencil", "pencil_tooth_skip": 0.65}, kind="stem")
+    draw_calligraphic_polyline(cp2, pts, (0.32, 0.33, 0.35), 2.2, {"implement": "pencil", "pencil_tooth_skip": 0.65}, kind="stem")
+    assert np.array_equal(cp1.buf, cp2.buf)
+
+
 def test_paper_macro_illum_and_bright_white_preserved() -> None:
     rng_a = np.random.default_rng(123)
     aged = make_manuscript_paper(

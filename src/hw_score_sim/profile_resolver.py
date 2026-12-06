@@ -2154,6 +2154,21 @@ def resolve_page_and_expressive_profile(
             if slj_m < 0.08:
                 resolved["stem_len_jitter_frac"] = round(float(0.08 + 0.08 * _u01("r9_mslj", name, raw_era)), 4)
 
+        # Round 10B (Modern-ONLY) implement-authentic micro-physics (ZERO archival bleed!)
+        if impl in ("pencil", "mech_pencil") or "pencil" in _name_l:
+            if resolved.get("pencil_tooth_skip") is None and st.get("pencil_tooth_skip") is None:
+                resolved["pencil_tooth_skip"] = round(float(0.45 + 0.33 * _u01("r10_pts", name, raw_era)), 4)
+        elif impl == "ballpoint" or "ballpoint" in _name_l:
+            if resolved.get("ballpoint_glob_prob") is None and st.get("ballpoint_glob_prob") is None:
+                resolved["ballpoint_glob_prob"] = 0.48
+            if resolved.get("ballpoint_dry_start_prob") is None and st.get("ballpoint_dry_start_prob") is None:
+                resolved["ballpoint_dry_start_prob"] = 0.28
+        elif impl in ("marker", "felt_tip") or any(k in _name_l for k in ("marker", "sharpie", "felt", "chisel")):
+            ip_cur = float(resolved.get("ink_pooling", st.get("ink_pooling", 0.15)) or 0.15)
+            resolved["ink_pooling"] = round(float(max(ip_cur, 0.42)), 4)
+            im_cur = float(resolved.get("ink_mass", st.get("ink_mass", 0.0)) or 0.0)
+            resolved["ink_mass"] = round(float(max(im_cur, 0.35)), 4)
+
     # Archival 18c-19c iron-gall / quill / dip-nib realism floor (strictly era- & implement-conditioned
     # so 20c-21c modern presets, graphite pencil, ballpoint, and hairline styles NEVER mode-collapse!)
     if (
@@ -2265,11 +2280,14 @@ def resolve_page_and_expressive_profile(
         if feath_cur <= 0.55:
             resolved["ink_feather"] = round(float(np.clip(max(feath_cur, feath_floor), 0.04, 0.11)), 4)
 
-        # Round 8 structural polish: gentler dry-rastrum micro-gap [0.22, 0.36] + full broad-nib calligraphic taper
+        # Round 8/10A structural polish (Historical-ONLY): gentler dry-rastrum micro-gap [0.22, 0.36]
+        # + broad-nib calligraphic taper + broad-nib clef/accidental quill calligraphy.
         if resolved.get("staff_micro_gap_strength") is None and st.get("staff_micro_gap_strength") is None:
             resolved["staff_micro_gap_strength"] = round(float(0.22 + 0.14 * _u01("r8_smg", name, raw_era)), 4)
         if resolved.get("calligraphic_taper_strength") is None and st.get("calligraphic_taper_strength") is None:
             resolved["calligraphic_taper_strength"] = round(float(0.58 + 0.34 * _u01("r7_ct", name, raw_era)), 4)
+        if resolved.get("archival_clef_calligraphy") is None and st.get("archival_clef_calligraphy") is None:
+            resolved["archival_clef_calligraphy"] = round(float(0.65 + 0.30 * _u01("r10_acc", name, raw_era)), 4)
         na_cur = float(resolved.get("nib_anisotropy", st.get("nib_anisotropy", 0.0)) or 0.0)
         if na_cur < 0.42:
             resolved["nib_anisotropy"] = round(float(0.42 + 0.26 * _u01("r7_na", name, raw_era)), 4)
