@@ -2123,13 +2123,44 @@ def resolve_page_and_expressive_profile(
     _icm = str(resolved.get("ink_contrast_mode") or st.get("ink_contrast_mode") or "").strip().lower()
     _is_faint_req = _icm.startswith(("faint", "hairline")) or bool(st.get("hairline_ink_mode"))
     _is_modern_preset = name.startswith("modern_") or bool(st.get("modern_preset") or resolved.get("modern_preset"))
-    if _is_modern_preset and not _is_tablet:
-        # Modern wove stationery is isotropic (eliminates synthetic horizontal laid-line bias on modern sheets)
-        if resolved.get("paper_laid_orientation") is None and st.get("paper_laid_orientation") is None:
-            resolved["paper_laid_orientation"] = "isotropic"
+    _is_historical_era = era in ("renaissance", "baroque", "classical", "romantic", "impressionist")
+    _name_l = name.lower()
+    _is_modern_or_pencil_impl = (
+        impl in ("pencil", "mech_pencil", "ballpoint", "gel", "fineliner", "technical_pen", "marker", "stylus")
+        or any(
+            k in _name_l
+            for k in ("pencil", "ballpoint", "fineliner", "rapidograph", "hairline", "stylus", "tablet", "sharpie", "marker", "gel")
+        )
+    )
+    _is_hairline_style = float(st.get("stroke_scale", 1.0)) <= 0.65
 
+    # Modern 20c-21c / pencil / hairline / ballpoint / gel / fineliner / marker / tablet:
+    # ZERO archival bleed! Only isotropic wove paper + subtle human rhythmic spacing.
     if (
         not _is_tablet
+        and not dense_archival
+        and archival_layout is None
+        and not historical_clean
+        and not clean_paper
+        and (_is_modern_preset or not _is_historical_era or _is_modern_or_pencil_impl or _is_hairline_style)
+    ):
+        if resolved.get("paper_laid_orientation") is None and st.get("paper_laid_orientation") is None:
+            resolved["paper_laid_orientation"] = "isotropic"
+        if not _is_modern_preset:
+            bwv_m = float(resolved.get("bar_width_var", st.get("bar_width_var", 0.12)))
+            if bwv_m > 0.0 and bwv_m < 0.16:
+                resolved["bar_width_var"] = round(float(0.16 + 0.12 * _u01("r9_mbwv", name, raw_era)), 4)
+            slj_m = float(resolved.get("stem_len_jitter_frac", st.get("stem_len_jitter_frac", 0.05)))
+            if slj_m < 0.08:
+                resolved["stem_len_jitter_frac"] = round(float(0.08 + 0.08 * _u01("r9_mslj", name, raw_era)), 4)
+
+    # Archival 18c-19c iron-gall / quill / dip-nib realism floor (strictly era- & implement-conditioned
+    # so 20c-21c modern presets, graphite pencil, ballpoint, and hairline styles NEVER mode-collapse!)
+    if (
+        _is_historical_era
+        and not _is_modern_or_pencil_impl
+        and not _is_hairline_style
+        and not _is_tablet
         and not _is_faint_req
         and not _is_modern_preset
         and not historical_clean

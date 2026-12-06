@@ -34,31 +34,39 @@ def test_dense_landscape_borderless_by_default() -> None:
 
 
 def test_physical_ink_mass_and_capillary_floor() -> None:
-    ligeti = resolve_page_and_expressive_profile(get_style("wild_20c_ligeti_rapidograph_hairline"))
-    assert ligeti["stroke_scale"] >= 1.48
-    assert 1.20 <= ligeti["notehead_scale"] <= 1.42
-    assert 0.80 <= ligeti["notehead_aspect"] <= 1.22
-    assert ligeti["notehead_fill_density"] >= 1.20
-    assert ligeti.get("notehead_archetype") != "hairline_dash"
-    assert 0.04 <= ligeti["ink_feather"] <= 0.12
-    assert 0.22 <= ligeti["edge_crispness"] <= 0.44
-    assert ligeti["rastrum_wobble"] >= 0.95
-    assert 0.22 <= ligeti["staff_micro_gap_strength"] <= 0.36
-    assert 0.58 <= ligeti["calligraphic_taper_strength"] <= 0.94
-    assert ligeti["nib_anisotropy"] >= 0.42
-    assert ligeti["beam_thickness_scale"] >= 1.40
-    assert ligeti["staff_line_width_ratio"] >= 0.182
-    assert ligeti["bar_width_var"] >= 0.19
-    assert ligeti["stem_len_jitter_frac"] >= 0.10
-    assert ligeti["paper_laid_orientation"] == "isotropic"
-    assert ligeti["ink_spatter_specks"] >= 45
-    assert 0.015 <= ligeti["paper_illum_grad"] <= 0.035
+    # Historical 18c-19c iron-gall / dip-nib styles receive full archival physical realism floors
+    bach_raw = get_style("bach_leipzig_late_quill")
+    bach = {**bach_raw, **resolve_page_and_expressive_profile(bach_raw)}
+    assert bach["stroke_scale"] >= 1.48
+    assert 1.20 <= bach["notehead_scale"] <= 1.42
+    assert 0.80 <= bach["notehead_aspect"] <= 1.22
+    assert bach["notehead_fill_density"] >= 1.20
+    assert 0.04 <= bach["ink_feather"] <= 0.12
+    assert 0.22 <= bach["edge_crispness"] <= 0.44
+    assert bach["rastrum_wobble"] >= 0.95
+    assert 0.22 <= bach["staff_micro_gap_strength"] <= 0.36
+    assert 0.58 <= bach["calligraphic_taper_strength"] <= 0.94
+    assert bach["nib_anisotropy"] >= 0.42
+    assert bach["beam_thickness_scale"] >= 1.40
+    assert bach["staff_line_width_ratio"] >= 0.182
+    assert bach["bar_width_var"] >= 0.19
+    assert bach["stem_len_jitter_frac"] >= 0.10
+    assert bach["ink_spatter_specks"] >= 45
+    assert 0.015 <= bach["paper_illum_grad"] <= 0.035
 
-    evans = resolve_page_and_expressive_profile(get_style("hero_bill_evans_jazz_pencil"))
+    # Modern 20c-21c hairline & graphite pencil styles MUST NOT be forced into archival iron-gall!
+    ligeti_raw = get_style("wild_20c_ligeti_rapidograph_hairline")
+    ligeti = {**ligeti_raw, **resolve_page_and_expressive_profile(ligeti_raw)}
+    assert ligeti["stroke_scale"] <= 0.65
+    assert int(ligeti.get("ink_spatter_specks", 0) or 0) == 0
+    assert ligeti.get("paper_laid_orientation") == "isotropic"
+
+    evans_raw = get_style("hero_bill_evans_jazz_pencil")
+    evans = {**evans_raw, **resolve_page_and_expressive_profile(evans_raw)}
     ir, ig, ib = evans["ink_rgb"]
     ilum = 0.299 * ir + 0.587 * ig + 0.114 * ib
-    assert ilum <= 0.14
-    assert evans["ink_dropout"] <= 0.09
+    assert ilum >= 0.25, f"Graphite pencil luminance must stay true graphite, got {ilum:.3f}"
+    assert int(evans.get("ink_spatter_specks", 0) or 0) == 0
 
     mahler = resolve_page_and_expressive_profile(get_style("wild_rom_mahler_conductor_blue"))
     assert mahler["notehead_aspect"] <= 1.22
@@ -67,6 +75,54 @@ def test_physical_ink_mass_and_capillary_floor() -> None:
     # Tablet stylus stays crisp
     tablet = resolve_page_and_expressive_profile(MODERN_PRESETS["modern_tablet_stylus"])
     assert float(tablet.get("ink_feather", 0.0)) <= 0.08
+
+
+def test_variance_v5_anti_mode_collapse_across_234_styles() -> None:
+    """VARIANCE.md v5 §3.2 hard CI guard: preserve hairline/chisel/bold nibs, graphite & modern wove."""
+    from hw_score_sim.catalog import describe_style
+    from hw_score_sim.modern_presets import get_modern_preset
+    from hw_score_sim.styles import list_styles
+
+    names = list_styles()
+    n_hairline = 0
+    n_chisel = 0
+    n_bold = 0
+    pencil_lums = []
+
+    for name in names:
+        desc = describe_style(name)
+        raw = get_style(name)
+        res = resolve_page_and_expressive_profile(raw)
+        merged = {**raw, **res}
+
+        ss = float(merged.get("stroke_scale", 1.0))
+        nib_px = float(merged["nib_width_px"]) if merged.get("nib_width_px") is not None else ss * 2.0
+        if nib_px <= 1.25:
+            n_hairline += 1
+        if nib_px >= 3.0:
+            n_bold += 1
+        if float(merged.get("nib_min_ratio", 0.7)) <= 0.42:
+            n_chisel += 1
+
+        if desc["era"] == "contemporary":
+            assert int(merged.get("ink_spatter_specks", 0) or 0) == 0, f"{name} leaked archival spatter"
+            assert float(merged.get("rastrum_wobble", 0.0)) == float(raw.get("rastrum_wobble", 0.0)), (
+                f"{name} leaked forced rastrum_wobble"
+            )
+
+        if "pencil" in desc["implement"] or "pencil" in name.lower():
+            ir, ig, ib = merged["ink_rgb"]
+            pencil_lums.append(0.299 * ir + 0.587 * ig + 0.114 * ib)
+
+    assert n_hairline / len(names) >= 0.10, f"Hairline share {n_hairline}/{len(names)} < 10%"
+    assert n_chisel / len(names) >= 0.10, f"Chisel share {n_chisel}/{len(names)} < 10%"
+    assert n_bold / len(names) >= 0.10, f"Bold share {n_bold}/{len(names)} < 10%"
+    assert float(np.median(pencil_lums)) >= 0.24, f"Pencil median lum {np.median(pencil_lums):.3f} too dark"
+
+    # Blue ballpoint preserves strong blue chroma
+    bp = get_modern_preset("modern_ballpoint_blue", jitter=False)
+    br, bg, bb = bp["ink_rgb"]
+    assert bb > br + 0.15, f"Blue ballpoint lost blue chroma: {bp['ink_rgb']}"
 
 
 def test_paper_macro_illum_and_bright_white_preserved() -> None:
