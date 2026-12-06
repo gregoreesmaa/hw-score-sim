@@ -260,8 +260,12 @@ def layout_score_pages(
     vcol_relax_sp = float(np.clip(style.get("inter_staff_collision_relax_sp", 0.0), 0.0, 0.9))
     min_gap_sp = max(1.6, 2.4 - vcol_relax_sp)
     vr_mode = str(style.get("vertical_rhythm_mode") or "uniform").strip().lower()
-    intra_gap = ((6.6 if has_lyrics else 5.9) * sp * intra_gap_mult) if n_staves > 1 else 0.0
-    inter_system_gap = ((7.4 if has_lyrics else 6.6) * sp if n_staves == 1 else 5.6 * sp) * inter_gap_mult
+    if page_h >= 1500 and not has_explicit_sp:
+        intra_gap = ((6.0 if has_lyrics else 5.3) * sp * intra_gap_mult) if n_staves > 1 else 0.0
+        inter_system_gap = ((5.8 if has_lyrics else 5.0) * sp if n_staves == 1 else 4.7 * sp) * inter_gap_mult
+    else:
+        intra_gap = ((6.6 if has_lyrics else 5.9) * sp * intra_gap_mult) if n_staves > 1 else 0.0
+        inter_system_gap = ((7.4 if has_lyrics else 6.6) * sp if n_staves == 1 else 5.6 * sp) * inter_gap_mult
 
     # Wire vertical_rhythm_mode into base inter/intra system vertical spacing
     if vr_mode == "crushed_collision_sketch":

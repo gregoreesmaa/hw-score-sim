@@ -339,26 +339,27 @@ def apply_historical_era_profile(
     # 2. Aged iron-gall / oxidized sepia ink palette & natural dip-pen ink variance
     # Blend modern/saturated inks into authentic 18th/19th-century iron-gall / sepia tones
     u_ink = _u01("he_ink_tone", name, era)
-    # Interpolate between dark fresh iron-gall (0.17, 0.14, 0.11) and warm oxidized sepia (0.31, 0.23, 0.16)
+    # Interpolate between deep dark iron-gall (0.085, 0.065, 0.045) and rich oxidized sepia (0.195, 0.145, 0.100)
     target_gall = np.array(
         [
-            0.17 + 0.14 * u_ink,
-            0.14 + 0.09 * u_ink,
-            0.11 + 0.05 * u_ink,
+            0.085 + 0.110 * u_ink,
+            0.065 + 0.080 * u_ink,
+            0.045 + 0.055 * u_ink,
         ],
         dtype=np.float64,
     )
     ink = np.asarray(out.get("ink_rgb", target_gall), dtype=np.float64)
     # Pull any bright/blue/red/neutral-black modern ink toward authentic warm iron-gall/sepia
-    if float(np.max(ink) - np.min(ink)) > 0.16 or ink[2] > ink[0] + 0.02 or float(np.mean(ink)) > 0.32:
-        ink = 0.30 * ink + 0.70 * target_gall
+    if float(np.max(ink) - np.min(ink)) > 0.16 or ink[2] > ink[0] + 0.02 or float(np.mean(ink)) > 0.24:
+        ink = 0.25 * ink + 0.75 * target_gall
     else:
-        ink = 0.55 * ink + 0.45 * target_gall
+        ink = 0.50 * ink + 0.50 * target_gall
     ink_lum = float(0.299 * ink[0] + 0.587 * ink[1] + 0.114 * ink[2])
-    if ink_lum < 0.14:
-        ink = ink + (0.145 - ink_lum)
-    elif ink_lum > 0.28:
-        ink = ink * (0.25 / max(ink_lum, 1e-4))
+    if ink_lum < 0.06:
+        ink = ink + (0.065 - ink_lum)
+    elif ink_lum > 0.18:
+        ink = ink * (0.16 / max(ink_lum, 1e-4))
+    out["stroke_opacity"] = round(float(max(float(out.get("stroke_opacity", 0.94)), 0.94)), 4)
     ink = np.clip(ink, 0.10, 0.32)
     out["ink_rgb"] = tuple(round(float(c), 4) for c in ink)
     out["stroke_opacity"] = round(float(np.clip(out.get("stroke_opacity", 0.85), 0.76, 0.92)), 4)
@@ -1366,6 +1367,7 @@ def apply_hairline_ink_profile(
         out["ink_dropout"] = _lerp_u(0.02, 0.07, "hl_drop")
         out["ink_feather"] = _lerp_u(0.04, 0.10, "hl_fth")
         out["ink_mass"] = _lerp_u(0.14, 0.32, "hl_mass")
+        out["paper_grain"] = min(float(out.get("paper_grain", 0.055)), 0.055)
         out["edge_crispness"] = _lerp_u(0.45, 0.72, "hl_crisp")
         out["nib_min_ratio"] = _lerp_u(0.24, 0.38, "hl_nib")
         if not clean_paper:
@@ -2118,7 +2120,8 @@ def resolve_page_and_expressive_profile(
     _is_tablet = bool(st.get("is_tablet_stylus", False)) or bool(resolved.get("is_tablet_stylus", False)) or (
         str(resolved.get("paper_background_grid") or st.get("paper_background_grid") or "").strip().lower() == "digital_tablet"
     )
-    _is_faint_req = str(resolved.get("ink_contrast_mode") or st.get("ink_contrast_mode") or "").strip().lower() == "faint_pencil"
+    _icm = str(resolved.get("ink_contrast_mode") or st.get("ink_contrast_mode") or "").strip().lower()
+    _is_faint_req = _icm.startswith(("faint", "hairline")) or bool(st.get("hairline_ink_mode"))
     _is_modern_preset = name.startswith("modern_") or bool(st.get("modern_preset") or resolved.get("modern_preset"))
     if not _is_tablet and not _is_faint_req and not _is_modern_preset:
         # Round 2: Real physical ink mass (nib, noteheads, beams, rastrum staves)
@@ -2196,6 +2199,8 @@ def resolve_page_and_expressive_profile(
 
         drop_cur = float(resolved.get("ink_dropout", st.get("ink_dropout", 0.06)))
         resolved["ink_dropout"] = round(float(min(drop_cur, 0.12)), 4)
+        op_cur = float(resolved.get("stroke_opacity", st.get("stroke_opacity", 0.94)))
+        resolved["stroke_opacity"] = round(float(max(op_cur, 0.94)), 4)
 
         # Controlled capillary paper-fiber feathering (0.06-0.14: natural edge tails WITHOUT contrast washout)
         feath_floor = 0.09 if impl in ("quill", "fountain_pen", "felt_tip") else 0.06
@@ -2213,6 +2218,16 @@ def resolve_page_and_expressive_profile(
         pg_cur = float(resolved.get("paper_grain", st.get("paper_grain", 0.06)))
         if pg_cur < 0.072:
             resolved["paper_grain"] = round(float(0.072 + 0.028 * _u01("r2_pg", name, raw_era)), 4)
+
+        # Historically authentic paper fiber orientation (wove isotropic / quarto vertical / folio horizontal)
+        if not dense_archival and resolved.get("paper_laid_orientation") is None and st.get("paper_laid_orientation") is None:
+            u_lo = _u01("r3_laid_orient", name, raw_era)
+            if era in ("renaissance", "baroque", "classical"):
+                resolved["paper_laid_orientation"] = "vertical" if u_lo < 0.50 else ("isotropic" if u_lo < 0.72 else "horizontal")
+            elif era in ("romantic", "impressionist"):
+                resolved["paper_laid_orientation"] = "isotropic" if u_lo < 0.50 else ("vertical" if u_lo < 0.82 else "horizontal")
+            else:
+                resolved["paper_laid_orientation"] = "isotropic" if u_lo < 0.72 else ("vertical" if u_lo < 0.92 else "horizontal")
 
         # Full-page vertical fill on pre-ruled manuscript paper (non-GT blank staves below short scores)
         bp_cur = resolved.get("blank_prerule_prob", st.get("blank_prerule_prob"))

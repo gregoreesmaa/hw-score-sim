@@ -71,3 +71,22 @@ def test_paper_macro_illum_and_bright_white_preserved() -> None:
         512, 512, {"paper_type": "bright_white", "paper_grain": 0.04, "paper_mottle": 0.02}, rng_w
     )
     assert float(bright[:, :, 0].mean()) >= 0.92
+
+
+def test_paper_laid_orientations_and_dark_historical_iron_gall() -> None:
+    from hw_score_sim.profile_resolver import apply_historical_era_profile
+
+    for orient in ("horizontal", "vertical", "isotropic"):
+        p = make_manuscript_paper(
+            256,
+            256,
+            {"paper_type": "aged_rag", "paper_grain": 0.09, "paper_mottle": 0.08, "paper_laid_orientation": orient},
+            np.random.default_rng(7),
+        )
+        assert p.shape == (256, 256, 3)
+
+    hist = apply_historical_era_profile(get_style("bach_leipzig_late_quill"))
+    r, g, b = hist["ink_rgb"]
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    assert 0.05 <= lum <= 0.19
+    assert hist["stroke_opacity"] >= 0.92

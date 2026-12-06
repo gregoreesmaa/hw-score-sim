@@ -108,39 +108,82 @@ def make_manuscript_paper(
             width,
         )
         fine_noise += iso_rag * np.float32(paper_grain * 0.15 * flatbed_lowf_scale)
-        # Moderately elongated laid rag-fiber bundles (balanced FFT H/V spectrum without over-anisotropic striping)
-        laid_h = max(32, height // 2)
-        laid_w = max(20, width // 4)
-        laid_fibers = _bilinear_upsample(
-            rng.standard_normal((laid_h, laid_w)).astype(np.float32),
-            height,
-            width,
-        )
-        fine_noise += laid_fibers * np.float32(paper_grain * 0.138 * flatbed_lowf_scale)
-        # Balanced multi-harmonic horizontal laid-wire ribs with organic handmade phase jitter
-        laid_period = float(rng.uniform(4.2, 7.6))
-        laid_phase = float(rng.uniform(0.0, 2.0 * np.pi))
-        y_idx = np.arange(height, dtype=np.float32)
-        n_ctrl = max(6, width // 180)
-        x_drift_ctrl = rng.standard_normal(n_ctrl).astype(np.float32) * np.float32(0.38)
-        x_phase = np.interp(
-            np.linspace(0.0, float(n_ctrl - 1), width, dtype=np.float32),
-            np.arange(n_ctrl, dtype=np.float32),
-            x_drift_ctrl,
-        ).astype(np.float32)
-        theta = np.float32(2.0 * np.pi / laid_period) * y_idx[:, None] + np.float32(laid_phase) + x_phase[None, :]
-        laid_wave = (
-            np.float32(0.78) * np.sin(theta)
-            + np.float32(0.22) * np.sin(np.float32(2.0) * theta + np.float32(0.7 * laid_phase))
-        )
-        laid_2d = (laid_wave * np.float32(paper_grain * 0.064 * (0.55 + 0.45 * flatbed_lowf_scale))).astype(np.float32)
-        fine_noise += laid_2d
-        # Faint vertical chain-line ribs perpendicular to laid wires (damped in flatbed archival scan mode)
-        chain_period = float(rng.uniform(40.0, 68.0))
-        x_idx = np.arange(width, dtype=np.float32)
-        chain_wave = np.cos(2.0 * np.pi * x_idx / chain_period + float(rng.uniform(0.0, 2.0 * np.pi)))
-        chain_1d = (np.power(np.clip(chain_wave, 0.0, 1.0), 6.0) * (paper_grain * 0.040 * flatbed_lowf_scale)).astype(np.float32)
-        fine_noise -= chain_1d[None, :]
+        # Laid/wove paper fiber orientation: "horizontal" (folio default), "vertical" (quarto), or "isotropic" (wove)
+        laid_orient = str(style.get("paper_laid_orientation") or "horizontal").strip().lower()
+        if laid_orient == "isotropic":
+            laid_h = max(24, height // 3)
+            laid_w = max(24, width // 3)
+            laid_fibers = _bilinear_upsample(
+                rng.standard_normal((laid_h, laid_w)).astype(np.float32),
+                height,
+                width,
+            )
+            fine_noise += laid_fibers * np.float32(paper_grain * 0.145 * flatbed_lowf_scale)
+        elif laid_orient == "vertical":
+            laid_h = max(20, height // 4)
+            laid_w = max(32, width // 2)
+            laid_fibers = _bilinear_upsample(
+                rng.standard_normal((laid_h, laid_w)).astype(np.float32),
+                height,
+                width,
+            )
+            fine_noise += laid_fibers * np.float32(paper_grain * 0.145 * flatbed_lowf_scale)
+            laid_period = float(rng.uniform(4.2, 7.6))
+            laid_phase = float(rng.uniform(0.0, 2.0 * np.pi))
+            x_idx = np.arange(width, dtype=np.float32)
+            n_ctrl = max(6, height // 180)
+            y_drift_ctrl = rng.standard_normal(n_ctrl).astype(np.float32) * np.float32(0.38)
+            y_phase = np.interp(
+                np.linspace(0.0, float(n_ctrl - 1), height, dtype=np.float32),
+                np.arange(n_ctrl, dtype=np.float32),
+                y_drift_ctrl,
+            ).astype(np.float32)
+            theta = np.float32(2.0 * np.pi / laid_period) * x_idx[None, :] + np.float32(laid_phase) + y_phase[:, None]
+            laid_wave = (
+                np.float32(0.78) * np.sin(theta)
+                + np.float32(0.22) * np.sin(np.float32(2.0) * theta + np.float32(0.7 * laid_phase))
+            )
+            laid_2d = (laid_wave * np.float32(paper_grain * 0.068 * (0.55 + 0.45 * flatbed_lowf_scale))).astype(np.float32)
+            fine_noise += laid_2d
+            chain_period = float(rng.uniform(40.0, 68.0))
+            y_idx = np.arange(height, dtype=np.float32)
+            chain_wave = np.cos(2.0 * np.pi * y_idx / chain_period + float(rng.uniform(0.0, 2.0 * np.pi)))
+            chain_1d = (np.power(np.clip(chain_wave, 0.0, 1.0), 6.0) * (paper_grain * 0.042 * flatbed_lowf_scale)).astype(np.float32)
+            fine_noise -= chain_1d[:, None]
+        else:
+            # Horizontal laid rag-fiber bundles (folio sheet)
+            laid_h = max(32, height // 2)
+            laid_w = max(20, width // 4)
+            laid_fibers = _bilinear_upsample(
+                rng.standard_normal((laid_h, laid_w)).astype(np.float32),
+                height,
+                width,
+            )
+            fine_noise += laid_fibers * np.float32(paper_grain * 0.148 * flatbed_lowf_scale)
+            # Balanced multi-harmonic horizontal laid-wire ribs with organic handmade phase jitter
+            laid_period = float(rng.uniform(4.2, 7.6))
+            laid_phase = float(rng.uniform(0.0, 2.0 * np.pi))
+            y_idx = np.arange(height, dtype=np.float32)
+            n_ctrl = max(6, width // 180)
+            x_drift_ctrl = rng.standard_normal(n_ctrl).astype(np.float32) * np.float32(0.38)
+            x_phase = np.interp(
+                np.linspace(0.0, float(n_ctrl - 1), width, dtype=np.float32),
+                np.arange(n_ctrl, dtype=np.float32),
+                x_drift_ctrl,
+            ).astype(np.float32)
+            theta = np.float32(2.0 * np.pi / laid_period) * y_idx[:, None] + np.float32(laid_phase) + x_phase[None, :]
+            laid_wave = (
+                np.float32(0.78) * np.sin(theta)
+                + np.float32(0.22) * np.sin(np.float32(2.0) * theta + np.float32(0.7 * laid_phase))
+            )
+            laid_2d = (laid_wave * np.float32(paper_grain * 0.070 * (0.55 + 0.45 * flatbed_lowf_scale))).astype(np.float32)
+            fine_noise += laid_2d
+            # Faint vertical chain-line ribs perpendicular to laid wires (damped in flatbed archival scan mode)
+            chain_period = float(rng.uniform(40.0, 68.0))
+            x_idx = np.arange(width, dtype=np.float32)
+            chain_wave = np.cos(2.0 * np.pi * x_idx / chain_period + float(rng.uniform(0.0, 2.0 * np.pi)))
+            chain_1d = (np.power(np.clip(chain_wave, 0.0, 1.0), 6.0) * (paper_grain * 0.042 * flatbed_lowf_scale)).astype(np.float32)
+            fine_noise -= chain_1d[None, :]
         # Medium-scale rag-paper fiber streaks (near-isotropic)
         fiber_h = max(16, height // 10)
         fiber_w = max(24, width // 8)
@@ -752,7 +795,7 @@ def make_manuscript_paper(
     # 11. Balanced 2-5 px isotropic cotton-fiber tooth (fills mid-to-HF spectrum cleanly without blur)
     if paper_mottle > 0.0 or paper_grain > 0.0:
         tooth_scale = float(min(paper_mottle, 0.25) * (0.55 + 0.45 * min(mottle_lum_scale, 1.0)))
-        tooth_amp = float(0.165 * tooth_scale + 0.105 * paper_grain)
+        tooth_amp = float(0.150 * tooth_scale + 0.092 * paper_grain)
         if tooth_amp > 1e-6:
             tooth_seed = (
                 int(round(float(page_rgb[0]) * 1_000_000.0))
@@ -779,7 +822,13 @@ def make_manuscript_paper(
                 height,
                 width,
             )
-            cotton_tooth = np.float32(0.46) * tooth_2px + np.float32(0.34) * tooth_3px + np.float32(0.20) * tooth_5px
+            tooth_1px = tooth_rng.standard_normal((height, width)).astype(np.float32)
+            cotton_tooth = (
+                np.float32(0.05) * tooth_1px
+                + np.float32(0.45) * tooth_2px
+                + np.float32(0.32) * tooth_3px
+                + np.float32(0.18) * tooth_5px
+            )
             cotton_tooth -= np.float32(cotton_tooth.mean())
             img += (cotton_tooth * np.float32(tooth_amp))[:, :, None]
 
