@@ -2137,25 +2137,25 @@ def resolve_page_and_expressive_profile(
         and not dense_archival
         and archival_layout is None
     ):
-        # Round 4: Full dark-ink coverage (ink_frac 12% -> 16-19%, color_g_q10 -> dark ink, michelson >= 0.25),
-        # organic multi-bar strip cadence (Tier-3), and quarto/wove paper orientation.
+        # Round 5: Isotropic rag paper (fixes 90-deg FFT aniso), calibrated macro illum (~0.014),
+        # full dark-ink mass (16-18%) & subtle pen-lift micro-specks for realistic CC area IQR.
         ss_raw = float(resolved.get("stroke_scale", st.get("stroke_scale", 1.0)))
-        if ss_raw < 1.25:
-            ss_new = 1.38 + 0.36 * _u01("r4_ss", name, raw_era)
+        if ss_raw < 1.30:
+            ss_new = 1.44 + 0.36 * _u01("r5_ss", name, raw_era)
         else:
-            ss_new = min(1.86, ss_raw * 1.18)
+            ss_new = min(1.90, ss_raw * 1.18)
         resolved["stroke_scale"] = round(float(ss_new), 4)
 
         nh_sc = float(resolved.get("notehead_scale", st.get("notehead_scale", 1.0)))
         resolved["notehead_scale"] = round(
-            float(np.clip(nh_sc if nh_sc >= 1.12 else (1.12 + 0.18 * _u01("r4_nhs", name, raw_era)), 1.12, 1.35)), 4
+            float(np.clip(nh_sc if nh_sc >= 1.14 else (1.14 + 0.18 * _u01("r5_nhs", name, raw_era)), 1.14, 1.36)), 4
         )
 
         nh_asp = float(resolved.get("notehead_aspect", st.get("notehead_aspect", 1.0)))
         resolved["notehead_aspect"] = round(float(np.clip(nh_asp, 0.80, 1.22)), 4)
 
         nh_fd = float(resolved.get("notehead_fill_density", st.get("notehead_fill_density", 1.0)))
-        resolved["notehead_fill_density"] = round(float(max(1.14, min(1.38, nh_fd))), 4)
+        resolved["notehead_fill_density"] = round(float(max(1.16, min(1.40, nh_fd))), 4)
 
         nh_arch = str(resolved.get("notehead_archetype") or st.get("notehead_archetype") or "").strip().lower()
         if nh_arch == "hairline_dash":
@@ -2163,14 +2163,14 @@ def resolve_page_and_expressive_profile(
 
         bm_sc = resolved.get("beam_thickness_scale", st.get("beam_thickness_scale"))
         if bm_sc is None:
-            resolved["beam_thickness_scale"] = round(float(1.28 + 0.22 * _u01("r4_bm", name, raw_era)), 4)
+            resolved["beam_thickness_scale"] = round(float(1.34 + 0.24 * _u01("r5_bm", name, raw_era)), 4)
         else:
-            resolved["beam_thickness_scale"] = round(float(np.clip(max(float(bm_sc), 1.26), 1.26, 1.56)), 4)
+            resolved["beam_thickness_scale"] = round(float(np.clip(max(float(bm_sc), 1.32), 1.32, 1.62)), 4)
 
-        # Broad rastrum / hand-ruled staff lines (~2.1-2.9 px at sp=10-11, major dark-ink area contributor)
+        # Broad rastrum / hand-ruled staff lines (~2.2-3.0 px at sp=10-11, major dark-ink area contributor)
         slw_cur = resolved.get("staff_line_width_ratio", st.get("staff_line_width_ratio"))
-        if slw_cur is None or float(slw_cur) < 0.155:
-            resolved["staff_line_width_ratio"] = round(float(0.155 + 0.040 * _u01("r4_slw", name, raw_era)), 4)
+        if slw_cur is None or float(slw_cur) < 0.165:
+            resolved["staff_line_width_ratio"] = round(float(0.165 + 0.040 * _u01("r5_slw", name, raw_era)), 4)
 
         # True dark iron-gall / carbon ink cores (michelson >= 0.26 while preserving sepia/blue hues)
         ink_raw = resolved.get("ink_rgb", st.get("ink_rgb"))
@@ -2221,10 +2221,10 @@ def resolve_page_and_expressive_profile(
         if feath_cur <= 0.55:
             resolved["ink_feather"] = round(float(np.clip(max(feath_cur, feath_floor), 0.06, 0.15)), 4)
 
-        # Gentle macro illumination gradient on archival/paper sheets (stays within [0.020, 0.045])
+        # Gentle macro illumination gradient on archival/paper sheets (eased ~25% to hit bg_lowfreq_grad_mag ~0.014)
         if resolved.get("paper_illum_grad") is None and st.get("paper_illum_grad") is None:
             resolved["paper_illum_grad"] = round(
-                float(0.022 + 0.021 * _u01("r1_illum", name, raw_era)), 4
+                float(0.016 + 0.016 * _u01("r5_illum", name, raw_era)), 4
             )
 
         # Subtle isotropic paper-tooth grain & mid-frequency rag mottling floor on clean pages (lifts fft_ring3)
@@ -2242,13 +2242,17 @@ def resolve_page_and_expressive_profile(
                 if bt_cur < 0.085:
                     resolved["bleed_through"] = round(float(0.085 + 0.055 * _u01("r4_bt", name, raw_era)), 4)
 
-        # Historically authentic paper fiber orientation (stronger vertical/isotropic balance to hit bg_fft_hv_aniso ~0.82)
+        # Predominantly isotropic cotton-rag paper (eliminates 90-deg 2D-FFT vertical-stripe aniso spike)
         if not dense_archival and archival_layout is None and resolved.get("paper_laid_orientation") is None and st.get("paper_laid_orientation") is None:
-            u_lo = _u01("r4_laid_orient", name, raw_era)
-            if era in ("renaissance", "baroque", "classical", "romantic", "impressionist"):
-                resolved["paper_laid_orientation"] = "vertical" if u_lo < 0.65 else ("isotropic" if u_lo < 0.94 else "horizontal")
+            u_lo = _u01("r5_laid_orient", name, raw_era)
+            if era in ("renaissance", "baroque", "classical"):
+                resolved["paper_laid_orientation"] = "isotropic" if u_lo < 0.85 else "horizontal"
             else:
-                resolved["paper_laid_orientation"] = "isotropic" if u_lo < 0.65 else ("vertical" if u_lo < 0.95 else "horizontal")
+                resolved["paper_laid_orientation"] = "isotropic"
+
+        # Subtle pen-lift / quill micro-spatter specks (1-2.5 px, <=0.015% area, ZERO GT confusion; widens cc_area_log_iqr)
+        if resolved.get("ink_spatter_specks") is None and st.get("ink_spatter_specks") is None:
+            resolved["ink_spatter_specks"] = int(45 + 95 * _u01("r5_spatter", name, raw_era))
 
         # Organic multi-bar strip cadence (Tier-3 SystemStripCNN: width jitter, end-of-line cram, stem/phrase variance)
         bwv_cur = float(resolved.get("bar_width_var", st.get("bar_width_var", 0.12)))

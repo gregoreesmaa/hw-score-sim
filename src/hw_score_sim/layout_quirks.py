@@ -839,6 +839,28 @@ def make_manuscript_paper(
             cotton_tooth -= np.float32(cotton_tooth.mean())
             img += (cotton_tooth * np.float32(tooth_amp))[:, :, None]
 
+    # 12. Optional subtle quill/pen-lift micro ink-spatter specks (1-2.5 px, <=0.015% area, GT-safe)
+    n_spatter = int(np.clip(style.get("ink_spatter_specks", 0) or 0, 0, 200))
+    if n_spatter > 0 and height >= 64 and width >= 64:
+        yy_s, xx_s = np.ogrid[:height, :width]
+        for _ in range(n_spatter):
+            cy = float(rng.uniform(height * 0.04, height * 0.96))
+            cx = float(rng.uniform(width * 0.04, width * 0.96))
+            rad = float(rng.uniform(0.65, 1.85))
+            alpha_s = float(rng.uniform(0.32, 0.78))
+            y0 = max(0, int(cy - rad - 1.5))
+            y1 = min(height, int(cy + rad + 2.0))
+            x0 = max(0, int(cx - rad - 1.5))
+            x1 = min(width, int(cx + rad + 2.0))
+            if y1 <= y0 or x1 <= x0:
+                continue
+            d2 = (yy_s[y0:y1, :] - cy) ** 2 + (xx_s[:, x0:x1] - cx) ** 2
+            mask = np.clip(1.0 - d2 / (rad * rad + 1e-6), 0.0, 1.0).astype(np.float32) * np.float32(alpha_s)
+            img[y0:y1, x0:x1, :] = (
+                img[y0:y1, x0:x1, :] * (np.float32(1.0) - mask[:, :, None])
+                + ink_rgb[None, None, :] * mask[:, :, None]
+            )
+
     return np.clip(img, 0.0, 1.0).astype(np.float32, copy=False)
 
 
