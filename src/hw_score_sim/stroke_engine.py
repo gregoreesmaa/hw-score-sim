@@ -1700,8 +1700,8 @@ def draw_filled_blob(
         # Start near top-right or bottom-left (typical handwritten pen landing).
         start_phi = float(rng.uniform(-0.35, 0.45))
         if _h_rng is not None:
-            # Round 53: per-notehead hollow-loop start-angle variation (±24 deg around perimeter)
-            start_phi += math.radians(float(_h_rng.uniform(-24.0, 24.0)))
+            # Round 53/54: per-notehead hollow-loop start-angle variation (±14 deg around perimeter)
+            start_phi += math.radians(float(_h_rng.uniform(-14.0, 14.0)))
             if float(_h_rng.random()) < 0.45:
                 start_phi += math.pi  # alternate top-right vs bottom-left landing
         if gap_rad > 1e-4:

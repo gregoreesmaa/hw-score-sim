@@ -631,7 +631,7 @@ def layout_score_pages(
                     ^ 0x53AA91
                 ) & 0x7FFFFFFF
                 _rm_rng = np.random.default_rng(_rm_seed)
-                _rm_mult = float(_rm_rng.uniform(0.988, 1.012))
+                _rm_mult = float(_rm_rng.uniform(0.994, 1.006))
                 x_right_sys = min(float(page_w) - 10.0, x_left + (x_right - x_left) * _rm_mult)
             avail_w = max(sp * 8.0, x_right_sys - x_left)
             for w in weights:
@@ -3104,6 +3104,22 @@ def render_score_handwritten(
         ruling_mode = str(style.get("staff_ruling_mode") or "independent_lines").strip().lower()
         use_rastrum = (ruling_mode != "independent_lines") or (float(style.get("rastrum_wobble", 0.0)) > 0.0)
         staff_lw_ratio = float(np.clip(style.get("staff_line_width_ratio", 0.085), 0.045, 0.225))
+        # Round 54: subtle per-system staff-line density/weight micro-drift
+        # (±8% on historical rastrum/archival staves, ±4% print-density drift on modern pre-printed staves; 0.0 tablet)
+        if (
+            not clean_paper
+            and not is_tablet_stylus
+            and not bool(style.get("dense_archival", False))
+            and not bool(style.get("hairline_ink_mode"))
+        ):
+            _slw_seed = (
+                int(seed) * 2654435761
+                ^ (int(sys_lay.system_index) * 73856093)
+                ^ 0x5457AF
+            ) & 0x7FFFFFFF
+            _slw_rng = np.random.default_rng(_slw_seed)
+            _slw_span = 0.085 if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4 else 0.042
+            staff_lw_ratio = float(np.clip(staff_lw_ratio * float(_slw_rng.uniform(1.0 - _slw_span, 1.0 + _slw_span)), 0.045, 0.225))
         # Shared system-level baseline tilt/bow applied across all staves in this system
         # (+ small per-staff residual ±0.15 deg, ±1.5 px), keeping st_lay.ctrl_pts exact.
         use_shared_sys_curve = (
@@ -3891,14 +3907,14 @@ def render_score_handwritten(
                             return ink_rgb, 1.0
                         _ux = float(np.clip((x_pos - float(st_lay.x_left)) / _st_x_span, 0.0, 1.0))
                         _dr = float(np.clip(
-                            0.11 * math.sin(2.0 * math.pi * _ux * _sw_f1 + _sw_p1)
-                            + 0.07 * math.cos(2.0 * math.pi * _ux * _sw_f2 + _sw_p2)
-                            + 0.07 * _sw_sys,
-                            -0.18,
-                            0.18,
+                            0.13 * math.sin(2.0 * math.pi * _ux * _sw_f1 + _sw_p1)
+                            + 0.08 * math.cos(2.0 * math.pi * _ux * _sw_f2 + _sw_p2)
+                            + 0.08 * _sw_sys,
+                            -0.22,
+                            0.22,
                         ))
-                        _pr = float(np.clip(1.0 + _dr * 0.72, 0.86, 1.15))
-                        _ia = float(np.clip(_dr * 0.68, -0.14, 0.14))
+                        _pr = float(np.clip(1.0 + _dr * 0.78, 0.84, 1.18))
+                        _ia = float(np.clip(_dr * 0.76, -0.17, 0.17))
                         if _ia < 0.0:
                             _td = abs(_ia)
                             _c = tuple(
