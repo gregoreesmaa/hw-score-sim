@@ -941,8 +941,23 @@ def draw_articulation_variant(
             for p in (t_v, t_h, r_p):
                 draw_calligraphic_polyline(canvas, p, color_rgb, w * 1.05, style, kind="articulation")
             if arch in ("romantic_expressive_trill", "heavy_jazz_marker"):
-                wx = np.linspace(cx + sp * 0.48, cx + sp * 2.15, 11)
-                wy = cy - sp * 0.05 + np.where(np.arange(11) % 2 == 0, -0.16, 0.16) * sp
+                n_w = 11
+                if ac_clef > 1e-4:
+                    steps_w = rng.uniform(1.0 - 0.22 * ac_clef, 1.0 + 0.22 * ac_clef, size=n_w - 1)
+                    cum_w = np.concatenate(([0.0], np.cumsum(steps_w)))
+                    wx = cx + sp * 0.48 + (sp * 1.67) * (cum_w / max(1e-6, cum_w[-1]))
+                    amp_w = rng.uniform(1.0 - 0.22 * ac_clef, 1.0 + 0.22 * ac_clef, size=n_w)
+                    drift_w = np.linspace(0.0, float(rng.uniform(-0.10, 0.10)) * sp * ac_clef, n_w)
+                    wy = cy - sp * 0.05 + drift_w + np.where(np.arange(n_w) % 2 == 0, -0.16, 0.16) * sp * amp_w
+                elif m_jit > 1e-4:
+                    steps_w = rng.uniform(0.90, 1.10, size=n_w - 1)
+                    cum_w = np.concatenate(([0.0], np.cumsum(steps_w)))
+                    wx = cx + sp * 0.48 + (sp * 1.67) * (cum_w / max(1e-6, cum_w[-1]))
+                    amp_w = rng.uniform(0.90, 1.10, size=n_w)
+                    wy = cy - sp * 0.05 + np.where(np.arange(n_w) % 2 == 0, -0.16, 0.16) * sp * amp_w
+                else:
+                    wx = np.linspace(cx + sp * 0.48, cx + sp * 2.15, n_w)
+                    wy = cy - sp * 0.05 + np.where(np.arange(n_w) % 2 == 0, -0.16, 0.16) * sp
                 draw_calligraphic_polyline(canvas, np.column_stack((wx, wy)), color_rgb, w * 0.90, style, kind="articulation")
     elif art == "tremolo" or art.startswith("tremolo-") or art.startswith("tremolo_"):
         n_slashes = 3
@@ -953,9 +968,19 @@ def draw_articulation_variant(
         sw = max(1.2, sp * 0.22 * (1.25 if arch == "heavy_jazz_marker" else 1.0))
         hw, hh = sp * 0.48, sp * 0.22
         for k in range(n_slashes):
-            yk = y_start + k * step_y
+            yk = y_start + k * step_y + (float(rng.uniform(-0.05, 0.05)) * sp * ac_clef if ac_clef > 1e-4 else 0.0)
             pts = np.array([[cx - hw, yk + hh], [cx + hw, yk - hh]], dtype=np.float64)
-            draw_calligraphic_polyline(canvas, pts, color_rgb, sw, style, kind="articulation")
+            if ac_clef > 1e-4:
+                tr_ang = math.radians(float(rng.uniform(-6.0, 6.0)) * ac_clef)
+                pts = _rot_about(pts, cx, yk, tr_ang)
+                sw_k = sw * (1.0 + float(rng.uniform(-0.14, 0.14)) * ac_clef)
+            elif m_jit > 1e-4:
+                tr_ang = math.radians(float(rng.uniform(-4.5, 4.5)) * min(1.0, m_jit / 3.0))
+                pts = _rot_about(pts, cx, yk, tr_ang)
+                sw_k = sw
+            else:
+                sw_k = sw
+            draw_calligraphic_polyline(canvas, pts, color_rgb, sw_k, style, kind="articulation")
 
 
 # ---------------------------------------------------------------------------
@@ -1082,29 +1107,37 @@ def draw_grace_slash_variant(
     archetype: Optional[str] = None,
 ) -> None:
     arch = archetype or resolve_expressive_archetype(style, "grace_slash_archetype")
-    w = max(0.85, eff_sp * (0.20 if arch == "double_thick_jazz_cut" else 0.14))
-    j = float(rng.normal(0.0, 0.04 * eff_sp))
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    g_sc = (1.0 + float(rng.uniform(-0.10, 0.10)) * ac_clef) if ac_clef > 1e-4 else 1.0
+    eff_s = eff_sp * g_sc
+    w = max(0.85, eff_s * (0.20 if arch == "double_thick_jazz_cut" else 0.14))
+    j = float(rng.normal(0.0, 0.04 * eff_s))
     if arch == "steep_whip_slash":
         pts = _eval_quad(
-            np.array([stem_x - eff_sp * 0.55, sy_mid + eff_sp * 0.95 + j]),
-            np.array([stem_x + eff_sp * 0.10, sy_mid]),
-            np.array([stem_x + eff_sp * 0.65, sy_mid - eff_sp * 0.85 - j]),
+            np.array([stem_x - eff_s * 0.55, sy_mid + eff_s * 0.95 + j]),
+            np.array([stem_x + eff_s * 0.10, sy_mid]),
+            np.array([stem_x + eff_s * 0.65, sy_mid - eff_s * 0.85 - j]),
             10,
         )
     elif arch == "horizontal_crossbar":
-        pts = np.array([[stem_x - eff_sp * 0.80, sy_mid + eff_sp * 0.12 + j], [stem_x + eff_sp * 0.85, sy_mid - eff_sp * 0.10 - j]], dtype=np.float64)
+        pts = np.array([[stem_x - eff_s * 0.80, sy_mid + eff_s * 0.12 + j], [stem_x + eff_s * 0.85, sy_mid - eff_s * 0.10 - j]], dtype=np.float64)
     elif arch == "curved_hook_cut":
         pts = _eval_quad(
-            np.array([stem_x - eff_sp * 0.72, sy_mid + eff_sp * 0.58 + j]),
-            np.array([stem_x - eff_sp * 0.08, sy_mid - eff_sp * 0.35]),
-            np.array([stem_x + eff_sp * 0.90, sy_mid - eff_sp * 0.45 - j]),
+            np.array([stem_x - eff_s * 0.72, sy_mid + eff_s * 0.58 + j]),
+            np.array([stem_x - eff_s * 0.08, sy_mid - eff_s * 0.35]),
+            np.array([stem_x + eff_s * 0.90, sy_mid - eff_s * 0.45 - j]),
             12,
         )
     else:
-        pts = np.array([[stem_x - eff_sp * 0.75, sy_mid + eff_sp * 0.65 + j], [stem_x + eff_sp * 0.85, sy_mid - eff_sp * 0.55 - j]], dtype=np.float64)
+        pts = np.array([[stem_x - eff_s * 0.75, sy_mid + eff_s * 0.65 + j], [stem_x + eff_s * 0.85, sy_mid - eff_s * 0.55 - j]], dtype=np.float64)
+    if ac_clef > 1e-4:
+        pts = _rot_about(pts, stem_x, sy_mid, math.radians(float(rng.uniform(-8.0, 8.0)) * ac_clef))
+    elif m_jit > 1e-4:
+        pts = _rot_about(pts, stem_x, sy_mid, math.radians(float(rng.uniform(-5.0, 5.0)) * min(1.0, m_jit / 3.0)))
     draw_calligraphic_polyline(canvas, pts, color_rgb, w, style, kind="stem")
     if arch == "double_thick_jazz_cut":
-        draw_calligraphic_polyline(canvas, pts + [0.0, eff_sp * 0.12], color_rgb, w * 0.75, style, kind="stem")
+        draw_calligraphic_polyline(canvas, pts + [0.0, eff_s * 0.12], color_rgb, w * 0.75, style, kind="stem")
 
 
 def draw_arpeggio_variant(
@@ -1113,21 +1146,45 @@ def draw_arpeggio_variant(
     archetype: Optional[str] = None,
 ) -> None:
     arch = archetype or resolve_expressive_archetype(style, "arpeggio_archetype")
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
     h = max(sp * 1.2, abs(y_bot - y_top))
     w = max(0.95, sp * 0.14)
+    ym = 0.5 * (y_top + y_bot)
+    arp_tilt = (
+        math.radians(float(rng.uniform(-4.5, 4.5)) * ac_clef)
+        if ac_clef > 1e-4
+        else (math.radians(float(rng.uniform(-3.5, 3.5)) * min(1.0, m_jit / 3.0)) if m_jit > 1e-4 else 0.0)
+    )
     if arch == "bracket_non_arp_roll":
-        pts = _eval_quad(np.array([x + sp * 0.22, y_top]), np.array([x - sp * 0.35, 0.5 * (y_top + y_bot)]), np.array([x + sp * 0.22, y_bot]), 16)
-        draw_calligraphic_polyline(canvas, pts, color_rgb, w * 1.1, style, kind="articulation")
+        pts = _eval_quad(np.array([x + sp * 0.22, y_top]), np.array([x - sp * 0.35, ym]), np.array([x + sp * 0.22, y_bot]), 16)
+        draw_calligraphic_polyline(canvas, _rot_about(pts, x, ym, arp_tilt), color_rgb, w * 1.1, style, kind="articulation")
         return
 
     n_cycles = max(3, int(round(h / (sp * 0.65))))
-    ys = np.linspace(y_top, y_bot, n_cycles * 4 + 1)
+    n_pts = n_cycles * 4 + 1
     amp = sp * 0.22 * float(rng.uniform(0.9, 1.12))
-    if arch == "sharp_zigzag_sawtooth":
-        xs = x + amp * np.where(np.arange(len(ys)) % 2 == 0, -1.0, 1.0)
+    if ac_clef > 1e-4:
+        # Round 24A (Historical-ONLY): irregular per-cycle wavelength & amplitude undulation
+        dy_steps = rng.uniform(1.0 - 0.20 * ac_clef, 1.0 + 0.20 * ac_clef, size=n_pts - 1)
+        cum_y = np.concatenate(([0.0], np.cumsum(dy_steps)))
+        ys = y_top + (y_bot - y_top) * (cum_y / max(1e-6, cum_y[-1]))
+        amp_mod = rng.uniform(1.0 - 0.22 * ac_clef, 1.0 + 0.22 * ac_clef, size=n_pts)
+    elif m_jit > 1e-4:
+        dy_steps = rng.uniform(0.90, 1.10, size=n_pts - 1)
+        cum_y = np.concatenate(([0.0], np.cumsum(dy_steps)))
+        ys = y_top + (y_bot - y_top) * (cum_y / max(1e-6, cum_y[-1]))
+        amp_mod = rng.uniform(0.90, 1.10, size=n_pts)
     else:
-        xs = x + amp * np.sin(np.linspace(0.0, n_cycles * 2.0 * math.pi, len(ys)))
-    draw_calligraphic_polyline(canvas, np.column_stack((xs, ys)), color_rgb, w, style, kind="articulation")
+        ys = np.linspace(y_top, y_bot, n_pts)
+        amp_mod = np.ones(n_pts, dtype=np.float64)
+
+    if arch == "sharp_zigzag_sawtooth":
+        xs = x + amp * amp_mod * np.where(np.arange(n_pts) % 2 == 0, -1.0, 1.0)
+    else:
+        xs = x + amp * amp_mod * np.sin(np.linspace(0.0, n_cycles * 2.0 * math.pi, n_pts))
+    arp_pts = _rot_about(np.column_stack((xs, ys)), x, ym, arp_tilt)
+    draw_calligraphic_polyline(canvas, arp_pts, color_rgb, w, style, kind="articulation")
 
     if arch == "up_arrow_arpeggio":
         aw = sp * 0.28

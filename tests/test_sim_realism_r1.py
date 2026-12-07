@@ -226,12 +226,26 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
 
     # Round 23A/23B: key-signature cadence & volta bracket deterministic response
     from hw_score_sim.structural_glyphs import draw_keysig_variant
+    from hw_score_sim.expressive_glyphs import draw_arpeggio_variant, draw_grace_slash_variant
     ck1 = StrokeCanvas(180, 100, (0.96, 0.95, 0.93), rng=np.random.default_rng(11))
     ck0 = StrokeCanvas(180, 100, (0.96, 0.95, 0.93), rng=np.random.default_rng(11))
     yl = [30.0 + i * 10.0 for i in range(5)]
     draw_keysig_variant(ck1, 30.0, yl, 10.0, 3, "G", "classic_neat", {"archival_clef_calligraphy": 0.85}, np.random.default_rng(11))
     draw_keysig_variant(ck0, 30.0, yl, 10.0, 3, "G", "classic_neat", {}, np.random.default_rng(11))
     assert not np.array_equal(ck1.buf, ck0.buf)
+
+    # Round 24A/24B: irregular arpeggio wave & grace slash deterministic response
+    ca1 = StrokeCanvas(80, 140, (0.96, 0.95, 0.93), rng=np.random.default_rng(12))
+    ca0 = StrokeCanvas(80, 140, (0.96, 0.95, 0.93), rng=np.random.default_rng(12))
+    draw_arpeggio_variant(ca1, 40.0, 20.0, 120.0, 12.0, (0.08, 0.06, 0.04), {"archival_clef_calligraphy": 0.85}, np.random.default_rng(12), archetype="classic_wavy_roll")
+    draw_arpeggio_variant(ca0, 40.0, 20.0, 120.0, 12.0, (0.08, 0.06, 0.04), {}, np.random.default_rng(12), archetype="classic_wavy_roll")
+    assert not np.array_equal(ca1.buf, ca0.buf)
+
+    cg1 = StrokeCanvas(80, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(13))
+    cg0 = StrokeCanvas(80, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(13))
+    draw_grace_slash_variant(cg1, 40.0, 40.0, 10.0, (0.08, 0.06, 0.04), {"archival_clef_calligraphy": 0.85}, np.random.default_rng(13))
+    draw_grace_slash_variant(cg0, 40.0, 40.0, 10.0, (0.08, 0.06, 0.04), {}, np.random.default_rng(13))
+    assert not np.array_equal(cg1.buf, cg0.buf)
 
 
 def test_paper_macro_illum_and_bright_white_preserved() -> None:
