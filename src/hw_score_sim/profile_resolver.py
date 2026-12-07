@@ -2222,10 +2222,10 @@ def resolve_page_and_expressive_profile(
         else:
             resolved["beam_thickness_scale"] = round(float(np.clip(max(float(bm_sc), 1.40), 1.40, 1.70)), 4)
 
-        # Broad rastrum / hand-ruled staff lines (compensates subtle micro-gap modulation -> lifts ink_frac >= 15%)
+        # Broad rastrum / hand-ruled staff lines (compensates subtle micro-gap modulation -> lifts ink_frac & color_g_q10)
         slw_cur = resolved.get("staff_line_width_ratio", st.get("staff_line_width_ratio"))
-        if slw_cur is None or float(slw_cur) < 0.182:
-            resolved["staff_line_width_ratio"] = round(float(0.182 + 0.036 * _u01("r8_slw", name, raw_era)), 4)
+        if slw_cur is None or float(slw_cur) < 0.195:
+            resolved["staff_line_width_ratio"] = round(float(0.195 + 0.040 * _u01("r26_slw", name, raw_era)), 4)
 
         # Organic hand-ruled rastrum micro-wobble & folio staff curvature (breaks flat horizontal staff periodicity)
         rw_cur = float(resolved.get("rastrum_wobble", st.get("rastrum_wobble", 0.0)))
@@ -2238,25 +2238,25 @@ def resolve_page_and_expressive_profile(
         if spj_cur < 0.038:
             resolved["sp_jitter_frac"] = round(float(0.038 + 0.028 * _u01("r6_spj", name, raw_era)), 4)
 
-        # True dark iron-gall / carbon ink cores (deep core contrast -> lifts michelson & edge_acutance_95_50)
+        # True dark iron-gall / carbon ink cores (Round 26: deeper dynamic range -> lifts grad_mag_q75 & color_g_q10)
         ink_raw = resolved.get("ink_rgb", st.get("ink_rgb"))
-        eff_ink_lum = 0.08
+        eff_ink_lum = 0.06
         if isinstance(ink_raw, (list, tuple)) and len(ink_raw) >= 3:
             ir, ig, ib = float(ink_raw[0]), float(ink_raw[1]), float(ink_raw[2])
             ilum = 0.299 * ir + 0.587 * ig + 0.114 * ib
             ichroma = max(ir, ig, ib) - min(ir, ig, ib)
             is_vivid_color = ichroma >= 0.30 and ilum <= 0.30
-            if not is_vivid_color and ilum > 0.10:
+            if not is_vivid_color and ilum > 0.075:
                 is_sepia_ink = (ir - ib) > 0.05
                 tgt_lum = (
-                    (0.055 + 0.070 * _u01("r6_ilum", name, raw_era))
+                    (0.032 + 0.052 * _u01("r26_ilum", name, raw_era))
                     if is_sepia_ink
-                    else (0.025 + 0.065 * _u01("r6_ilum", name, raw_era))
+                    else (0.015 + 0.045 * _u01("r26_ilum", name, raw_era))
                 )
                 scale_i = tgt_lum / max(ilum, 1e-4)
-                nr = round(float(np.clip(ir * scale_i, 0.015, 0.32)), 4)
-                ng = round(float(np.clip(ig * scale_i, 0.015, 0.32)), 4)
-                nb = round(float(np.clip(ib * scale_i, 0.015, 0.32)), 4)
+                nr = round(float(np.clip(ir * scale_i, 0.012, 0.28)), 4)
+                ng = round(float(np.clip(ig * scale_i, 0.012, 0.28)), 4)
+                nb = round(float(np.clip(ib * scale_i, 0.012, 0.28)), 4)
                 resolved["ink_rgb"] = (nr, ng, nb)
                 eff_ink_lum = 0.299 * nr + 0.587 * ng + 0.114 * nb
             else:
@@ -2267,22 +2267,22 @@ def resolve_page_and_expressive_profile(
         if isinstance(st_ink_raw, (list, tuple)) and len(st_ink_raw) >= 3:
             sr, sg, sb = float(st_ink_raw[0]), float(st_ink_raw[1]), float(st_ink_raw[2])
             slum = 0.299 * sr + 0.587 * sg + 0.114 * sb
-            if slum > 0.28:
-                tgt_slum = max(eff_ink_lum + 0.11, 0.16 + 0.10 * _u01("r6_slum", name, raw_era))
+            if slum > 0.24:
+                tgt_slum = max(eff_ink_lum + 0.09, 0.13 + 0.09 * _u01("r26_slum", name, raw_era))
                 scale_s = tgt_slum / max(slum, 1e-4)
                 resolved["staff_ink_rgb"] = (
-                    round(float(np.clip(sr * scale_s, 0.08, 0.42)), 4),
-                    round(float(np.clip(sg * scale_s, 0.08, 0.42)), 4),
-                    round(float(np.clip(sb * scale_s, 0.08, 0.42)), 4),
+                    round(float(np.clip(sr * scale_s, 0.07, 0.36)), 4),
+                    round(float(np.clip(sg * scale_s, 0.07, 0.36)), 4),
+                    round(float(np.clip(sb * scale_s, 0.07, 0.36)), 4),
                 )
 
         drop_cur = float(resolved.get("ink_dropout", st.get("ink_dropout", 0.06)))
-        resolved["ink_dropout"] = round(float(min(drop_cur, 0.09)), 4)
-        op_cur = float(resolved.get("stroke_opacity", st.get("stroke_opacity", 0.96)))
-        resolved["stroke_opacity"] = round(float(max(op_cur, 0.96)), 4)
+        resolved["ink_dropout"] = round(float(min(drop_cur, 0.08)), 4)
+        op_cur = float(resolved.get("stroke_opacity", st.get("stroke_opacity", 0.98)))
+        resolved["stroke_opacity"] = round(float(max(op_cur, 0.98)), 4)
 
-        # Round 25A (Historical-ONLY): calibrated nib-edge contrast (0.32-0.52 lifts grad_mag_q75 without
-        # DINOv2 ringing) + tighter capillary feathering (0.04-0.10) + subtle oblique quill terminal hooks.
+        # Round 25A/26 (Historical-ONLY): calibrated nib-edge contrast (0.32-0.52) + tighter feathering
+        # + sparser oblique quill terminal hooks (0.20-0.42) + fine 2-4 px archival rag/scanner micro-grain.
         ec_cur = float(resolved.get("edge_crispness", st.get("edge_crispness", 0.0)))
         resolved["edge_crispness"] = round(float(np.clip(ec_cur if 0.32 <= ec_cur <= 0.52 else (0.32 + 0.20 * _u01("r25_ec", name, raw_era)), 0.32, 0.52)), 4)
         feath_floor = 0.05 if impl in ("quill", "fountain_pen", "felt_tip") else 0.04
@@ -2290,7 +2290,9 @@ def resolve_page_and_expressive_profile(
         if feath_cur <= 0.55:
             resolved["ink_feather"] = round(float(np.clip(max(feath_cur, feath_floor), 0.04, 0.10)), 4)
         if resolved.get("quill_terminal_hook") is None and st.get("quill_terminal_hook") is None:
-            resolved["quill_terminal_hook"] = round(float(0.45 + 0.35 * _u01("r25_qth", name, raw_era)), 4)
+            resolved["quill_terminal_hook"] = round(float(0.20 + 0.22 * _u01("r26_qth", name, raw_era)), 4)
+        if resolved.get("archival_micro_grain") is None and st.get("archival_micro_grain") is None:
+            resolved["archival_micro_grain"] = round(float(0.022 + 0.020 * _u01("r26_amg", name, raw_era)), 4)
 
         # Round 8/10A structural polish (Historical-ONLY): gentler dry-rastrum micro-gap [0.22, 0.36]
         # + broad-nib calligraphic taper + broad-nib clef/accidental quill calligraphy.

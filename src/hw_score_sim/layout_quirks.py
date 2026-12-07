@@ -193,6 +193,17 @@ def make_manuscript_paper(
             width,
         )
         fine_noise += fiber * np.float32(paper_grain * 0.11 * flatbed_lowf_scale)
+        # Round 26 (Historical-ONLY): isotropic 1-2 px archival cotton-rag / scanner micro-grain
+        # (lifts outer high-freq fft_ring3 & fine-scale Gabor std while remaining 100% GT-safe)
+        amg = float(np.clip(style.get("archival_micro_grain", 0.0) or 0.0, 0.0, 0.08))
+        if amg > 1e-4:
+            hf_1px = rng.standard_normal((height, width)).astype(np.float32)
+            hf_2px = _bilinear_upsample(
+                rng.standard_normal((max(16, height // 2), max(16, width // 2))).astype(np.float32),
+                height,
+                width,
+            )
+            fine_noise += hf_1px * np.float32(amg * 0.55) + hf_2px * np.float32(amg * 0.75)
         img += fine_noise[:, :, None]
 
     # 2. Subtle archival paper aging & mid-scale rag mottling (~16-24 px at 1024 px canonical scale)
