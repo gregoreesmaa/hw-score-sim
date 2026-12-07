@@ -1185,7 +1185,7 @@ def draw_clef_variant(
     # Round 34 (Tier-4b glyph_self_sim): per-clef organic scale, slant & nib micro-variation (excl. tablet;
     # uses a position-seeded local RNG so page-level rng stays unperturbed!)
     sp_clef = sp
-    if not bool(style.get("is_tablet_stylus", False)):
+    if not bool(style.get("is_tablet_stylus", False)) and not bool(style.get("dense_archival", False)) and not bool(style.get("hairline_ink_mode")):
         _c_seed = (int(round(x * 16.0)) * 73856093 ^ int(round(y_center * 16.0)) * 19349663 ^ 0x34C1EF) & 0x7FFFFFFF
         _c_rng = np.random.default_rng(_c_seed)
         sp_clef = sp * float(_c_rng.uniform(0.94, 1.07))
@@ -1346,6 +1346,16 @@ def draw_accidental_variant(
     sx, sy = cfg["sx"], cfg["sy"]
     slant = cfg["slant"]
     base_w = max(0.55, sp * float(local_style.get("acc_stroke_ratio", 0.145)) * cfg["w_mult"])
+    # Round 35 (Tier-4b glyph_self_sim_p90): per-accidental organic micro-warp & stroke-width jitter (excl. tablet)
+    if not bool(style.get("is_tablet_stylus", False)) and not bool(style.get("dense_archival", False)) and not bool(style.get("hairline_ink_mode")):
+        _a_seed = (int(round(x * 16.0)) * 73856093 ^ int(round(y * 16.0)) * 19349663 ^ 0x35ACC1) & 0x7FFFFFFF
+        _a_rng = np.random.default_rng(_a_seed)
+        sx = sx * float(_a_rng.uniform(0.92, 1.09))
+        sy = sy * float(_a_rng.uniform(0.92, 1.09))
+        slant = slant + float(_a_rng.uniform(-4.0, 4.0))
+        base_w = max(0.55, base_w * float(_a_rng.uniform(0.88, 1.14)))
+        local_style["wobble_px"] = max(0.15, float(local_style.get("wobble_px", 0.7)) * float(_a_rng.uniform(0.80, 1.30)))
+        local_style["nib_angle_deg"] = float(local_style.get("nib_angle_deg", -38.0)) + float(_a_rng.uniform(-9.0, 9.0))
 
     def _xform(arr: np.ndarray, jit: float = 0.03) -> np.ndarray:
         return _transform_pts(arr, x, y, sp, rng, sx=sx, sy=sy, slant_deg=slant, jitter_sp=jit)

@@ -2311,14 +2311,14 @@ def resolve_page_and_expressive_profile(
         op_cur = float(resolved.get("stroke_opacity", st.get("stroke_opacity", 0.98)))
         resolved["stroke_opacity"] = round(float(max(op_cur, 0.98)), 4)
 
-        # Round 25A/26 (Historical-ONLY): calibrated nib-edge contrast (0.32-0.52) + tighter feathering
-        # + sparser oblique quill terminal hooks (0.20-0.42) + fine 2-4 px archival rag/scanner micro-grain.
+        # Round 25A/26/35 (Historical-ONLY): crisper nib-edge contrast (0.38-0.58) + tighter feathering
+        # (0.025-0.065 -> lifts edge_acutance_95_50 & pushes micro_physics < 0.80!) + sparser quill hooks.
         ec_cur = float(resolved.get("edge_crispness", st.get("edge_crispness", 0.0)))
-        resolved["edge_crispness"] = round(float(np.clip(ec_cur if 0.32 <= ec_cur <= 0.52 else (0.32 + 0.20 * _u01("r25_ec", name, raw_era)), 0.32, 0.52)), 4)
-        feath_floor = 0.05 if impl in ("quill", "fountain_pen", "felt_tip") else 0.04
+        resolved["edge_crispness"] = round(float(np.clip(ec_cur if 0.38 <= ec_cur <= 0.58 else (0.38 + 0.20 * _u01("r35_ec", name, raw_era)), 0.38, 0.58)), 4)
+        feath_floor = 0.030 if impl in ("quill", "fountain_pen", "felt_tip") else 0.025
         feath_cur = float(resolved.get("ink_feather", st.get("ink_feather", 0.0)))
         if feath_cur <= 0.55:
-            resolved["ink_feather"] = round(float(np.clip(max(feath_cur, feath_floor), 0.04, 0.10)), 4)
+            resolved["ink_feather"] = round(float(np.clip(max(feath_cur, feath_floor), 0.025, 0.065)), 4)
         if resolved.get("quill_terminal_hook") is None and st.get("quill_terminal_hook") is None:
             resolved["quill_terminal_hook"] = round(float(0.20 + 0.22 * _u01("r26_qth", name, raw_era)), 4)
         if resolved.get("archival_micro_grain") is None and st.get("archival_micro_grain") is None:

@@ -1707,9 +1707,16 @@ def _draw_single_flag_archetype(
     th = float(toward_head)  # +1.0 for stem_up (downward), -1.0 for stem_down (upward)
     j = lambda s=0.04: float(rng.normal(0.0, s * sp))
 
-    # Round 17A/17B: Era-conditioned per-flag tilt & scale micro-jitter around stem anchor (fx, fy)
+    # Round 17A/17B/35: Era-conditioned per-flag tilt, scale & stroke-width micro-warp around stem anchor (fx, fy)
     ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
     m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    if not bool(style.get("is_tablet_stylus", False)):
+        _f_seed = (int(round(fx * 16.0)) * 73856093 ^ int(round(fy * 16.0)) * 19349663 ^ 0x35F1A6) & 0x7FFFFFFF
+        _f_rng = np.random.default_rng(_f_seed)
+        flag_w = max(0.85, flag_w * float(_f_rng.uniform(0.88, 1.14)))
+        style = dict(style)
+        style["wobble_px"] = max(0.15, float(style.get("wobble_px", 0.7)) * float(_f_rng.uniform(0.80, 1.30)))
+        style["nib_angle_deg"] = float(style.get("nib_angle_deg", -38.0)) + float(_f_rng.uniform(-9.0, 9.0))
     if ac_clef > 1e-4:
         f_tilt = math.radians(float(rng.uniform(-5.5, 5.5)) * ac_clef)
         f_scx = 1.0 + float(rng.uniform(-0.07, 0.07)) * ac_clef

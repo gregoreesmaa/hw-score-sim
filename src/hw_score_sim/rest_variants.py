@@ -1146,6 +1146,15 @@ def draw_pause_variant(
         The archetype name that was rendered.
     """
     pk = _PAUSE_KIND_ALIASES.get(str(pause_kind).strip().lower(), str(pause_kind).strip().lower())
+    # Round 35 (Tier-4b glyph_self_sim_p90): per-rest organic scale & stroke-width micro-warp (excl. tablet)
+    if not bool(style.get("is_tablet_stylus", False)) and not bool(style.get("dense_archival", False)) and not bool(style.get("hairline_ink_mode")):
+        _r_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x35AE57) & 0x7FFFFFFF
+        _r_rng = np.random.default_rng(_r_seed)
+        sp = sp * float(_r_rng.uniform(0.92, 1.09))
+        style = dict(style)
+        style["glyph_stroke_ratio"] = float(style.get("glyph_stroke_ratio", 0.19)) * float(_r_rng.uniform(0.88, 1.14))
+        style["wobble_px"] = max(0.15, float(style.get("wobble_px", 0.7)) * float(_r_rng.uniform(0.80, 1.30)))
+        style["nib_angle_deg"] = float(style.get("nib_angle_deg", -38.0)) + float(_r_rng.uniform(-9.0, 9.0))
 
     if pk == "quarter":
         if archetype is None:

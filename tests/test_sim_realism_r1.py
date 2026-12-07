@@ -41,8 +41,8 @@ def test_physical_ink_mass_and_capillary_floor() -> None:
     assert 1.20 <= bach["notehead_scale"] <= 1.42
     assert 0.80 <= bach["notehead_aspect"] <= 1.22
     assert bach["notehead_fill_density"] >= 1.20
-    assert 0.04 <= bach["ink_feather"] <= 0.10
-    assert 0.32 <= bach["edge_crispness"] <= 0.52
+    assert 0.025 <= bach["ink_feather"] <= 0.066
+    assert 0.38 <= bach["edge_crispness"] <= 0.59
     assert bach["rastrum_wobble"] >= 0.95
     assert 0.22 <= bach["staff_micro_gap_strength"] <= 0.36
     assert 0.58 <= bach["calligraphic_taper_strength"] <= 0.94
@@ -145,7 +145,7 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     assert 0.058 <= float(bach_res["archival_micro_grain"]) <= 0.086
     assert 0.22 <= float(bach_res["archival_ink_contrast_stretch"]) <= 0.40
     assert float(bach_res.get("archival_border_patina", 0.0) or 0.0) == 0.0
-    assert 0.32 <= float(bach_res["edge_crispness"]) <= 0.53
+    assert 0.38 <= float(bach_res["edge_crispness"]) <= 0.59
     assert float(bach_res.get("glyph_tilt_jitter_deg", 0.0) or 0.0) == 0.0
     assert float(bach_res.get("pencil_tooth_skip", 0.0) or 0.0) == 0.0
 
