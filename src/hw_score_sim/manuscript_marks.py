@@ -1443,6 +1443,172 @@ def _draw_non_text_rehearsal_marks(
                     )
 
 
+def _draw_gt_safe_scribe_micro_marks(
+    canvas: StrokeCanvas,
+    active_systems: Sequence[Any],
+    guard: SafeZoneGuard,
+    style: Dict[str, Any],
+    marks_out: List[Dict[str, Any]],
+) -> None:
+    """Round 42 (Wave 4 glyph_self_sim): GT-safe inter-staff handwritten micro-marks.
+
+    Draws strictly in SafeZoneGuard whitespace (>= 1.2 sp clearance from staves/notes):
+      1. GT-exact periodic handwritten measure numbers (layer="measure_numbers")
+      2. Strictly non-text open-branch scribe-ink performance micro-marks (up-bow V,
+         down-bow U, breath comma, caesura //, short open phrase bracket, turn tilde;
+         layer="scribe_micro_marks", text=None -> ZERO non-GT text leaks!).
+    Uses a position-seeded local RNG so page-level rng stays unperturbed.
+    """
+    if (
+        not active_systems
+        or bool(style.get("is_tablet_stylus", False))
+        or bool(style.get("dense_archival", False))
+        or bool(style.get("hairline_ink_mode"))
+    ):
+        return
+    st0 = active_systems[0].staves[0] if active_systems[0].staves else None
+    if st0 is None:
+        return
+    _mm_seed = (
+        int(round(float(st0.x_left) * 16.0)) * 73856093
+        ^ int(round(float(st0.y_center) * 16.0)) * 19349663
+        ^ (len(active_systems) * 83492791)
+        ^ 0x42C10E
+    ) & 0x7FFFFFFF
+    lrng = np.random.default_rng(_mm_seed)
+    ink_rgb = style.get("ink_rgb", (0.14, 0.12, 0.10))
+    is_hist = float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4
+    # Medium-conditioned stroke style: flat terminals on modern pens, tapered quill on historical
+    m_st = dict(style)
+    if is_hist:
+        m_st["taper_start"] = 0.16
+        m_st["taper_end"] = 0.22
+    else:
+        m_st["taper_start"] = 0.03
+        m_st["taper_end"] = 0.05
+
+    for sys_lay in active_systems:
+        if not sys_lay.staves or not sys_lay.bar_x_bounds:
+            continue
+        top_st = sys_lay.staves[0]
+        bot_st = sys_lay.staves[-1]
+        sp = float(top_st.sp)
+        lw = max(0.85, sp * float(lrng.uniform(0.10, 0.14)))
+
+        # 1. GT-exact handwritten measure numbers at system start & periodic interior barlines
+        for b_idx, (bx0, _bx1) in enumerate(sys_lay.bar_x_bounds):
+            if b_idx != 0 and (b_idx % 4 != 0 or float(lrng.random()) >= 0.62):
+                continue
+            if b_idx == 0 and float(lrng.random()) >= 0.78:
+                continue
+            mnum = str(sys_lay.measure_start + b_idx + 1)
+            mx = float(bx0) + sp * float(lrng.uniform(0.10, 0.35))
+            my = float(top_st.y_center) - sp * float(lrng.uniform(3.25, 3.65))
+            est_w = max(sp * 0.85, len(mnum) * sp * 0.64)
+            bbox = (mx - 0.25 * sp, my - 1.05 * sp, mx + est_w + 0.25 * sp, my + 0.25 * sp)
+            if guard.is_safe(*bbox):
+                _, b2 = draw_mark_text(
+                    canvas, mnum, mx, my, sp * float(lrng.uniform(0.80, 0.94)),
+                    ink_rgb, m_st, lrng, italic=bool(is_hist or float(lrng.random()) < 0.35),
+                )
+                guard.reserve(*bbox)
+                _log_mark(
+                    marks_out, layer="measure_numbers", persona="scribe", kind="measure_number",
+                    substyle="plain", bbox_xyxy=b2, tool="scribe_ink", color_rgb=ink_rgb, text=mnum,
+                    system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx,
+                    allow_non_gt_text=False,
+                )
+
+        # 2. Sparse non-text open-branch scribe-ink performance micro-marks (2-4 per system)
+        n_marks = int(lrng.integers(2, 5))
+        for _ in range(n_marks):
+            b_pick = int(lrng.integers(0, len(sys_lay.bar_x_bounds)))
+            bx0, bx1 = sys_lay.bar_x_bounds[b_pick]
+            if bx1 - bx0 < sp * 1.4:
+                continue
+            mx = float(bx0) + (float(bx1) - float(bx0)) * float(lrng.uniform(0.18, 0.84))
+            use_top = bool(float(lrng.random()) < 0.72)
+            if use_top:
+                my = float(top_st.y_center) - sp * float(lrng.uniform(3.55, 4.15))
+            else:
+                my = float(bot_st.y_center) + sp * float(lrng.uniform(3.45, 4.00))
+            kind_roll = int(lrng.integers(0, 6))
+            sx_m = float(lrng.uniform(0.85, 1.18))
+            sy_m = float(lrng.uniform(0.85, 1.18))
+            bbox = (mx - 0.85 * sp, my - 0.70 * sp, mx + 0.85 * sp, my + 0.65 * sp)
+            if not guard.is_safe(*bbox):
+                continue
+            if kind_roll == 0:
+                # Up-bow V
+                pts = np.array([
+                    [mx - 0.34 * sp * sx_m, my - 0.44 * sp * sy_m],
+                    [mx + float(lrng.uniform(-0.06, 0.06)) * sp, my + 0.36 * sp * sy_m],
+                    [mx + 0.34 * sp * sx_m, my - 0.46 * sp * sy_m],
+                ], dtype=np.float64)
+                draw_calligraphic_polyline(canvas, pts, ink_rgb, lw * 1.05, m_st, kind="annotation")
+                mk_kind = "scribe_up_bow"
+            elif kind_roll == 1:
+                # Down-bow U-arch
+                hw = 0.36 * sp * sx_m
+                hh = 0.38 * sp * sy_m
+                pts = np.array([
+                    [mx - hw, my + hh],
+                    [mx - hw, my - hh],
+                    [mx + hw, my - hh],
+                    [mx + hw, my + hh],
+                ], dtype=np.float64)
+                draw_calligraphic_polyline(canvas, pts, ink_rgb, lw * 1.05, m_st, kind="annotation")
+                draw_calligraphic_polyline(
+                    canvas, np.array([[mx - hw, my - hh], [mx + hw, my - hh]], dtype=np.float64),
+                    ink_rgb, lw * 1.75, m_st, kind="annotation",
+                )
+                mk_kind = "scribe_down_bow"
+            elif kind_roll == 2:
+                # Breath comma
+                pts = np.array([
+                    [mx + 0.14 * sp * sx_m, my - 0.24 * sp * sy_m],
+                    [mx + 0.02 * sp, my + 0.08 * sp],
+                    [mx - 0.16 * sp * sx_m, my + 0.32 * sp * sy_m],
+                ], dtype=np.float64)
+                draw_calligraphic_polyline(canvas, pts, ink_rgb, lw * 1.15, m_st, kind="annotation")
+                mk_kind = "scribe_breath_comma"
+            elif kind_roll == 3:
+                # Caesura //
+                for off in (-0.16, 0.16):
+                    pts = np.array([
+                        [mx + (off - 0.14) * sp * sx_m, my + 0.36 * sp * sy_m],
+                        [mx + (off + 0.16) * sp * sx_m, my - 0.38 * sp * sy_m],
+                    ], dtype=np.float64)
+                    draw_calligraphic_polyline(canvas, pts, ink_rgb, lw * 0.95, m_st, kind="annotation")
+                mk_kind = "scribe_caesura"
+            elif kind_roll == 4:
+                # Short open editorial phrase bracket
+                hw = 0.62 * sp * sx_m
+                hk = (0.30 if use_top else -0.30) * sp * sy_m
+                pts = np.array([
+                    [mx - hw, my + hk],
+                    [mx - hw, my],
+                    [mx + hw, my + float(lrng.uniform(-0.08, 0.08)) * sp],
+                    [mx + hw, my + hk],
+                ], dtype=np.float64)
+                draw_calligraphic_polyline(canvas, pts, ink_rgb, lw * 0.92, m_st, kind="annotation")
+                mk_kind = "scribe_phrase_bracket"
+            else:
+                # Calligraphic turn-tilde wave
+                xs_w = np.linspace(mx - 0.48 * sp * sx_m, mx + 0.48 * sp * sx_m, 9)
+                ys_w = my + 0.18 * sp * sy_m * np.sin(np.linspace(0.0, 2.0 * math.pi, 9))
+                pts = np.column_stack((xs_w, ys_w))
+                draw_calligraphic_polyline(canvas, pts, ink_rgb, lw * 1.05, m_st, kind="annotation")
+                mk_kind = "scribe_turn_tilde"
+            guard.reserve(*bbox)
+            _log_mark(
+                marks_out, layer="scribe_micro_marks", persona="scribe", kind=mk_kind,
+                bbox_xyxy=bbox, tool="scribe_ink", color_rgb=ink_rgb, text=None,
+                system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_pick,
+                allow_non_gt_text=False,
+            )
+
+
 def apply_post_notation_manuscript_marks(
     canvas: StrokeCanvas,
     systems: Sequence[Any],
@@ -1551,6 +1717,10 @@ def apply_post_notation_manuscript_marks(
                           substyle=mnum_style, bbox_xyxy=b2, tool="scribe_ink", color_rgb=ink_rgb, text=mnum,
                           system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx,
                           allow_non_gt_text=allow_non_gt_text)
+
+    # Layer 4b (Round 42 Wave 4): GT-safe periodic measure numbers & non-text scribe-ink micro-marks
+    if not clean_paper and active_systems:
+        _draw_gt_safe_scribe_micro_marks(canvas, active_systems, guard, style, marks_out)
 
     # Layer 2: Off-GT Cancellations (strictly on blank prerule staves or bottom unused space)
     scratch_prob = float(np.clip(style.get("scratch_out_prob", 0.0), 0.0, 1.0))

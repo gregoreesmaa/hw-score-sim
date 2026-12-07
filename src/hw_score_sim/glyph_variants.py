@@ -1404,6 +1404,30 @@ def draw_notehead(
             _st_t["taper_start"] = float(_nh_rng.uniform(0.02, 0.05))
             _st_t["taper_end"] = float(_nh_rng.uniform(0.03, 0.06))
 
+        _fast_run = float(style.get("_local_dx_sp", 3.0) or 3.0) <= 2.2
+        _bg_col = tuple(float(v) for v in np.asarray(getattr(canvas, "bg_rgb", (0.98, 0.97, 0.94)), dtype=np.float64).ravel()[:3])
+
+        def _maybe_dry_nib_notch() -> None:
+            # Round 42 (Wave 4): subtle 1-2px trailing-edge dry-nib sliver on ~32% of fast-run strokes
+            # (strictly outer trailing rim, NEVER center-hollow -> 100% solid/filled GT safety!).
+            if not _fast_run or float(_nh_rng.random()) >= 0.32:
+                return
+            _nsgn = 1.0 if float(_nh_rng.random()) < 0.5 else -1.0
+            _ny_off = float(_nh_rng.uniform(-0.18, 0.18)) * _ry_t
+            _n_pts = np.array([
+                [_nsgn * _rx_t * float(_nh_rng.uniform(0.44, 0.58)), _ny_off],
+                [_nsgn * _rx_t * float(_nh_rng.uniform(0.84, 1.02)), _ny_off + float(_nh_rng.uniform(-0.18, 0.18)) * _ry_t],
+            ], dtype=np.float64)
+            _n_st = dict(_st_t)
+            _n_st["ink_opacity"] = float(_nh_rng.uniform(0.55, 0.72))
+            _n_st["ink_pooling"] = 0.0
+            _n_st["ink_granulation"] = 0.0
+            _n_st["taper_start"] = 0.15
+            _n_st["taper_end"] = 0.05
+            draw_calligraphic_polyline(
+                canvas, _rot_pts(_n_pts, nx, ny, _rad_t), _bg_col, max(0.85, sp * float(_nh_rng.uniform(0.11, 0.16))), _n_st, kind="notehead_notch"
+            )
+
         if _u_top < _p_slash:
             # A. Smooth diagonal broad-nib slash / angled stroke (fill ~ 0.54-0.63, zero sharp corners)
             _bow = float(_nh_rng.uniform(-0.20, 0.20)) * _ry_t
@@ -1418,6 +1442,7 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_sl, _st_t, kind="notehead_slash", width_profile=_wp_sl
             )
+            _maybe_dry_nib_notch()
             return
         if _u_top < _p_tear:
             # B. Smooth asymmetric teardrop / comma-hook stroke (fuller head, crisp organic tail; fill ~ 0.56-0.65)
@@ -1433,6 +1458,7 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_td, _st_t, kind="notehead_teardrop", width_profile=_wp_td
             )
+            _maybe_dry_nib_notch()
             return
         if _u_top < _p_almond:
             # C. Smooth single-stroke calligraphic pinched S-almond (replaces sharp polygon rhomb; fill ~ 0.58-0.67)
@@ -1450,6 +1476,7 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_al, _st_t, kind="notehead_almond", width_profile=_wp_al
             )
+            _maybe_dry_nib_notch()
             return
         if _u_top < _p_cresc:
             # D. Quick smooth curved crescent / arched-dash stroke (fill ~ 0.52-0.62)
@@ -1465,6 +1492,7 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_cr, _st_t, kind="notehead_crescent", width_profile=_wp_cr
             )
+            _maybe_dry_nib_notch()
             return
 
     if arch == "heavy_wedge":
