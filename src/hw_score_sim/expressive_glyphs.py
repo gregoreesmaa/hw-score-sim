@@ -451,6 +451,15 @@ def draw_slur_variant(
             t_peak = float(rng.uniform(0.38, 0.62))
         elif m_jit > 1e-4:
             t_peak = float(rng.uniform(0.43, 0.57))
+        elif (
+            not bool(style.get("is_tablet_stylus", False))
+            and not bool(style.get("dense_archival", False))
+            and not bool(style.get("hairline_ink_mode"))
+        ):
+            # Round 50: natural asymmetric slur/tie apex on ALL non-tablet styles (never robotic t=0.50!)
+            _sl50_seed = (int(round(x0 * 16.0)) * 73856093 ^ int(round(x1 * 16.0)) * 19349663 ^ 0x50510A) & 0x7FFFFFFF
+            _sl50_rng = np.random.default_rng(_sl50_seed)
+            t_peak = float(_sl50_rng.uniform(0.38, 0.62))
         if abs(t_peak - 0.50) > 1e-5:
             delta_tp = t_peak - 0.50
             t1 = float(np.clip(0.28 + 0.85 * delta_tp, 0.14, 0.44))
@@ -594,8 +603,22 @@ def draw_time_sig_variant(
         sx = float(sx) * (1.0 + float(rng.uniform(-0.06, 0.06)) * ac_clef)
         sy = float(sy) * (1.0 + float(rng.uniform(-0.06, 0.06)) * ac_clef)
 
+    # Round 50: subtle per-instance time-signature slant, scale & vertical placement jitter on ALL non-tablet styles
+    _ts_dy = 0.0
+    if (
+        not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    ):
+        _ts_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x50715E) & 0x7FFFFFFF
+        _ts_rng = np.random.default_rng(_ts_seed)
+        slant = float(slant) + float(_ts_rng.uniform(-6.5, 6.5))
+        sx = float(sx) * float(_ts_rng.uniform(0.92, 1.09))
+        sy = float(sy) * float(_ts_rng.uniform(0.92, 1.09))
+        _ts_dy = float(_ts_rng.uniform(-0.08, 0.08)) * sp
+
     if use_c or use_cut:
-        _draw_ts_digit(canvas, "CUT" if use_cut else "C", cx, cy, sp * 1.15, color_rgb, style, rng, sx, sy, wm, slant, arch)
+        _draw_ts_digit(canvas, "CUT" if use_cut else "C", cx, cy + _ts_dy, sp * 1.15, color_rgb, style, rng, sx, sy, wm, slant, arch)
         return
 
     def _draw_num(s: str, x_c: float, y_c: float) -> None:
@@ -609,8 +632,8 @@ def draw_time_sig_variant(
                            color_rgb, style, rng, sx, sy, wm, slant, arch)
 
     x_shift = sp * 0.32 if arch == "staggered_diagonal_meter" else 0.0
-    _draw_num(num_s, cx - x_shift, cy - y_off_sp * sp)
-    _draw_num(den_s, cx + x_shift, cy + y_off_sp * sp)
+    _draw_num(num_s, cx - x_shift, cy - y_off_sp * sp + _ts_dy)
+    _draw_num(den_s, cx + x_shift, cy + y_off_sp * sp + _ts_dy)
 
     if arch == "slashed_fraction_bar":
         bar = np.array([[cx - sp * 0.78, cy + sp * 0.08], [cx + sp * 0.78, cy - sp * 0.08]], dtype=np.float64)
@@ -1320,24 +1343,45 @@ def draw_brace_variant(
     w_scale = float(np.clip(style.get("brace_width_scale", 1.0), 0.55, 1.90))
     w = max(1.1, sp * float(style.get("brace_stroke_ratio", 0.22))) * (0.75 + 0.25 * w_scale)
 
+    # Round 50: subtle per-system brace belly asymmetry & bracket serif-hook length/angle variation
+    _br_up_m, _br_lo_m = 1.0, 1.0
+    _br_wk_t, _br_wk_b = 1.0, 1.0
+    _br_wa_t, _br_wa_b = 0.0, 0.0
+    if (
+        not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    ):
+        _br_seed = (int(round(x * 16.0)) * 73856093 ^ int(round(y_top * 16.0)) * 19349663 ^ 0x50B4AC) & 0x7FFFFFFF
+        _br_rng = np.random.default_rng(_br_seed)
+        _br_up_m = float(_br_rng.uniform(0.89, 1.12))
+        _br_lo_m = float(_br_rng.uniform(0.89, 1.12))
+        _br_wk_t = float(_br_rng.uniform(0.88, 1.14))
+        _br_wk_b = float(_br_rng.uniform(0.88, 1.14))
+        _br_wa_t = float(_br_rng.uniform(-0.09, 0.09)) * sp
+        _br_wa_b = float(_br_rng.uniform(-0.09, 0.09)) * sp
+        ym = ym + float(_br_rng.uniform(-0.04, 0.04)) * h
+
     if arch == "straight_square_bracket":
         bx, wing = x - sp * 0.25, sp * 0.82 * w_scale
         draw_calligraphic_polyline(canvas, np.array([[bx, y_top - 0.1 * sp], [bx, y_bot + 0.1 * sp]], dtype=np.float64), color_rgb, w * 1.4, style, kind="brace")
-        draw_calligraphic_polyline(canvas, np.array([[bx, y_top - 0.1 * sp], [bx + wing, y_top - 0.42 * sp]], dtype=np.float64), color_rgb, w, style, kind="brace")
-        draw_calligraphic_polyline(canvas, np.array([[bx, y_bot + 0.1 * sp], [bx + wing, y_bot + 0.42 * sp]], dtype=np.float64), color_rgb, w, style, kind="brace")
+        draw_calligraphic_polyline(canvas, np.array([[bx, y_top - 0.1 * sp], [bx + wing * _br_wk_t, y_top - 0.42 * sp + _br_wa_t]], dtype=np.float64), color_rgb, w, style, kind="brace")
+        draw_calligraphic_polyline(canvas, np.array([[bx, y_bot + 0.1 * sp], [bx + wing * _br_wk_b, y_bot + 0.42 * sp + _br_wa_b]], dtype=np.float64), color_rgb, w, style, kind="brace")
         return
     if arch == "hurried_single_c_arc":
-        pts = _eval_quad(np.array([x, y_top]), np.array([x - sp * 1.15 * w_scale, ym]), np.array([x, y_bot]), 20)
+        pts = _eval_quad(np.array([x, y_top]), np.array([x - sp * 1.15 * w_scale * _br_up_m, ym]), np.array([x, y_bot]), 20)
         draw_calligraphic_polyline(canvas, pts, color_rgb, w, style, kind="brace")
         return
     if arch == "angular_chevron_brace":
-        pts = np.array([[x, y_top], [x - sp * 1.05 * w_scale, ym], [x, y_bot]], dtype=np.float64)
+        pts = np.array([[x, y_top], [x - sp * 1.05 * w_scale * _br_up_m, ym], [x, y_bot]], dtype=np.float64)
         draw_calligraphic_polyline(canvas, pts, color_rgb, w * 1.15, style, kind="brace")
         return
     bow = sp * (1.25 if arch == "ornate_double_swash" else 0.98) * w_scale
+    bow_u = bow * _br_up_m
+    bow_l = bow * _br_lo_m
     tip = np.array([x - bow * 1.15 + float(rng.normal(0.0, 0.05 * sp)), ym + float(rng.normal(0.0, 0.05 * sp))], dtype=np.float64)
-    up = _eval_cubic(np.array([x, y_top]), np.array([x - bow, y_top + 0.14 * h]), np.array([x + bow * 0.2, ym - 0.16 * h]), tip, 18)
-    lo = _eval_cubic(tip, np.array([x + bow * 0.2, ym + 0.16 * h]), np.array([x - bow, y_bot - 0.14 * h]), np.array([x, y_bot]), 18)
+    up = _eval_cubic(np.array([x, y_top]), np.array([x - bow_u, y_top + 0.14 * h]), np.array([x + bow_u * 0.2, ym - 0.16 * h]), tip, 18)
+    lo = _eval_cubic(tip, np.array([x + bow_l * 0.2, ym + 0.16 * h]), np.array([x - bow_l, y_bot - 0.14 * h]), np.array([x, y_bot]), 18)
     draw_calligraphic_polyline(canvas, up, color_rgb, w * 1.15, style, kind="brace")
     draw_calligraphic_polyline(canvas, lo, color_rgb, w * 1.15, style, kind="brace")
     if arch == "ornate_double_swash":

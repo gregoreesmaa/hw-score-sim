@@ -1620,6 +1620,16 @@ def draw_keysig_variant(
     spacing = sp * cfg["spacing_sp"]
     ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
     m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    # Round 50: organic key-signature accidental horizontal spacing jitter (±14%, non-overlapping)
+    _ks_rng = None
+    if (
+        not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+        and not bool(style.get("historical_clean", False))
+    ):
+        _ks_seed = (int(round(x_start * 16.0)) * 73856093 ^ (count * 19349663) ^ 0x506E51) & 0x7FFFFFFF
+        _ks_rng = np.random.default_rng(_ks_seed)
     for idx in range(count):
         step = steps[idx % len(steps)]
         # Round 23A/23B: Era-conditioned key-signature horizontal cadence, pitch-safe vertical micro-drift & tilt
@@ -1640,7 +1650,10 @@ def draw_keysig_variant(
             acc_style = dict(style)
             acc_style["slant_deg"] = float(style.get("slant_deg", 0.0)) + float(rng.uniform(-3.0, 3.0)) * ac_clef
         draw_accidental_variant(canvas, x_draw, y_pos, sp, acc_kind, arch, acc_style, rng, color_rgb=ink)
-        x_cur += spacing * float(rng.uniform(0.95, 1.05))
+        _ks_step = spacing * float(rng.uniform(0.95, 1.05))
+        if _ks_rng is not None:
+            _ks_step = max(sp * 0.72, _ks_step * float(_ks_rng.uniform(0.87, 1.14)))
+        x_cur += _ks_step
 
     return x_cur
 
