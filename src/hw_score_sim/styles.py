@@ -864,7 +864,7 @@ SCRIBE_STYLES: dict[str, dict[str, Any]] = {
         "ink_var": 0.15,
         "ink_pooling": 0.14,
         "slant_deg": -13.5,
-        "notehead_archetype": "hollow_diamond",
+        "notehead_archetype": "slash",
         "notehead_scale": 1.00,
         "notehead_angle_deg": -12.0,
         "hollow_open_prob": 0.26,

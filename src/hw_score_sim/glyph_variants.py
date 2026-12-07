@@ -1824,10 +1824,10 @@ def get_beam_spacing_sp(style: dict) -> float:
     """Return inter-beam vertical spacing in staff spaces for multi-beam groups."""
     arch = resolve_beam_archetype(style)
     if arch == "wide_spaced_bars":
-        return 0.92
+        return 0.94
     if arch == "tight_crammed_bars":
-        return 0.42
-    return 0.64
+        return 0.64
+    return 0.72
 
 
 def _sample_point_along_stem(stem_pts: np.ndarray, frac_from_tip: float) -> np.ndarray:
@@ -2634,6 +2634,10 @@ def draw_beam(
     arch = resolve_beam_archetype(style)
     thick_scale = float(np.clip(style.get("beam_thickness_scale", 1.0), 0.45, 2.10))
     base_w = max(1.1, sp * float(style.get("beam_width_ratio", 0.46)) * thick_scale * float(rng.uniform(0.94, 1.06)))
+    is_multi_beam = bool(style.get("_multi_beam", False))
+    if is_multi_beam:
+        # Enforce clear white inter-beam gap (>= 0.28*sp) on 16th/32nd multi-beam groups
+        base_w = min(base_w, max(1.1, sp * 0.34))
 
     local_style = dict(style)
     local_style["taper_start"] = 0.05
@@ -2686,7 +2690,8 @@ def draw_beam(
         local_style["taper_start"] = 0.01
         local_style["taper_end"] = 0.01
         local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.88)
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w * 1.95, local_style, kind="beam", junction_ts=junction_ts)
+        tm_w = min(base_w * 1.15, max(1.1, sp * 0.36)) if is_multi_beam else base_w * 1.95
+        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, tm_w, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "hairline_thin":
         over = 0.04 * sp

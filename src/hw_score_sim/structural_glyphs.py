@@ -235,9 +235,13 @@ def _parse_clef_spec(clef_kind: str) -> Tuple[str, int, int]:
     """Return (sign, line, octave_shift) where sign in {'G', 'F', 'C', 'P', 'T'} and line in 1..6."""
     raw = str(clef_kind).strip().upper().replace("_", "-")
     shift = 0
-    if "8VB" in raw or "-8" in raw:
+    if "8VB" in raw:
         shift = -1
-    elif "8VA" in raw or "+8" in raw:
+    elif "8VA" in raw:
+        shift = 1
+    elif raw.endswith("-8") or "-8-" in raw:
+        shift = -1
+    elif raw.endswith("+8") or "+8-" in raw:
         shift = 1
 
     # Named clef aliases
@@ -252,8 +256,10 @@ def _parse_clef_spec(clef_kind: str) -> Tuple[str, int, int]:
     if "BARITONE" in raw:
         return "F", 3, shift
 
-    # Strip octave suffix before parsing line digit
+    # Strip optional "CLEF-" prefix and octave suffix before parsing sign/line digit
     cleaned = raw
+    if cleaned.startswith("CLEF-"):
+        cleaned = cleaned[5:]
     for suf in ("-8VB", "8VB", "-8VA", "8VA", "-8", "+8"):
         cleaned = cleaned.replace(suf, "")
     cleaned = cleaned.strip("-")
@@ -530,10 +536,10 @@ def _draw_small_octave_8(
     ], dtype=np.float64)
     pts = _transform_pts(
         ctrl, cx, cy, sp, rng,
-        sx=0.85 * cfg["sx"], sy=0.85, slant_deg=cfg["slant"], jitter_sp=0.03,
+        sx=0.92 * cfg["sx"], sy=0.92, slant_deg=cfg["slant"], jitter_sp=0.025,
     )
     path = _eval_catmull_rom(pts, 6) if cfg["smooth"] else pts
-    w = max(0.85, sp * 0.13 * cfg["w_mult"])
+    w = max(1.15, sp * 0.175 * cfg["w_mult"])
     draw_calligraphic_polyline(canvas, path, color_rgb, w, local_style, kind="clef")
 
 
@@ -1219,7 +1225,7 @@ def draw_clef_variant(
         _draw_c_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
 
     if octave_shift != 0:
-        y8 = y_draw + (sp * 3.10 * cfg["sy"] if octave_shift < 0 else -sp * 3.25 * cfg["sy"])
+        y8 = y_draw + (sp * 2.75 * cfg["sy"] if octave_shift < 0 else -sp * 2.75 * cfg["sy"])
         _draw_small_octave_8(canvas, x, y8, sp, ink, local_style, cfg, rng)
 
 
@@ -1758,7 +1764,10 @@ def _draw_single_bar_stroke(
     n_pts = max(14, int(abs(h) / 6.0))
     t = np.linspace(0.0, 1.0, n_pts)
     ys = yt + t * h
-    xs = bx + (0.5 - t) * h * shear
+    # Clamp total horizontal barline drift so tall multi-staff system barlines (5-24 staves)
+    # under strong backslant/italic styles never turn into giant diagonal slashes across staves!
+    dx_span = float(np.clip(h * shear, -1.35 * sp, 1.35 * sp))
+    xs = bx + (0.5 - t) * dx_span
 
     if abs(cfg["bow_sp"]) > 1e-4:
         xs = xs + cfg["bow_sp"] * sp * (4.0 * t * (1.0 - t))

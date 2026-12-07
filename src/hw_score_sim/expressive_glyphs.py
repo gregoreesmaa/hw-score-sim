@@ -1080,7 +1080,7 @@ def draw_augmentation_dot_variant(
     cx = cx + float(rng.normal(0.0, 0.025 * sp))
     cy = cy + float(rng.normal(0.0, 0.025 * sp))
     if arch == "tiny_pinprick":
-        r = max(0.9, sp * 0.085)
+        r = max(1.45, sp * 0.125)
         rx, ry, ang = _quill_dot_params(r, style, rng)
         draw_filled_blob(canvas, cx, cy, rx, ry, ang, color_rgb, style)
     elif arch == "heavy_ink_blot":

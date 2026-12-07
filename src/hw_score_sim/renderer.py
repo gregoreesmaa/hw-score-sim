@@ -3985,32 +3985,6 @@ def render_score_handwritten(
                                 notehead_shape=nh_shape,
                             )
 
-                        if pending_accs:
-                            acc_anchor_x = min(xs_note) if xs_note else ex
-                            acc_xs = _compute_staggered_accidental_xs(
-                                ys=[item[1] for item in pending_accs],
-                                anchor_x=acc_anchor_x,
-                                eff_sp=eff_sp,
-                                base_offset_sp=acc_off_sp,
-                                courtesies=[item[3] for item in pending_accs],
-                            )
-                            for (_st_step, acc_ny, acc_kind, is_court), acc_cx in zip(pending_accs, acc_xs):
-                                ax_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp), -0.36, 0.36)) * eff_sp if acc_jit_sp > 0.0 else 0.0
-                                ay_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp * 0.42), -0.14, 0.14)) * eff_sp if acc_jit_sp > 0.0 else 0.0
-                                _draw_double_or_courtesy_accidental(
-                                    canvas=canvas,
-                                    stroke_mod=stroke_engine,
-                                    glyph_mod=glyph_variants,
-                                    acc=acc_kind,
-                                    cx=acc_cx + ax_j,
-                                    cy=acc_ny + ay_j,
-                                    sp=eff_sp,
-                                    ink_rgb=ink_rgb,
-                                    style=ev_style,
-                                    np_rng=np_rng,
-                                    courtesy=is_court,
-                                )
-
                             bend_info = ev_bends[h_i] if h_i < len(ev_bends) else None
                             if bend_info is not None:
                                 b_alter, b_pre, b_rel = bend_info
@@ -4041,6 +4015,32 @@ def render_score_handwritten(
                                         style=ev_style,
                                         rng=np_rng,
                                     )
+
+                        if pending_accs:
+                            acc_anchor_x = min(xs_note) if xs_note else ex
+                            acc_xs = _compute_staggered_accidental_xs(
+                                ys=[item[1] for item in pending_accs],
+                                anchor_x=acc_anchor_x,
+                                eff_sp=eff_sp,
+                                base_offset_sp=acc_off_sp,
+                                courtesies=[item[3] for item in pending_accs],
+                            )
+                            for (_st_step, acc_ny, acc_kind, is_court), acc_cx in zip(pending_accs, acc_xs):
+                                ax_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp), -0.36, 0.36)) * eff_sp if acc_jit_sp > 0.0 else 0.0
+                                ay_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp * 0.42), -0.14, 0.14)) * eff_sp if acc_jit_sp > 0.0 else 0.0
+                                _draw_double_or_courtesy_accidental(
+                                    canvas=canvas,
+                                    stroke_mod=stroke_engine,
+                                    glyph_mod=glyph_variants,
+                                    acc=acc_kind,
+                                    cx=acc_cx + ax_j,
+                                    cy=acc_ny + ay_j,
+                                    sp=eff_sp,
+                                    ink_rgb=ink_rgb,
+                                    style=ev_style,
+                                    np_rng=np_rng,
+                                    courtesy=is_court,
+                                )
 
                         # Hammer-on / Pull-off (HOPO) arcs
                         if ys_note:
@@ -4378,6 +4378,11 @@ def render_score_handwritten(
                         ]
                         n_beams = max(beam_levels)
                         beam_step = glyph_variants.get_beam_spacing_sp(style) * sp
+                        beam_draw_style = style
+                        if n_beams >= 2:
+                            beam_step = max(beam_step, sp * 0.68)
+                            beam_draw_style = dict(style)
+                            beam_draw_style["_multi_beam"] = True
                         splay_out = (grp_ord % 2 == 0)
                         for b_i in range(n_beams):
                             b_off = b_i * beam_step * sdir
@@ -4396,7 +4401,7 @@ def render_score_handwritten(
                                     y1=y1 + b_off,
                                     sp=sp,
                                     color_rgb=ink_rgb,
-                                    style=style,
+                                    style=beam_draw_style,
                                     rng=np_rng,
                                     extra_sag_px=curve_sag_px,
                                     junction_ts=primary_jts,
@@ -4443,7 +4448,7 @@ def render_score_handwritten(
                                                 y1=_beam_y(tb) + b_off + tilt_b,
                                                 sp=sp,
                                                 color_rgb=ink_rgb,
-                                                style=style,
+                                                style=beam_draw_style,
                                                 rng=np_rng,
                                             )
                                         continue
@@ -4495,7 +4500,7 @@ def render_score_handwritten(
                                             y1=_beam_y(tb) + off_b,
                                             sp=sp,
                                             color_rgb=ink_rgb,
-                                            style=style,
+                                            style=beam_draw_style,
                                             rng=np_rng,
                                             extra_sag_px=sub_sag,
                                             junction_ts=sub_jts,
