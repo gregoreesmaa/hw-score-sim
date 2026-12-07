@@ -4546,19 +4546,6 @@ def render_score_handwritten(
                         geom = glyph_variants.compute_beam_geometry(grp_items, sp, style, rng=np_rng)
                         y0 = geom["y0"]
                         y1 = geom["y1"]
-                        # Round 56: subtle parallel beam-slope micro-tilt (±1.2 deg natural hand slope;
-                        # applied before stems & secondary beams so all multi-beams stay strictly parallel!)
-                        if (
-                            not clean_paper
-                            and not is_tablet_stylus
-                            and not bool(style.get("dense_archival", False))
-                            and not bool(style.get("hairline_ink_mode"))
-                        ):
-                            _bt_seed = (int(round(x0 * 16.0)) * 73856093 ^ int(round(y0 * 16.0)) * 19349663 ^ 0x56B717) & 0x7FFFFFFF
-                            _bt_rng = np.random.default_rng(_bt_seed)
-                            _bt_dy = float(np.clip(0.5 * dx_span * math.tan(math.radians(float(_bt_rng.uniform(-1.2, 1.2)))), -0.28 * sp, 0.28 * sp))
-                            y0 -= _bt_dy
-                            y1 += _bt_dy
                         curve_sag_px = geom["curve_sag_px"]
                         bc_px = float(np.clip(style.get("beam_curve_px", 0.0) or 0.0, 0.0, 4.0))
                         if bc_px > 1e-4 and abs(curve_sag_px) < 1e-3 and dx_span > 1.5 * sp:
