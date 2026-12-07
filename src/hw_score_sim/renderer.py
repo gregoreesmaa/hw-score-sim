@@ -1671,9 +1671,26 @@ def _draw_handwritten_text(
         adv_mult = 1.0
         w_mult = 1.0
 
+    # Round 20A/20B: Era-conditioned tempo/expression text hand-slant tilt & gentle baseline flow
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    phrase_slope = 0.0
+    phrase_y_cap = 0.0
+    if ac_clef > 1e-4:
+        slant_deg = slant_deg + float(np_rng.uniform(-5.5, 5.5)) * ac_clef
+        y_baseline = y_baseline + float(np_rng.uniform(-0.10, 0.10)) * ref_sp * ac_clef
+        phrase_slope = float(np_rng.uniform(-0.032, 0.032)) * ac_clef
+        phrase_y_cap = 0.14 * ref_sp
+    elif m_jit > 1e-4:
+        m_tilt = min(3.0, m_jit * 0.75)
+        slant_deg = slant_deg + float(np_rng.uniform(-m_tilt, m_tilt))
+        phrase_slope = float(np_rng.uniform(-0.016, 0.016))
+        phrase_y_cap = 0.08 * ref_sp
+
     shear = math.tan(math.radians(float(np.clip(slant_deg, -24.0, 28.0))))
     w = max(0.85, size_px * (0.145 if bold else 0.105) * w_mult)
     cursor = x
+    x_start = x
     base_op = float(style.get("stroke_opacity", style.get("opacity", 0.92)))
 
     local_style = dict(style)
@@ -1722,6 +1739,8 @@ def _draw_handwritten_text(
                 word_dy = drift_mag if float(np_rng.random()) < 0.5 else -drift_mag
             else:
                 word_dy = 0.0
+            if phrase_y_cap > 0.0:
+                word_dy += float(np.clip((cursor - x_start) * phrase_slope, -phrase_y_cap, phrase_y_cap))
 
             word_style = dict(local_style)
             word_op_mult = float(np_rng.uniform(0.90, 1.06))

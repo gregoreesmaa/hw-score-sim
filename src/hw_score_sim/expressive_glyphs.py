@@ -627,14 +627,30 @@ def draw_dynamic_variant(
         "underlined_conductor_emph": (1.14, 1.10, 1.38, 12.0, 0.94),
     }[arch]
     sx, sy, wm, slant, step_sp = cfg
+    # Round 20A/20B: Era-conditioned dynamic baseline undulation & hand-slant tilt micro-jitter
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    dyn_base_dy = 0.0
+    dyn_slope_y = 0.0
+    if ac_clef > 1e-4:
+        slant = float(slant) + float(rng.uniform(-5.5, 5.5)) * ac_clef
+        dyn_base_dy = float(rng.uniform(-0.10, 0.10)) * sp * ac_clef
+        dyn_slope_y = float(rng.uniform(-0.08, 0.08)) * sp * ac_clef
+    elif m_jit > 1e-4:
+        m_tilt = min(3.0, m_jit * 0.75)
+        slant = float(slant) + float(rng.uniform(-m_tilt, m_tilt))
+        dyn_slope_y = float(rng.uniform(-0.04, 0.04)) * sp
+
     w = max(0.85, sp * float(style.get("dynamic_stroke_ratio", 0.19)) * wm)
     lst = _st(style, ink_pooling=0.55) if arch == "beethoven_slashed_bold" else style
     step = sp * step_sp
     x0 = cx - 0.5 * step * (len(chars) - 1)
+    n_ch = max(1, len(chars) - 1)
 
     for i, ch in enumerate(chars):
+        u_pos = (i / n_ch - 0.5) if len(chars) > 1 else 0.0
         lx = x0 + i * step + float(rng.normal(0.0, 0.03 * sp))
-        ly = cy + float(rng.normal(0.0, 0.03 * sp))
+        ly = cy + dyn_base_dy + u_pos * dyn_slope_y + float(rng.normal(0.0, 0.03 * sp))
 
         def _s(ctrl: List[Tuple[float, float]], smooth: bool = True, wmul: float = 1.0) -> None:
             pts = _xform(np.asarray(ctrl, dtype=np.float64), lx, ly, sp, rng, lst, sx=sx, sy=sy, extra_slant=slant)

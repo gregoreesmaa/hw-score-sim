@@ -1065,9 +1065,9 @@ def draw_calligraphic_polyline(
         if kind == "flag" and ac_clef > 1e-4:
             # Round 17A (Historical-ONLY): broad-nib oblique contrast on quill flags
             min_ratio = max(0.15, min_ratio * (1.0 - 0.25 * ac_clef))
-    elif kind in ("clef", "accidental", "rest", "timesig", "articulation", "fermata") and ac_clef > 1e-4:
-        # Round 10A/17A/18A (Historical-ONLY): broad-nib quill angle contrast on clefs, accidentals,
-        # rests, time-signature numerals, articulations & fermatas
+    elif kind in ("clef", "accidental", "rest", "timesig", "articulation", "fermata", "dynamic") and ac_clef > 1e-4:
+        # Round 10A/17A/18A/20A (Historical-ONLY): broad-nib quill angle contrast on clefs,
+        # accidentals, rests, time-signatures, articulations, fermatas & dynamics
         min_ratio = max(0.20, min_ratio * (1.0 - 0.42 * max(nib_aniso_w, 0.45) * ac_clef))
     elif kind == "brace" and ac_clef > 1e-4:
         # Round 16 (Historical-ONLY): broad-nib calligraphic swell on system brackets/braces
@@ -1080,8 +1080,8 @@ def draw_calligraphic_polyline(
     nib_factor = min_ratio + (1.0 - min_ratio) * np.abs(np.sin(theta - nib_angle))
     # Image y grows downward: sin(theta) > 0 on downstrokes, < 0 on upstrokes.
     down_bias = np.sin(theta)
-    if kind in ("clef", "accidental", "flag", "rest", "timesig", "articulation", "fermata") and ac_clef > 1e-4:
-        swell_k = 0.32 if kind == "clef" else (0.30 if kind == "flag" else (0.28 if kind in ("rest", "timesig", "articulation", "fermata") else 0.24))
+    if kind in ("clef", "accidental", "flag", "rest", "timesig", "articulation", "fermata", "dynamic") and ac_clef > 1e-4:
+        swell_k = 0.32 if kind == "clef" else (0.30 if kind in ("flag", "dynamic") else (0.28 if kind in ("rest", "timesig", "articulation", "fermata") else 0.24))
         nib_factor = nib_factor * np.clip(
             1.0 + ac_clef * (swell_k * np.maximum(down_bias, 0.0) - 0.28 * np.maximum(-down_bias, 0.0)),
             0.52,
