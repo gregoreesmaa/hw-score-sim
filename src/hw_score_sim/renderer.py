@@ -3119,9 +3119,11 @@ def render_score_handwritten(
                 ^ 0x5457AF
             ) & 0x7FFFFFFF
             _slw_rng = np.random.default_rng(_slw_seed)
-            _slw_span = 0.085 if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4 else 0.042
-            # Round 56: subtle +10% horizontal staff-line crispness/weight balance (lifts E_h vs vertical stems)
-            staff_lw_ratio = float(np.clip(staff_lw_ratio * 1.10 * float(_slw_rng.uniform(1.0 - _slw_span, 1.0 + _slw_span)), 0.045, 0.225))
+            _is_hist_st = float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4
+            _slw_span = 0.085 if _is_hist_st else 0.042
+            # Round 57: era-conditioned staff-line physics (+10% historical hand-ruled rastrum, fine 0.95x modern pre-printed)
+            _slw_mult = 1.10 if _is_hist_st else 0.95
+            staff_lw_ratio = float(np.clip(staff_lw_ratio * _slw_mult * float(_slw_rng.uniform(1.0 - _slw_span, 1.0 + _slw_span)), 0.045, 0.225))
         # Shared system-level baseline tilt/bow applied across all staves in this system
         # (+ small per-staff residual ±0.15 deg, ±1.5 px), keeping st_lay.ctrl_pts exact.
         use_shared_sys_curve = (
