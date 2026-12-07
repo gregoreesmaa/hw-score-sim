@@ -179,8 +179,9 @@ def _transform_local(
 ) -> np.ndarray:
     """Perturb normalized (in sp units) control points with per-instance motor jitter."""
     pts = np.asarray(pts_norm, dtype=np.float64).copy()
-    if jitter_sp > 0.0:
-        pts += rng.normal(0.0, jitter_sp, size=pts.shape)
+    eff_jit = jitter_sp * (1.55 if not bool(style.get("is_tablet_stylus", False)) else 1.0)
+    if eff_jit > 0.0:
+        pts += rng.normal(0.0, eff_jit, size=pts.shape)
 
     sx = float(rng.uniform(*scale_x_range))
     sy = float(rng.uniform(*scale_y_range))

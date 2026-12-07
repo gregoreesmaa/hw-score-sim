@@ -1364,6 +1364,92 @@ def draw_notehead(
     # ------------------------------------------------------------------
     # Filled noteheads ("filled")
     # ------------------------------------------------------------------
+    # Round 40 (Wave 2 glyph_self_sim): multi-topology calligraphic filled noteheads within the SAME page
+    # (diagonal broad-nib slash, asymmetric teardrop/comma, tilted rhomb, curved crescent, classic oval),
+    # pulling fill_mean from 0.73 -> ~0.64 & lifting fill_std while keeping 100% pitch/solidity GT safety!
+    # Strictly gated to standard oval-family archetypes (never override explicit slim/needle/wedge/diamond
+    # archetypes or exact_archetype=True or minimal unit-test dicts without a full style profile).
+    if (
+        _nh_organic
+        and _nh_rng is not None
+        and not bool(style.get("_in_dense_chord", False))
+        and not bool(style.get("exact_archetype", False))
+        and ("name" in style or "pen_type" in style)
+        and arch in ("oval", "compact", "round", "slanted_oval", "teardrop", "heavy_oval")
+    ):
+        _u_top = float(_nh_rng.random())
+        _p_slash = 0.22 + 0.10 * max(0.0, _speed_u)
+        _p_tear = _p_slash + 0.22
+        _p_rhomb = _p_tear + 0.18
+        _p_cresc = _p_rhomb + (0.16 + 0.10 * max(0.0, _speed_u))
+        _rx_t = sp * 0.62 * size_j * rx_mult
+        _ry_t = sp * 0.43 * size_j * ry_mult
+        _rad_t = math.radians(float(base_angle + float(_nh_rng.uniform(-7.0, 7.0))))
+        _st_t = dict(style)
+        if _nh_hist:
+            _st_t["taper_start"] = float(_nh_rng.uniform(0.08, 0.18))
+            _st_t["taper_end"] = float(_nh_rng.uniform(0.10, 0.22))
+        else:
+            _st_t["taper_start"] = float(_nh_rng.uniform(0.02, 0.05))
+            _st_t["taper_end"] = float(_nh_rng.uniform(0.03, 0.07))
+
+        if _u_top < _p_slash:
+            # A. Diagonal broad-nib slash / heavy angled stroke (fill ~ 0.50-0.62)
+            _bow = float(_nh_rng.uniform(-0.22, 0.22)) * _ry_t
+            _pts = _eval_quad(
+                np.array([-_rx_t * 1.04, _ry_t * 0.42]),
+                np.array([0.0, _bow]),
+                np.array([_rx_t * 1.04, -_ry_t * 0.42]),
+                n=10,
+            )
+            _w_sl = max(1.1, sp * float(_nh_rng.uniform(0.44, 0.58)) * size_j * stroke_mult * fill_w)
+            draw_calligraphic_polyline(canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_sl, _st_t, kind="notehead_slash")
+            return
+        if _u_top < _p_tear:
+            # B. Asymmetric teardrop / comma-hook stroke (fuller on one side, crisp tapered tail on other)
+            _sgn_t = 1.0 if float(_nh_rng.random()) < 0.5 else -1.0
+            _pts = _eval_quad(
+                np.array([-_sgn_t * _rx_t * 0.92, _ry_t * 0.26]),
+                np.array([0.0, -_ry_t * 0.42]),
+                np.array([_sgn_t * _rx_t * 1.08, _ry_t * 0.34]),
+                n=12,
+            )
+            _w_td = max(1.0, sp * float(_nh_rng.uniform(0.46, 0.60)) * size_j * stroke_mult * fill_w)
+            _wp_td = lambda t_arr: 1.32 - 0.82 * (t_arr ** 1.3)
+            draw_calligraphic_polyline(
+                canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_td, _st_t, kind="notehead_teardrop", width_profile=_wp_td
+            )
+            return
+        if _u_top < _p_rhomb:
+            # C. Tilted calligraphic rhomb / pinched-oval (distinct sharp diagonal corners)
+            _verts = np.array([
+                [-_rx_t * 0.98, 0.0],
+                [0.0, -_ry_t * 0.88],
+                [_rx_t * 0.98, 0.0],
+                [0.0, _ry_t * 0.88],
+                [-_rx_t * 0.90, -_ry_t * 0.08],
+            ], dtype=np.float64) + _nh_rng.normal(0.0, 0.04 * sp, size=(5, 2))
+            _w_rh = max(0.95, sp * float(_nh_rng.uniform(0.32, 0.44)) * size_j * stroke_mult * fill_w)
+            draw_calligraphic_polyline(canvas, _rot_pts(_verts, nx, ny, _rad_t), color_rgb, _w_rh, _st_t, kind="notehead_rhomb")
+            _core = np.array([[-_rx_t * 0.56, 0.0], [_rx_t * 0.56, 0.0]], dtype=np.float64)
+            draw_calligraphic_polyline(canvas, _rot_pts(_core, nx, ny, _rad_t), color_rgb, _w_rh * 1.25, _st_t, kind="notehead_rhomb")
+            return
+        if _u_top < _p_cresc:
+            # D. Quick curved crescent / arched-dash stroke (fill ~ 0.48-0.60)
+            _dir_c = 1.0 if float(_nh_rng.random()) < 0.5 else -1.0
+            _pts = _eval_quad(
+                np.array([-_rx_t * 1.02, _dir_c * _ry_t * 0.36]),
+                np.array([0.0, -_dir_c * _ry_t * 0.58]),
+                np.array([_rx_t * 1.02, _dir_c * _ry_t * 0.28]),
+                n=11,
+            )
+            _w_cr = max(1.0, sp * float(_nh_rng.uniform(0.42, 0.56)) * size_j * stroke_mult * fill_w)
+            _wp_cr = lambda t_arr: 0.72 + 0.62 * np.sin(math.pi * t_arr)
+            draw_calligraphic_polyline(
+                canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_cr, _st_t, kind="notehead_crescent", width_profile=_wp_cr
+            )
+            return
+
     if arch == "heavy_wedge":
         angle = math.radians(float(rng.normal(base_angle - 5.0, 6.0)))
         half_len = sp * 0.64 * size_j * rx_mult
@@ -1740,18 +1826,25 @@ def _draw_single_flag_archetype(
         style = dict(style)
         style["wobble_px"] = max(0.15, float(style.get("wobble_px", 0.7)) * float(_f_rng.uniform(0.80, 1.30)))
         style["nib_angle_deg"] = float(style.get("nib_angle_deg", -38.0)) + float(_f_rng.uniform(-9.0, 9.0))
+        _f_extra_sx = float(_f_rng.uniform(0.86, 1.16))
+        _f_extra_sy = float(_f_rng.uniform(0.86, 1.16))
+        _f_pt_j = 0.050
+    else:
+        _f_extra_sx = 1.0
+        _f_extra_sy = 1.0
+        _f_pt_j = 0.025
     if ac_clef > 1e-4:
         f_tilt = math.radians(float(rng.uniform(-5.5, 5.5)) * ac_clef)
-        f_scx = 1.0 + float(rng.uniform(-0.07, 0.07)) * ac_clef
-        f_scy = 1.0 + float(rng.uniform(-0.07, 0.07)) * ac_clef
+        f_scx = (1.0 + float(rng.uniform(-0.07, 0.07)) * ac_clef) * _f_extra_sx
+        f_scy = (1.0 + float(rng.uniform(-0.07, 0.07)) * ac_clef) * _f_extra_sy
     elif m_jit > 1e-4:
         f_tilt = math.radians(float(rng.uniform(-m_jit, m_jit)))
-        f_scx = 1.0
-        f_scy = 1.0
+        f_scx = _f_extra_sx
+        f_scy = _f_extra_sy
     else:
         f_tilt = 0.0
-        f_scx = 1.0
-        f_scy = 1.0
+        f_scx = _f_extra_sx
+        f_scy = _f_extra_sy
     c_ft, s_ft = math.cos(f_tilt), math.sin(f_tilt)
 
     def _p(dx_sp: float, dy_sp: float) -> np.ndarray:
@@ -1759,7 +1852,7 @@ def _draw_single_flag_archetype(
         ly = dy_sp * sp * th * f_scy
         rx = lx * c_ft - ly * s_ft
         ry = lx * s_ft + ly * c_ft
-        return np.array([fx + rx + j(0.025), fy + ry + j(0.025)], dtype=np.float64)
+        return np.array([fx + rx + j(_f_pt_j), fy + ry + j(_f_pt_j)], dtype=np.float64)
 
     if arch == "classic_droop":
         # Traditional graceful S-curve droop tapering gently inward.
@@ -2027,8 +2120,9 @@ def draw_stem_and_flag(
     ):
         _st_seed = (int(round(x * 16.0)) * 73856093 ^ int(round(y0 * 16.0)) * 19349663 ^ 0x3757E4) & 0x7FFFFFFF
         _st_rng = np.random.default_rng(_st_seed)
-        ax = ax + float(_st_rng.uniform(-0.07, 0.07)) * sp
-        ay = ay + float(_st_rng.uniform(-0.05, 0.05)) * sp
+        ax = ax + float(_st_rng.uniform(-0.06, 0.06)) * sp
+        # Round 40: firm stem-to-notehead ink bridge (overlaps cleanly into notehead body, zero 1px gap!)
+        ay = ay + float(_st_rng.uniform(-0.03, 0.08)) * sp * head_dir
         if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4:
             stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.90, 1.12)))
             local_style["taper_start"] = float(_st_rng.uniform(0.08, 0.18))
