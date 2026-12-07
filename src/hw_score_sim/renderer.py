@@ -4982,6 +4982,22 @@ def render_score_handwritten(
                 capillary_bleed=cap_bleed,
             )
 
+    # Round 29 (Historical-ONLY): gentle dark-ink contrast stretch (deepens sub-paper ink & stroke edges
+    # to lift grad_mag_q75 / gabor_s0_o2_mean / color_g_q10 while leaving paper luminance 100% untouched)
+    _ics = float(np.clip(style.get("archival_ink_contrast_stretch", 0.0) or 0.0, 0.0, 0.50))
+    if _ics > 1e-4:
+        _lum = (
+            np.float32(0.299) * canvas.buf[:, :, 0]
+            + np.float32(0.587) * canvas.buf[:, :, 1]
+            + np.float32(0.114) * canvas.buf[:, :, 2]
+        )
+        _thr = float(np.percentile(_lum[::4, ::4], 75.0)) * 0.90
+        if _thr > 0.15:
+            _d = np.clip((np.float32(_thr) - _lum) / np.float32(_thr), 0.0, 1.0)
+            _scale = np.float32(1.0) - np.float32(_ics) * (_d * (np.float32(2.0) - _d))
+            canvas.buf *= _scale[:, :, None]
+            np.clip(canvas.buf, 0.0, 1.0, out=canvas.buf)
+
     # 4. Optical substrate calibration, composite & save output PNG + companion Bezier GT JSON
     _substrate_cal.apply_substrate_cal(canvas.buf, seed=int(seed))
     out_path = Path(out_png)

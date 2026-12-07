@@ -142,7 +142,8 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     assert float(bach_res["accidental_x_jitter_sp"]) >= 0.14
     assert 0.75 <= float(bach_res["beam_curve_px"]) <= 1.88
     assert 0.20 <= float(bach_res["quill_terminal_hook"]) <= 0.44
-    assert 0.038 <= float(bach_res["archival_micro_grain"]) <= 0.070
+    assert 0.055 <= float(bach_res["archival_micro_grain"]) <= 0.084
+    assert 0.18 <= float(bach_res["archival_ink_contrast_stretch"]) <= 0.35
     assert float(bach_res.get("archival_border_patina", 0.0) or 0.0) == 0.0
     assert 0.32 <= float(bach_res["edge_crispness"]) <= 0.53
     assert float(bach_res.get("glyph_tilt_jitter_deg", 0.0) or 0.0) == 0.0
@@ -159,6 +160,7 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     assert float(pen_res.get("quill_terminal_hook", 0.0) or 0.0) == 0.0
     assert float(pen_res.get("archival_micro_grain", 0.0) or 0.0) == 0.0
     assert float(pen_res.get("archival_border_patina", 0.0) or 0.0) == 0.0
+    assert float(pen_res.get("archival_ink_contrast_stretch", 0.0) or 0.0) == 0.0
     assert float(pen_res.get("ledger_jitter_strength", 0.0) or 0.0) == 0.0
     assert int(pen_res.get("ink_spatter_specks", 0) or 0) == 0
 
@@ -170,6 +172,7 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     assert float(tab_res.get("quill_terminal_hook", 0.0) or 0.0) == 0.0
     assert float(tab_res.get("archival_micro_grain", 0.0) or 0.0) == 0.0
     assert float(tab_res.get("archival_border_patina", 0.0) or 0.0) == 0.0
+    assert float(tab_res.get("archival_ink_contrast_stretch", 0.0) or 0.0) == 0.0
     assert float(tab_res.get("ledger_jitter_strength", 0.0) or 0.0) == 0.0
     assert float(tab_res.get("archival_clef_calligraphy", 0.0) or 0.0) == 0.0
 
