@@ -520,7 +520,7 @@ def layout_score_pages(
                         overlap_px = (prev_bot_y + prev_bot_ext_sp * sp) - (y_cursor - cur_top_ext_sp * sp)
                         max_kiss_px = (0.35 + vcol_relax_sp) * sp
                         if overlap_px > max_kiss_px:
-                            nudge = min(overlap_px - max_kiss_px, 1.25 * sp)
+                            nudge = min(overlap_px - max_kiss_px, 0.55 * sp)
                             if y_cursor + nudge + system_h - staff_h * 0.5 <= page_h - margin_bottom:
                                 y_cursor += nudge
 
@@ -677,8 +677,8 @@ def layout_score_pages(
             active_sys_count += 1
             prev_bot_ext_sp = cur_bot_ext_sp
 
-            default_gap_jit = 0.18 if vr_mode in ("crushed_collision_sketch", "progressive_squeeze_panic") else 0.0
-            gap_jit = float(np.clip(style.get("inter_system_gap_jitter", default_gap_jit), 0.0, 0.28))
+            default_gap_jit = 0.10 if vr_mode in ("crushed_collision_sketch", "progressive_squeeze_panic") else 0.0
+            gap_jit = float(np.clip(style.get("inter_system_gap_jitter", default_gap_jit), 0.0, 0.14))
             step_gap = inter_system_gap * (rng.uniform(1.0 - gap_jit, 1.0 + gap_jit) if gap_jit > 1e-4 else 1.0)
             if vr_mode == "progressive_squeeze_panic":
                 y_frac = float(np.clip((y_cursor - margin_top) / max(1.0, avail_h), 0.0, 1.0))

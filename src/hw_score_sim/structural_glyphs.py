@@ -1182,27 +1182,37 @@ def draw_clef_variant(
     arch = archetype if archetype in CLEF_ARCHETYPES else "classic_engraved"
     sign, line, octave_shift = _parse_clef_spec(clef_kind)
     local_style, cfg = _clef_style_params(arch, style)
+    # Round 34 (Tier-4b glyph_self_sim): per-clef organic scale, slant & nib micro-variation (excl. tablet;
+    # uses a position-seeded local RNG so page-level rng stays unperturbed!)
+    sp_clef = sp
+    if not bool(style.get("is_tablet_stylus", False)):
+        _c_seed = (int(round(x * 16.0)) * 73856093 ^ int(round(y_center * 16.0)) * 19349663 ^ 0x34C1EF) & 0x7FFFFFFF
+        _c_rng = np.random.default_rng(_c_seed)
+        sp_clef = sp * float(_c_rng.uniform(0.94, 1.07))
+        local_style["slant_deg"] = float(local_style.get("slant_deg", 0.0)) + float(_c_rng.uniform(-4.0, 4.0))
+        local_style["wobble_px"] = max(0.15, float(local_style.get("wobble_px", 0.7)) * float(_c_rng.uniform(0.80, 1.25)))
+        local_style["nib_angle_deg"] = float(local_style.get("nib_angle_deg", -38.0)) + float(_c_rng.uniform(-8.0, 8.0))
 
     if sign == "G":
         # G-2 is the default anchor; shift by (2 - line) * sp for non-standard G-clef lines.
         y_draw = y_center + (2 - line) * sp
-        _draw_g_clef_arch(canvas, x, y_draw, sp, arch, ink, local_style, cfg, rng)
+        _draw_g_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
     elif sign == "F":
         # F-4 is the default anchor; shift by (4 - line) * sp (e.g. F-3 baritone shifts +1 sp).
         y_draw = y_center + (4 - line) * sp
-        _draw_f_clef_arch(canvas, x, y_draw, sp, arch, ink, local_style, cfg, rng)
+        _draw_f_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
     elif sign == "P":
         # Neutral percussion clef (clef-p-2): two vertical parallel bars centered on the staff.
         y_draw = y_center
-        _draw_percussion_clef_arch(canvas, x, y_draw, sp, arch, ink, local_style, cfg, rng)
+        _draw_percussion_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
     elif sign == "T":
         # Tablature clef (TAB / T-4 / T-5 / T-6 / clef-T-*): stacked handwritten T/A/B.
         y_draw = y_center
-        _draw_tab_clef_arch(canvas, x, y_draw, sp, line, arch, ink, local_style, cfg, rng)
+        _draw_tab_clef_arch(canvas, x, y_draw, sp_clef, line, arch, ink, local_style, cfg, rng)
     else:
         # C-3 (alto) is the default anchor at y_center; shift by (3 - line) * sp for C-1/C-2/C-4.
         y_draw = y_center + (3 - line) * sp
-        _draw_c_clef_arch(canvas, x, y_draw, sp, arch, ink, local_style, cfg, rng)
+        _draw_c_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
 
     if octave_shift != 0:
         y8 = y_draw + (sp * 3.10 * cfg["sy"] if octave_shift < 0 else -sp * 3.25 * cfg["sy"])

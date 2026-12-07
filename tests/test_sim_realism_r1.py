@@ -158,6 +158,8 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     assert 2.0 <= float(pen_res["glyph_tilt_jitter_deg"]) <= 4.05
     assert 0.08 <= float(pen_res.get("stem_len_jitter_frac", 0.0) or 0.0) <= 0.20
     assert 0.020 <= float(pen_res.get("modern_paper_micro_grain", 0.0) or 0.0) <= 0.045
+    assert float(pen_res.get("paper_mottle", 0.0) or 0.0) <= 0.031
+    assert float(pen_res.get("paper_illum_grad", 0.0) or 0.0) <= 0.011
     assert float(pen_res.get("archival_clef_calligraphy", 0.0) or 0.0) == 0.0
     assert float(pen_res.get("quill_terminal_hook", 0.0) or 0.0) == 0.0
     assert float(pen_res.get("archival_micro_grain", 0.0) or 0.0) == 0.0

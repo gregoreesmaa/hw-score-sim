@@ -1053,7 +1053,7 @@ def draw_notehead(
             wob = float(style.get("wobble_px", 0.7))
             base_mix = float(np.clip(0.18 + 0.07 * wob, 0.18, 0.32))
             if not _is_tab_nh:
-                base_mix = min(0.45, base_mix + 0.10)
+                base_mix = min(0.55, base_mix + 0.16)
         is_fast_run = raw_dk in ("16th", "32nd", "16", "32", "semiquaver", "demisemiquaver") or bool(
             style.get("_in_fast_run", False)
         )
@@ -1072,16 +1072,21 @@ def draw_notehead(
     dur_slope = float(np.clip(resolve_ductus_param(style, "duration_head_scale_slope", 0.0), -0.22, 0.25))
     dur_scale = float(np.clip(1.0 + dur_slope * math.log2(raw_beats), 0.72, 1.28))
 
-    # Round 32 (Tier-4b glyph_self_sim): per-notehead organic angle, aspect, scale & fill variation
+    # Round 32/34 (Tier-4b glyph_self_sim): per-notehead organic angle, aspect, scale, fill & nib micro-warp
     # (both historical & modern non-tablet; crisp on tablet_stylus & exact_archetype; 100% pitch-safe!)
     _nh_organic = (not _is_tab_nh) and (not bool(style.get("exact_archetype", False)))
     _nh_hist = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0)) > 1e-4
     micro_z = float(rng.normal(0.0, 1.0))
     if _nh_organic:
-        size_raw = float(np.clip(rng.uniform(0.83, 1.20) + 0.025 * micro_z, 0.80, 1.22))
-        aspect_drift = float(np.clip((1.0 + 0.04 * micro_z) * float(rng.uniform(0.86, 1.15)), 0.78, 1.26))
-        fill_jit = float(rng.uniform(0.88, 1.14))
-        ang_jit = float(np.clip(rng.normal(0.0, 6.5 if _nh_hist else 4.5), -14.0 if _nh_hist else -10.0, 14.0 if _nh_hist else 10.0))
+        size_raw = float(np.clip(rng.uniform(0.81, 1.21) + 0.025 * micro_z, 0.79, 1.23))
+        aspect_drift = float(np.clip((1.0 + 0.04 * micro_z) * float(rng.uniform(0.84, 1.17)), 0.76, 1.28))
+        fill_jit = float(rng.uniform(0.85, 1.16))
+        ang_jit = float(np.clip(rng.normal(0.0, 7.5 if _nh_hist else 5.5), -16.0 if _nh_hist else -12.0, 16.0 if _nh_hist else 12.0))
+        _nh_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x34A07E) & 0x7FFFFFFF
+        _nh_rng = np.random.default_rng(_nh_seed)
+        style = dict(style)
+        style["wobble_px"] = max(0.15, float(style.get("wobble_px", 0.7)) * float(_nh_rng.uniform(0.75, 1.35)))
+        style["nib_angle_deg"] = float(style.get("nib_angle_deg", -38.0)) + float(_nh_rng.uniform(-10.0, 10.0))
     else:
         size_raw = float(np.clip(rng.uniform(0.85, 1.18) + 0.02 * micro_z, 0.85, 1.18))
         aspect_drift = float(np.clip(1.0 + 0.035 * micro_z + float(rng.normal(0.0, 0.025)), 0.88, 1.14))

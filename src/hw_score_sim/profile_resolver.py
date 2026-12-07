@@ -2175,6 +2175,14 @@ def resolve_page_and_expressive_profile(
             resolved["glyph_tilt_jitter_deg"] = round(float(2.0 + 2.0 * _u01("r17_mgtj", name, raw_era)), 4)
         if resolved.get("modern_paper_micro_grain") is None and st.get("modern_paper_micro_grain") is None:
             resolved["modern_paper_micro_grain"] = round(float(0.022 + 0.020 * _u01("r33_mpmg", name, raw_era)), 4)
+        # Round 34 (Tier-4a Modern 20c-21c): clean, evenly-lit modern bond/pad paper (fixes bg_mottle_s16_std
+        # & bg_lum_iqr without aging or darkening modern paper; keeps R33 achromatic micro-grain intact!)
+        pm_m = float(resolved.get("paper_mottle", st.get("paper_mottle", 0.03)) or 0.0)
+        if pm_m > 0.030:
+            resolved["paper_mottle"] = round(float(0.012 + 0.018 * _u01("r34_mpm", name, raw_era)), 4)
+        pig_m = resolved.get("paper_illum_grad", st.get("paper_illum_grad"))
+        if pig_m is None or float(pig_m) > 0.010:
+            resolved["paper_illum_grad"] = round(float(0.004 + 0.006 * _u01("r34_mpig", name, raw_era)), 4)
         if not _is_hairline_style and not _is_faint_req:
             ss_m = float(resolved.get("stroke_scale", st.get("stroke_scale", 1.0)) or 1.0)
             if ss_m > 0.65:
