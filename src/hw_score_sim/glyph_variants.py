@@ -1072,21 +1072,44 @@ def draw_notehead(
     dur_slope = float(np.clip(resolve_ductus_param(style, "duration_head_scale_slope", 0.0), -0.22, 0.25))
     dur_scale = float(np.clip(1.0 + dur_slope * math.log2(raw_beats), 0.72, 1.28))
 
-    # Round 32/34 (Tier-4b glyph_self_sim): per-notehead organic angle, aspect, scale, fill & nib micro-warp
+    # Round 32/34/39 (Wave 1 glyph_self_sim): context-speed-coupled per-notehead organic diversity
     # (both historical & modern non-tablet; crisp on tablet_stylus & exact_archetype; 100% pitch-safe!)
-    _nh_organic = (not _is_tab_nh) and (not bool(style.get("exact_archetype", False)))
+    _nh_organic = (
+        (not _is_tab_nh)
+        and (not bool(style.get("exact_archetype", False)))
+        and (not bool(style.get("dense_archival", False)))
+        and (not bool(style.get("hairline_ink_mode")))
+    )
     _nh_hist = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0)) > 1e-4
     micro_z = float(rng.normal(0.0, 1.0))
+    _nh_rng: Optional[np.random.Generator] = None
+    _speed_u = 0.0
     if _nh_organic:
-        size_raw = float(np.clip(rng.uniform(0.81, 1.21) + 0.025 * micro_z, 0.79, 1.23))
-        aspect_drift = float(np.clip((1.0 + 0.04 * micro_z) * float(rng.uniform(0.84, 1.17)), 0.76, 1.28))
-        fill_jit = float(rng.uniform(0.85, 1.16))
-        ang_jit = float(np.clip(rng.normal(0.0, 7.5 if _nh_hist else 5.5), -16.0 if _nh_hist else -12.0, 16.0 if _nh_hist else 12.0))
-        _nh_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x34A07E) & 0x7FFFFFFF
+        _nh_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x39A07E) & 0x7FFFFFFF
         _nh_rng = np.random.default_rng(_nh_seed)
+        _dx_sp = style.get("_local_dx_sp")
+        if _dx_sp is not None:
+            _dx_v = float(_dx_sp)
+            if _dx_v <= 2.2:
+                _speed_u = float(np.clip((2.2 - _dx_v) / 1.2 + 0.35, 0.35, 1.0))
+            elif _dx_v >= 4.0:
+                _speed_u = -float(np.clip((_dx_v - 4.0) / 3.0 + 0.35, 0.35, 1.0))
+            else:
+                _speed_u = float(np.clip((3.1 - _dx_v) / 1.8, -0.35, 0.35))
+        # Fast runs -> narrower, more slanted, quicker lighter strokes; slow isolated -> fuller, rounder, steadier
+        _sp_scale = 1.0 - 0.05 * _speed_u
+        _sp_asp = 1.0 - 0.07 * _speed_u
+        _sp_fill = 1.0 - 0.07 * _speed_u
+        _sp_ang = -5.5 * max(0.0, _speed_u)
+
+        size_raw = float(np.clip((rng.uniform(0.81, 1.21) + 0.025 * micro_z) * _sp_scale, 0.77, 1.24))
+        aspect_drift = float(np.clip((1.0 + 0.04 * micro_z) * float(rng.uniform(0.84, 1.17)) * _sp_asp, 0.72, 1.30))
+        fill_jit = float(rng.uniform(0.85, 1.16)) * _sp_fill
+        ang_jit = float(np.clip(rng.normal(_sp_ang, 7.5 if _nh_hist else 5.5), -18.0 if _nh_hist else -13.0, 16.0 if _nh_hist else 12.0))
         style = dict(style)
         style["wobble_px"] = max(0.15, float(style.get("wobble_px", 0.7)) * float(_nh_rng.uniform(0.75, 1.35)))
         style["nib_angle_deg"] = float(style.get("nib_angle_deg", -38.0)) + float(_nh_rng.uniform(-10.0, 10.0))
+        style["_nh_speed_u"] = _speed_u
     else:
         size_raw = float(np.clip(rng.uniform(0.85, 1.18) + 0.02 * micro_z, 0.85, 1.18))
         aspect_drift = float(np.clip(1.0 + 0.035 * micro_z + float(rng.normal(0.0, 0.025)), 0.88, 1.14))

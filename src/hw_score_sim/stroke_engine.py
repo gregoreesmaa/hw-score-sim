@@ -1679,28 +1679,59 @@ def draw_filled_blob(
     theta0 = math.radians(float(angle_deg))
 
     if hollow:
+        # Round 39 (Wave 1 glyph_self_sim): procedural independent upper/lower arc thickness & curvature,
+        # subtle open-loop closure gap (18-28% of non-tablet hollow notes), and start/end overlap overshoot!
+        _is_tab_b = bool(style.get("is_tablet_stylus", False))
+        _h_org = (
+            not _is_tab_b
+            and not bool(style.get("dense_archival", False))
+            and not bool(style.get("hairline_ink_mode"))
+        )
+        _h_rng: Optional[np.random.Generator] = None
+        if _h_org:
+            _h_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x390110) & 0x7FFFFFFF
+            _h_rng = np.random.default_rng(_h_seed)
+            _spd_h = float(np.clip(style.get("_nh_speed_u", 0.0) or 0.0, -1.0, 1.0))
+            if open_gap <= 1e-4 and float(_h_rng.random()) < (0.18 + 0.10 * max(0.0, _spd_h)):
+                open_gap = float(_h_rng.uniform(0.08, 0.22))
+
         # Convert open_gap to radians.
         gap_rad = math.radians(open_gap) if open_gap > 1.0 else float(np.clip(open_gap, 0.0, 0.45)) * 2.0 * math.pi
         # Start near top-right or bottom-left (typical handwritten pen landing).
         start_phi = float(rng.uniform(-0.35, 0.45))
+        if _h_rng is not None and float(_h_rng.random()) < 0.45:
+            start_phi += math.pi  # alternate top-right vs bottom-left landing
         if gap_rad > 1e-4:
             span = 2.0 * math.pi - gap_rad
         else:
             # Slight authentic overlap when closed!
-            span = 2.0 * math.pi + float(rng.uniform(0.08, 0.38))
+            span = 2.0 * math.pi + float(rng.uniform(0.10, 0.42))
 
         n_pts = 28
         phis = np.linspace(start_phi, start_phi + span, n_pts)
         # Organic radial asymmetry so no two hollow ovals are identical.
-        _is_tab_b = bool(style.get("is_tablet_stylus", False))
-        c2 = float(rng.normal(0.0, 0.06 if _is_tab_b else 0.095))
+        c2 = float(rng.normal(0.0, 0.06 if _is_tab_b else 0.105))
         p2 = float(rng.uniform(0.0, 2.0 * math.pi))
-        c3 = float(rng.normal(0.0, 0.045 if _is_tab_b else 0.075))
+        c3 = float(rng.normal(0.0, 0.045 if _is_tab_b else 0.085))
         p3 = float(rng.uniform(0.0, 2.0 * math.pi))
         rmod = 1.0 + c2 * np.cos(2.0 * phis + p2) + c3 * np.cos(3.0 * phis + p3)
 
-        lx = rx * rmod * np.cos(phis)
-        ly = ry * rmod * np.sin(phis)
+        if _h_rng is not None:
+            # Independent upper vs lower arc curvature & thickness modulation
+            top_sc = float(_h_rng.uniform(0.88, 1.13))
+            bot_sc = float(_h_rng.uniform(0.88, 1.13))
+            ly_raw = ry * rmod * np.sin(phis)
+            ly = np.where(ly_raw < 0.0, ly_raw * top_sc, ly_raw * bot_sc)
+            lx = rx * rmod * np.cos(phis)
+            w_top = float(_h_rng.uniform(0.84, 1.18))
+            w_bot = float(_h_rng.uniform(0.84, 1.18))
+            h_wp: Optional[Callable[[np.ndarray], np.ndarray]] = (
+                lambda t_arr, wt=w_top, wb=w_bot: wt + (wb - wt) * (0.5 - 0.5 * np.cos(2.0 * math.pi * t_arr))
+            )
+        else:
+            lx = rx * rmod * np.cos(phis)
+            ly = ry * rmod * np.sin(phis)
+            h_wp = None
         cos_t, sin_t = math.cos(theta0), math.sin(theta0)
         pts = np.column_stack((cx + lx * cos_t - ly * sin_t, cy + lx * sin_t + ly * cos_t))
 
@@ -1710,9 +1741,9 @@ def draw_filled_blob(
         local_style = dict(style)
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), min(rx, ry) * 0.28)
         local_style["tremor_px"] = min(float(style.get("tremor_px", 0.25)), min(rx, ry) * 0.14)
-        local_style["taper_start"] = 0.08
-        local_style["taper_end"] = 0.10
-        draw_calligraphic_polyline(canvas, pts, color_rgb, stroke_w, local_style, kind="hollow_notehead")
+        local_style["taper_start"] = 0.08 if _is_tab_b else (0.10 if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4 else 0.04)
+        local_style["taper_end"] = 0.10 if _is_tab_b else (0.14 if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4 else 0.05)
+        draw_calligraphic_polyline(canvas, pts, color_rgb, stroke_w, local_style, kind="hollow_notehead", width_profile=h_wp)
         return
 
     # Filled organic blob: evaluate perturbed signed-distance field on local bbox.
@@ -1831,20 +1862,30 @@ def draw_filled_blob(
 
     if grain_strength > 0.0 and tooth is not None:
         patch *= np.clip(1.0 - grain_strength * (1.0 - tooth) * 1.15, 0.12, 1.0)
-    # Round 36 (Tier-4b glyph_self_sim): subtle calligraphic nib-fill & eccentric pinhole modulation
-    # on ~30% of non-tablet solid noteheads (position-seeded local RNG; stays 100% solid & legible!).
-    if _nh_blob_org and rx >= 3.2:
+    # Round 36/39 (Wave 1 glyph_self_sim): speed-coupled calligraphic nib-fill, eccentric pinhole/slit,
+    # & subtle rim entry/exit nib-drag flicks on non-tablet solid noteheads (position-seeded local RNG!).
+    _do_flick = False
+    _flick_sgn = 1.0
+    _flick_len = 0.0
+    if _nh_blob_org and rx >= 3.0:
         _b_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x36B10B) & 0x7FFFFFFF
         _b_rng = np.random.default_rng(_b_seed)
-        g_tilt = np.float32(_b_rng.uniform(-0.14, 0.14))
-        patch *= np.clip(np.float32(1.0) + g_tilt * nx, np.float32(0.76), np.float32(1.0))
-        if float(_b_rng.random()) < 0.30:
-            sx_c = np.float32(_b_rng.uniform(-0.22, 0.22))
-            sy_c = np.float32(_b_rng.uniform(-0.20, 0.20))
-            sr_c = np.float32(_b_rng.uniform(0.24, 0.38))
-            dip_c = np.float32(_b_rng.uniform(0.30, 0.52))
-            d2_slit = ((nx - sx_c) / sr_c) ** 2 + ((ny - sy_c) / (sr_c * np.float32(0.85))) ** 2
-            patch *= np.float32(1.0) - dip_c * np.exp(-np.float32(1.6) * d2_slit)
+        _spd_b = float(np.clip(style.get("_nh_speed_u", 0.0) or 0.0, -1.0, 1.0))
+        g_tilt = np.float32(_b_rng.uniform(-0.18, 0.18))
+        g_tilt_y = np.float32(_b_rng.uniform(-0.12, 0.12))
+        patch *= np.clip(np.float32(1.0) + g_tilt * nx + g_tilt_y * ny, np.float32(0.72), np.float32(1.0))
+        slit_prob = float(np.clip(0.22 + 0.16 * max(0.0, _spd_b) - 0.10 * max(0.0, -_spd_b), 0.10, 0.40))
+        if rx >= 3.2 and float(_b_rng.random()) < slit_prob:
+            sx_c = np.float32(_b_rng.uniform(-0.24, 0.24))
+            sy_c = np.float32(_b_rng.uniform(-0.22, 0.22))
+            sr_c = np.float32(_b_rng.uniform(0.24, 0.40))
+            dip_c = np.float32(_b_rng.uniform(0.32, 0.56))
+            d2_slit = ((nx - sx_c) / sr_c) ** 2 + ((ny - sy_c) / (sr_c * np.float32(0.82))) ** 2
+            patch *= np.float32(1.0) - dip_c * np.exp(-np.float32(1.5) * d2_slit)
+        if float(_b_rng.random()) < (0.24 + 0.14 * max(0.0, _spd_b)):
+            _do_flick = True
+            _flick_sgn = 1.0 if float(_b_rng.random()) < 0.5 else -1.0
+            _flick_len = float(_b_rng.uniform(0.14, 0.28)) * rx
     if ink_dropout > 0.08:
         # Occasional subtle dry streak across the center of a filled notehead.
         streak_dir = np.float32(rng.uniform(-0.4, 0.4))
@@ -1886,3 +1927,21 @@ def draw_filled_blob(
     else:
         patch *= np.float32(stroke_opacity)
         canvas.composite_patch(x0, y0, x1, y1, patch, ink_rgb)
+
+    if _do_flick and _flick_len >= 0.7:
+        # Subtle rim entry/exit nib-drag flick (<= 0.14*sp; tapered on quill, flat on modern pen!)
+        _is_hist_f = float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4
+        f_t = np.linspace(0.0, 1.0, 4, dtype=np.float64)
+        c_f, s_f = math.cos(theta0), math.sin(theta0)
+        rim_x = cx + _flick_sgn * rx * 0.85 * c_f
+        rim_y = cy + _flick_sgn * rx * 0.85 * s_f
+        fx_arr = rim_x + _flick_sgn * f_t * _flick_len * c_f
+        fy_arr = rim_y + _flick_sgn * f_t * _flick_len * s_f
+        fr0 = max(0.32, ry * (0.34 if _is_hist_f else 0.28))
+        fr_arr = np.maximum(0.24, fr0 * (1.0 - (0.55 if _is_hist_f else 0.20) * f_t))
+        fa_arr = np.clip(0.88 - (0.48 if _is_hist_f else 0.22) * f_t, 0.25, 1.0)
+        _stamp_discs_to_canvas(
+            canvas, fx_arr, fy_arr, fr_arr, fa_arr, ink_rgb, stroke_opacity, grain_strength,
+            ink_feather=ink_feather, edge_crispness=edge_crispness, ink_mass=ink_mass,
+            ink_granulation=gran_f, ink_shoulder=shoulder_f, ink_pooling=ink_pooling,
+        )

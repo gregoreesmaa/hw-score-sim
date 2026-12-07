@@ -3865,7 +3865,12 @@ def render_score_handwritten(
                             chord_style["ink_feather"] = min(float(ev_style.get("ink_feather", 0.0)), 0.10)
                             chord_style["_in_dense_chord"] = True
                         else:
-                            chord_style = ev_style
+                            chord_style = dict(ev_style)
+                        # Round 39 (Wave 1 glyph_self_sim): local horizontal inter-onset spacing (dx_sp)
+                        # for context-coupled writing speed (dense fast runs vs isolated slow notes)
+                        _dx_l = (ex - ev_xs[ev_idx - 1]) if ev_idx > 0 else 999.0
+                        _dx_r = (ev_xs[ev_idx + 1] - ex) if (ev_idx + 1) < len(ev_xs) else 999.0
+                        chord_style["_local_dx_sp"] = min(_dx_l, _dx_r) / max(sp, 1.0)
 
                         # Ensure adjacent seconds in a chord always get crisp horizontal separation
                         # even when head_x_nudges_sp was not pre-populated by the parser.
@@ -4379,7 +4384,7 @@ def render_score_handwritten(
                             sub_dx = beam_dx * max(0.5, 1.0 - (b_i * beam_step) / max(1.5 * sp, abs(mean_dy)))
                             if b_i == 0:
                                 primary_jts = [
-                                    float(np.clip((it[0] - x0) / dx_span, 0.0, 1.0))
+                                    float(np.clip((it[0] - x0) / dx_span, 0.02, 0.98))
                                     for it in grp_items[1:-1]
                                 ]
                                 _call_draw_beam(
@@ -4475,7 +4480,7 @@ def render_score_handwritten(
                                         sub_sag = curve_sag_px * ((tb - ta) ** 2)
                                         sub_jts = (
                                             [
-                                                float(np.clip((grp_items[k][0] - bx_a) / max(1e-3, bx_b - bx_a), 0.0, 1.0))
+                                                float(np.clip((grp_items[k][0] - bx_a) / max(1e-3, bx_b - bx_a), 0.02, 0.98))
                                                 for k in range(run_start + 1, run_end)
                                             ]
                                             if run_end - run_start >= 2
