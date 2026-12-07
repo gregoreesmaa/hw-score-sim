@@ -224,6 +224,15 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     draw_barline_variant(cb0, 60.0, 20.0, 96.0, 14.0, "repeat_end", "crisp_vertical", {}, np.random.default_rng(10))
     assert not np.array_equal(cb1.buf, cb0.buf)
 
+    # Round 23A/23B: key-signature cadence & volta bracket deterministic response
+    from hw_score_sim.structural_glyphs import draw_keysig_variant
+    ck1 = StrokeCanvas(180, 100, (0.96, 0.95, 0.93), rng=np.random.default_rng(11))
+    ck0 = StrokeCanvas(180, 100, (0.96, 0.95, 0.93), rng=np.random.default_rng(11))
+    yl = [30.0 + i * 10.0 for i in range(5)]
+    draw_keysig_variant(ck1, 30.0, yl, 10.0, 3, "G", "classic_neat", {"archival_clef_calligraphy": 0.85}, np.random.default_rng(11))
+    draw_keysig_variant(ck0, 30.0, yl, 10.0, 3, "G", "classic_neat", {}, np.random.default_rng(11))
+    assert not np.array_equal(ck1.buf, ck0.buf)
+
 
 def test_paper_macro_illum_and_bright_white_preserved() -> None:
     rng_a = np.random.default_rng(123)

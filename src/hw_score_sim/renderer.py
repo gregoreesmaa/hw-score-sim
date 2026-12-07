@@ -4803,7 +4803,18 @@ def render_score_handwritten(
                 px1 = measure_beat_to_x[ped.end_measure](ped.end_beat) if p_ends_here else (sys_lay.x_right - sp * 0.4)
                 if px1 <= px0 + sp * 0.5:
                     px1 = min(sys_lay.x_right - sp * 0.3, px0 + sp * 3.0)
-                py = y_mid(0.5 * (px0 + px1)) + sp * 4.25
+                _ac_pd = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+                _mj_pd = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+                _pd_dy0 = float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_pd if _ac_pd > 1e-4 else 0.0
+                _pd_bow = float(np_rng.uniform(-0.14, 0.14)) * sp * _ac_pd if _ac_pd > 1e-4 else (
+                    float(np_rng.uniform(-0.04, 0.04)) * sp if _mj_pd > 1e-4 else 0.0
+                )
+                _pd_dy1 = (
+                    float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_pd
+                    if _ac_pd > 1e-4
+                    else (float(np_rng.uniform(-0.05, 0.05)) * sp if _mj_pd > 1e-4 else 0.0)
+                )
+                py = y_mid(0.5 * (px0 + px1)) + sp * 4.25 + _pd_dy0
                 ped_w = max(0.85, sp * 0.11)
                 line_x0 = px0
                 if getattr(ped, "sign", True) and p_starts_here:
@@ -4820,16 +4831,21 @@ def render_score_handwritten(
                     if line_x0 < px1 - sp * 0.15:
                         stroke_engine.draw_calligraphic_polyline(
                             canvas,
-                            np.array([[line_x0, py], [px1, py]], dtype=np.float64),
+                            np.array([
+                                [line_x0, py],
+                                [0.5 * (line_x0 + px1), py + 0.5 * _pd_dy1 + _pd_bow],
+                                [px1, py + _pd_dy1],
+                            ], dtype=np.float64),
                             ink_rgb,
                             ped_w,
                             style,
                             kind="volta",
                         )
                     if p_ends_here:
+                        _pd_hk_dx = float(np_rng.uniform(-0.08, 0.08)) * sp * _ac_pd if _ac_pd > 1e-4 else 0.0
                         stroke_engine.draw_calligraphic_polyline(
                             canvas,
-                            np.array([[px1, py], [px1, py - sp * 0.65]], dtype=np.float64),
+                            np.array([[px1, py + _pd_dy1], [px1 + _pd_hk_dx, py + _pd_dy1 - sp * 0.65]], dtype=np.float64),
                             ink_rgb,
                             ped_w,
                             style,

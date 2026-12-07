@@ -1213,16 +1213,37 @@ def draw_volta_variant(
     arch = archetype or resolve_expressive_archetype(style, "volta_archetype")
     w = max(1.0, sp * (0.16 if arch == "angled_hook_jazz" else 0.12))
     hh = sp * 1.15
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
     y_r = y_top + (sp * float(rng.uniform(-0.22, 0.22)) if arch == "slanted_roof_hurried" else 0.0)
-    draw_calligraphic_polyline(canvas, np.array([[x0, y_top], [x1, y_r]], dtype=np.float64), color_rgb, w, style, kind="volta")
+    v_bow = 0.0
+    hk_jit = 0.0
+    lbl_dy = 0.0
+    if ac_clef > 1e-4:
+        y_top = y_top + float(rng.uniform(-0.08, 0.08)) * sp * ac_clef
+        y_r = y_r + float(rng.uniform(-0.12, 0.12)) * sp * ac_clef
+        v_bow = float(rng.uniform(-0.15, 0.15)) * sp * ac_clef
+        hk_jit = float(rng.uniform(-0.08, 0.08)) * sp * ac_clef
+        lbl_dy = float(rng.uniform(-0.08, 0.08)) * sp * ac_clef
+    elif m_jit > 1e-4:
+        y_r = y_r + float(rng.uniform(-0.06, 0.06)) * sp
+        v_bow = float(rng.uniform(-0.05, 0.05)) * sp
+
+    roof_pts = _eval_quad(
+        np.array([x0, y_top], dtype=np.float64),
+        np.array([0.5 * (x0 + x1), 0.5 * (y_top + y_r) + v_bow], dtype=np.float64),
+        np.array([x1, y_r], dtype=np.float64),
+        n=10,
+    )
+    draw_calligraphic_polyline(canvas, roof_pts, color_rgb, w, style, kind="volta")
     if arch == "double_roof_editorial":
-        draw_calligraphic_polyline(canvas, np.array([[x0, y_top - sp * 0.14], [x1, y_r - sp * 0.14]], dtype=np.float64), color_rgb, w * 0.75, style, kind="volta")
+        draw_calligraphic_polyline(canvas, roof_pts - np.array([[0.0, sp * 0.14]]), color_rgb, w * 0.75, style, kind="volta")
     dx_hk = sp * 0.42 if arch == "angled_hook_jazz" else 0.0
     if draw_left_hook:
-        draw_calligraphic_polyline(canvas, np.array([[x0, y_top], [x0 - dx_hk, y_top + hh]], dtype=np.float64), color_rgb, w, style, kind="volta")
-        text_fn(label, x0 + sp * 0.45, y_top + sp * 0.85, sp * 0.82)
+        draw_calligraphic_polyline(canvas, np.array([[x0, y_top], [x0 - dx_hk + hk_jit, y_top + hh]], dtype=np.float64), color_rgb, w, style, kind="volta")
+        text_fn(label, x0 + sp * 0.45, y_top + sp * 0.85 + lbl_dy, sp * 0.82)
     if draw_right_hook or arch == "closed_box_both_hooks":
-        draw_calligraphic_polyline(canvas, np.array([[x1, y_r], [x1 + dx_hk, y_r + hh]], dtype=np.float64), color_rgb, w, style, kind="volta")
+        draw_calligraphic_polyline(canvas, np.array([[x1, y_r], [x1 + dx_hk - hk_jit, y_r + hh]], dtype=np.float64), color_rgb, w, style, kind="volta")
 
 
 def draw_multibar_rest_variant(

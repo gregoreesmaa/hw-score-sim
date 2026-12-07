@@ -1586,14 +1586,28 @@ def draw_keysig_variant(
 
     x_cur = float(x_start)
     spacing = sp * cfg["spacing_sp"]
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
     for idx in range(count):
         step = steps[idx % len(steps)]
-        y_base = _step_to_y(y_lines, x_cur, step, sp)
+        # Round 23A/23B: Era-conditioned key-signature horizontal cadence, pitch-safe vertical micro-drift & tilt
+        x_cad = (
+            float(rng.uniform(-0.08, 0.08)) * sp * ac_clef
+            if ac_clef > 1e-4
+            else (float(rng.uniform(-0.04, 0.04)) * sp if m_jit > 1e-4 else 0.0)
+        )
+        y_cad = float(rng.uniform(-0.04, 0.04)) * sp * ac_clef if ac_clef > 1e-4 else 0.0
+        x_draw = x_cur + x_cad
+        y_base = _step_to_y(y_lines, x_draw, step, sp)
         # Archetype-specific vertical drift & crammed stagger
         y_drift = idx * cfg["y_drift_sp"] * sp
         y_stagger = ((1.0 if idx % 2 == 0 else -1.0) * cfg["stagger_sp"] * sp) if cfg["stagger_sp"] else 0.0
-        y_pos = y_base + y_drift + y_stagger + float(rng.normal(0.0, 0.025 * sp))
-        draw_accidental_variant(canvas, x_cur, y_pos, sp, acc_kind, arch, style, rng, color_rgb=ink)
+        y_pos = y_base + y_drift + y_stagger + y_cad + float(rng.normal(0.0, 0.025 * sp))
+        acc_style = style
+        if ac_clef > 1e-4:
+            acc_style = dict(style)
+            acc_style["slant_deg"] = float(style.get("slant_deg", 0.0)) + float(rng.uniform(-3.0, 3.0)) * ac_clef
+        draw_accidental_variant(canvas, x_draw, y_pos, sp, acc_kind, arch, acc_style, rng, color_rgb=ink)
         x_cur += spacing * float(rng.uniform(0.95, 1.05))
 
     return x_cur
