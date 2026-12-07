@@ -1804,13 +1804,13 @@ def draw_notehead(
 
     if arch == "ink_blot":
         # Heavy, irregular, pooled ink-blot notehead with optional satellite lobe.
-        rx = min(sp * 0.68 * size_j * rx_mult * float(rng.uniform(0.95, 1.12)), sp * 0.62)
-        ry = min(sp * 0.54 * size_j * ry_mult * float(rng.uniform(0.95, 1.12)), sp * 0.38)
+        rx = min(sp * 0.68 * size_j * rx_mult * float(rng.uniform(0.95, 1.12)), sp * 0.74)
+        ry = min(sp * 0.54 * size_j * ry_mult * float(rng.uniform(0.95, 1.12)), sp * 0.46)
         angle = float(rng.normal(base_angle * 0.7, 10.0))
         local_style = dict(style)
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)) + 0.5, 1.1)
         local_style["ink_pooling"] = min(0.85, float(style.get("ink_pooling", 0.2)) + 0.35)
-        local_style["stroke_scale"] = min(float(local_style.get("stroke_scale", 1.0)), 1.25)
+        local_style["stroke_scale"] = min(float(local_style.get("stroke_scale", 1.0)), 1.45)
         local_style["ink_feather"] = min(float(local_style.get("ink_feather", 0.0)), 0.20)
         _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, local_style, rng, fill_density, sp, arch="ink_blot")
         if fill_density >= 0.60:
