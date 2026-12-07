@@ -1122,11 +1122,28 @@ def draw_notehead(
     rx_mult, ry_mult, stroke_mult = _notehead_aspect_scales(aspect)
     fill_w = 0.50 + 0.50 * fill_density  # 0.625 .. 1.25
 
+    # Round 48 (Zero-Blotch Biomechanics Wave 2):
+    # 1. Unbeamed measure-position wrist progression (quarters/halfs/wholes across each bar)
+    # 2. Chord-stack per-notehead independent slant/aspect/weight micro-variation (never twin ovals!)
+    _r48_ang = 0.0
+    if _nh_organic and _nh_rng is not None:
+        if int(style.get("_beam_grp_len", 0) or 0) < 2 and "_meas_pos_u" in style:
+            _mu = float(np.clip(style.get("_meas_pos_u", 0.5), 0.0, 1.0))
+            _m_arc = math.sin(math.pi * _mu)
+            _r48_ang += float(_nh_rng.uniform(-4.5, 5.5)) * (0.4 + 0.6 * _m_arc)
+            rx_mult *= float(_nh_rng.uniform(0.95, 1.05))
+            ry_mult *= float(_nh_rng.uniform(0.94, 1.06))
+        if int(style.get("_chord_n_heads", 1) or 1) >= 2:
+            _r48_ang += float(_nh_rng.uniform(-8.0, 8.0))
+            rx_mult *= float(_nh_rng.uniform(0.91, 1.09))
+            ry_mult *= float(_nh_rng.uniform(0.90, 1.10))
+            stroke_mult *= float(_nh_rng.uniform(0.92, 1.08))
+
     if "notehead_angle_deg" in style:
-        base_angle = float(style["notehead_angle_deg"]) + ang_jit
+        base_angle = float(style["notehead_angle_deg"]) + ang_jit + _r48_ang
     else:
         slant_bias = float(style.get("slant_deg", 0.0)) * 0.25
-        base_angle = float(np.clip(rng.uniform(-42.0, -15.0) - slant_bias + ang_jit, -48.0, -8.0))
+        base_angle = float(np.clip(rng.uniform(-42.0, -15.0) - slant_bias + ang_jit + _r48_ang, -50.0, -6.0))
     ox = float(rng.normal(0.0, 0.03 * sp))
     # Hard-clamp internal oy to ±0.025*sp so combined pitch-slop <= ±0.17*sp
     oy = float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
@@ -2186,6 +2203,12 @@ def draw_stem_and_flag(
         ax = ax + float(_st_rng.uniform(-0.06, 0.06)) * sp
         # Round 40: firm stem-to-notehead ink bridge (overlaps cleanly into notehead body, zero 1px gap!)
         ay = ay + float(_st_rng.uniform(-0.03, 0.08)) * sp * head_dir
+        # Round 48: subtle unbeamed stem-length (±8%) & organic wrist-tilt (±3.6 deg) drift
+        if not beamed and scale_length:
+            _len_r48 = float(_st_rng.uniform(0.92, 1.09))
+            tip_y = ay + (tip_y - ay) * _len_r48
+            _tilt_r48 = math.radians(float(_st_rng.uniform(-3.6, 3.6)))
+            tip_x = tip_x - (tip_y - ay) * math.tan(_tilt_r48)
         if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4:
             stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.90, 1.12)))
             local_style["taper_start"] = float(_st_rng.uniform(0.08, 0.18))
@@ -2857,6 +2880,17 @@ def draw_ledger_line(
     len_mult = float(rng.uniform(1.0 - 0.22 * lj, 1.0 + 0.24 * lj)) if lj > 1e-4 else 1.0
     x_eff = x + (float(rng.uniform(-0.18 * lj, 0.18 * lj)) * sp if lj > 1e-4 else 0.0)
     tilt_extra_rad = math.radians(float(rng.uniform(-4.5 * lj, 4.5 * lj))) if lj > 1e-4 else 0.0
+
+    # Round 48: subtle per-ledger-line overhang length (±14%) & tilt (±2.2 deg) drift on all non-tablet styles
+    if (
+        not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    ):
+        _lg_seed = (int(round(x * 16.0)) * 73856093 ^ int(round(y * 16.0)) * 19349663 ^ 0x481ED6) & 0x7FFFFFFF
+        _lg_rng = np.random.default_rng(_lg_seed)
+        len_mult *= float(_lg_rng.uniform(0.86, 1.15))
+        tilt_extra_rad += math.radians(float(_lg_rng.uniform(-2.2, 2.2)))
 
     def _emit_ledger(pts_in: np.ndarray, lw: float) -> None:
         if abs(tilt_extra_rad) > 1e-5:

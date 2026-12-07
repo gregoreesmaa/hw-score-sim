@@ -3937,6 +3937,8 @@ def render_score_handwritten(
                             _bp_i, _bp_n = beam_group_pos[ev_idx]
                             chord_style["_beam_pos_u"] = float(_bp_i) / float(max(1, _bp_n - 1))
                             chord_style["_beam_grp_len"] = int(_bp_n)
+                        chord_style["_meas_pos_u"] = float(ev_idx) / float(max(1, len(meas.events) - 1))
+                        chord_style["_chord_n_heads"] = int(n_heads)
 
                         # Ensure adjacent seconds in a chord always get crisp horizontal separation
                         # even when head_x_nudges_sp was not pre-populated by the parser.
