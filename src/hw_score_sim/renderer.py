@@ -3755,6 +3755,40 @@ def render_score_handwritten(
                     center_p = page_center_p
                     wrong_p = page_wrong_p
 
+                    # Round 46: gentle within-page cross-system & cross-measure ink-darkness / nib-pressure drift
+                    # (position-seeded local RNG; 0.0 on tablet/clean/dense/hairline; zero sepia bleed onto modern paper)
+                    meas_ink_rgb = ink_rgb
+                    meas_pressure = 1.0
+                    if (
+                        not clean_paper
+                        and not is_tablet_stylus
+                        and not bool(style.get("dense_archival", False))
+                        and not bool(style.get("hairline_ink_mode"))
+                    ):
+                        _wp_seed = (
+                            int(seed) * 2654435761
+                            ^ (cur_active_sys_idx * 73856093)
+                            ^ (m_idx * 19349663)
+                            ^ 0x46D1AF
+                        ) & 0x7FFFFFFF
+                        _wp_rng = np.random.default_rng(_wp_seed)
+                        _sys_wave = math.sin(cur_active_sys_idx * 1.35 + (int(seed) % 17) * 0.41)
+                        _m_drift = float(np.clip(float(_wp_rng.uniform(-0.14, 0.14)) + 0.09 * _sys_wave, -0.18, 0.18))
+                        meas_pressure = float(np.clip(1.0 + _m_drift * 0.72, 0.86, 1.15))
+                        _ink_a = float(np.clip(_m_drift * 0.68, -0.14, 0.14))
+                        if _ink_a < 0.0:
+                            _t_dry = abs(_ink_a)
+                            meas_ink_rgb = tuple(
+                                float(np.clip((1.0 - _t_dry) * float(ink_rgb[c]) + _t_dry * float(paper_rgb[c]), 0.0, 1.0))
+                                for c in range(3)
+                            )
+                        else:
+                            _t_wet = 1.0 - _ink_a * 0.85
+                            meas_ink_rgb = tuple(
+                                float(np.clip(float(ink_rgb[c]) * _t_wet, 0.0, 1.0))
+                                for c in range(3)
+                            )
+
                     for ev_idx, (ev, ex) in enumerate(zip(meas.events, ev_xs)):
                         yc = y_mid(ex)
 
@@ -3773,7 +3807,7 @@ def render_score_handwritten(
                                 cx=ex,
                                 cy=ry,
                                 sp=rest_sp,
-                                color_rgb=ink_rgb,
+                                color_rgb=meas_ink_rgb,
                                 style=style,
                                 rng=np_rng,
                             )
@@ -3871,6 +3905,8 @@ def render_score_handwritten(
                         _dx_l = (ex - ev_xs[ev_idx - 1]) if ev_idx > 0 else 999.0
                         _dx_r = (ev_xs[ev_idx + 1] - ex) if (ev_idx + 1) < len(ev_xs) else 999.0
                         chord_style["_local_dx_sp"] = min(_dx_l, _dx_r) / max(sp, 1.0)
+                        if abs(meas_pressure - 1.0) > 1e-4:
+                            chord_style["stroke_scale"] = float(chord_style.get("stroke_scale", 1.0)) * meas_pressure
 
                         # Ensure adjacent seconds in a chord always get crisp horizontal separation
                         # even when head_x_nudges_sp was not pre-populated by the parser.
@@ -3979,7 +4015,7 @@ def render_score_handwritten(
                                 cx=hx,
                                 cy=ny,
                                 sp=eff_sp,
-                                color_rgb=ink_rgb,
+                                color_rgb=meas_ink_rgb,
                                 style=chord_style,
                                 rng=np_rng,
                                 notehead_shape=nh_shape,
@@ -4378,10 +4414,18 @@ def render_score_handwritten(
                         ]
                         n_beams = max(beam_levels)
                         beam_step = glyph_variants.get_beam_spacing_sp(style) * sp
-                        beam_draw_style = style
-                        if n_beams >= 2:
+                        beam_draw_style = dict(style)
+                        if not is_tablet_stylus:
+                            _bg_seed = (int(round(x0 * 16.0)) * 73856093 ^ int(round(y0 * 16.0)) * 19349663 ^ 0x46BEA1) & 0x7FFFFFFF
+                            _bg_rng = np.random.default_rng(_bg_seed)
+                            beam_draw_style["beam_thickness_scale"] = (
+                                float(style.get("beam_thickness_scale", 1.0)) * float(_bg_rng.uniform(0.90, 1.12)) * meas_pressure
+                            )
+                            if n_beams >= 2:
+                                beam_step = max(sp * 0.68, beam_step * float(_bg_rng.uniform(0.96, 1.16)))
+                                beam_draw_style["_multi_beam"] = True
+                        elif n_beams >= 2:
                             beam_step = max(beam_step, sp * 0.68)
-                            beam_draw_style = dict(style)
                             beam_draw_style["_multi_beam"] = True
                         splay_out = (grp_ord % 2 == 0)
                         for b_i in range(n_beams):
@@ -4400,7 +4444,7 @@ def render_score_handwritten(
                                     x1=x1 + beam_dx,
                                     y1=y1 + b_off,
                                     sp=sp,
-                                    color_rgb=ink_rgb,
+                                    color_rgb=meas_ink_rgb,
                                     style=beam_draw_style,
                                     rng=np_rng,
                                     extra_sag_px=curve_sag_px,
