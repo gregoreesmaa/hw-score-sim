@@ -2172,24 +2172,30 @@ def draw_stem_and_flag(
             stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.90, 1.12)))
             local_style["taper_start"] = float(_st_rng.uniform(0.08, 0.18))
             local_style["taper_end"] = float(_st_rng.uniform(0.16, 0.30))
-            _root_prob = 0.80
-            _root_len_rng = (0.55, 0.95)
-            _root_w_rng = (1.30, 1.60)
-            _root_lean_deg = 6.0
+            _root_prob = 0.84
+            _root_len_rng = (0.55, 1.25)
+            _root_w_rng = (1.30, 1.66)
+            _root_lean_deg = 6.5
+            _tip_pool_prob = 0.45
+            _tip_len_rng = (0.35, 0.62)
+            _tip_w_rng = (1.14, 1.36)
         else:
             stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.93, 1.08)))
             local_style["taper_start"] = float(_st_rng.uniform(0.02, 0.05))
             local_style["taper_end"] = float(_st_rng.uniform(0.03, 0.07))
-            _root_prob = 0.62
-            _root_len_rng = (0.45, 0.80)
-            _root_w_rng = (1.18, 1.44)
-            _root_lean_deg = 4.5
+            _root_prob = 0.68
+            _root_len_rng = (0.45, 1.00)
+            _root_w_rng = (1.18, 1.46)
+            _root_lean_deg = 5.0
+            _tip_pool_prob = 0.30
+            _tip_len_rng = (0.30, 0.50)
+            _tip_w_rng = (1.08, 1.24)
 
-        # Round 43 (Wave 5 glyph_self_sim): authentic calligraphic notehead-to-stem root ink-pool
+        # Round 43/44 (Wave 5+6 glyph_self_sim): authentic calligraphic notehead-to-stem root ink-pool
         # When the pen turns from notehead into vertical stem, ink pools slightly thicker over the first
-        # 0.45-0.95 sp and tapers smoothly back to stem width -> preserves L/P/d/b connectivity at 1400px!
+        # 0.45-1.30 sp and tapers smoothly back to stem width -> preserves L/P/d/b connectivity at 1400px!
         if stem_arch not in ("hairline_needle", "detached_gap", "tapered_quill", "whip_taper") and float(_st_rng.random()) < _root_prob:
-            _r_len = min(L * 0.42, sp * float(_st_rng.uniform(*_root_len_rng)))
+            _r_len = min(L * 0.46, sp * float(_st_rng.uniform(*_root_len_rng)))
             _frac = _r_len / max(L, 1e-3)
             _r_lean = _r_len * math.tan(math.radians(float(_st_rng.uniform(-_root_lean_deg, _root_lean_deg))))
             _rx0 = ax
@@ -2214,6 +2220,34 @@ def draw_stem_and_flag(
                 kind="stem_root",
                 width_profile=lambda t_arr: 1.0 - 0.50 * t_arr,
             )
+
+        # Round 44 (Wave 6): beam-to-stem & flag-root corner calligraphic ink-pool at (tip_x, tip_y)
+        if (
+            (beamed or flags > 0)
+            and stem_arch not in ("hairline_needle", "detached_gap", "tapered_quill", "whip_taper")
+            and float(_st_rng.random()) < _tip_pool_prob
+        ):
+            _t_len = min(L * 0.30, sp * float(_st_rng.uniform(*_tip_len_rng)))
+            _tf = _t_len / max(L, 1e-3)
+            _tx0 = tip_x - (tip_x - ax) * _tf
+            _ty0 = tip_y - (tip_y - ay) * _tf
+            _tip_pts = np.array([[_tx0, _ty0], [tip_x, tip_y]], dtype=np.float64)
+            _tip_w = max(0.95, stem_w * float(_st_rng.uniform(*_tip_w_rng)))
+            _tip_st = dict(local_style)
+            _tip_st["taper_start"] = 0.04
+            _tip_st["taper_end"] = 0.02
+            _saved_sc = getattr(canvas, "_stroke_count", None)
+            draw_calligraphic_polyline(
+                canvas,
+                _tip_pts,
+                color_rgb,
+                _tip_w,
+                _tip_st,
+                kind="stem_corner",
+                width_profile=lambda t_arr: 0.58 + 0.42 * t_arr,
+            )
+            if _saved_sc is not None:
+                canvas._stroke_count = _saved_sc
 
     # ------------------------------------------------------------------
     # 18 Stem Archetypes
@@ -2841,6 +2875,26 @@ def draw_ledger_line(
         else:
             pts_use = pts_in
         draw_calligraphic_polyline(canvas, pts_use, color_rgb, lw, local_style, kind="ledger")
+        # Round 44 (Wave 6): subtle ledger-to-notehead contact ink-pool (non-tablet, position-seeded)
+        if (
+            not bool(style.get("is_tablet_stylus", False))
+            and not bool(style.get("dense_archival", False))
+            and not bool(style.get("hairline_ink_mode"))
+        ):
+            _lg_seed = (int(round(x_eff * 16.0)) * 73856093 ^ int(round(y * 16.0)) * 19349663 ^ 0x441ED6) & 0x7FFFFFFF
+            _lg_rng = np.random.default_rng(_lg_seed)
+            _lg_hist = float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4
+            if float(_lg_rng.random()) < (0.55 if _lg_hist else 0.36):
+                _hw_p = sp * float(_lg_rng.uniform(0.18, 0.34))
+                _p_pts = np.array([[x_eff - _hw_p, y], [x_eff + _hw_p, y]], dtype=np.float64)
+                if abs(tilt_extra_rad) > 1e-5:
+                    _p_pts = _rot_pts(_p_pts - np.array([[x_eff, y]]), x_eff, y, tilt_extra_rad)
+                _saved_sc_lg = getattr(canvas, "_stroke_count", None)
+                draw_calligraphic_polyline(
+                    canvas, _p_pts, color_rgb, lw * float(_lg_rng.uniform(1.26, 1.50)), local_style, kind="ledger"
+                )
+                if _saved_sc_lg is not None:
+                    canvas._stroke_count = _saved_sc_lg
 
     if lstyle == "crisp":
         half_w = sp * 0.92 * len_mult
