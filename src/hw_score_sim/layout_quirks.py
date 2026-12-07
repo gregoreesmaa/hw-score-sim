@@ -193,9 +193,9 @@ def make_manuscript_paper(
             width,
         )
         fine_noise += fiber * np.float32(paper_grain * 0.11 * flatbed_lowf_scale)
-        # Round 26 (Historical-ONLY): isotropic 1-2 px archival cotton-rag / scanner micro-grain
+        # Round 26/27 (Historical-ONLY): isotropic 1-2 px archival cotton-rag / scanner micro-grain
         # (lifts outer high-freq fft_ring3 & fine-scale Gabor std while remaining 100% GT-safe)
-        amg = float(np.clip(style.get("archival_micro_grain", 0.0) or 0.0, 0.0, 0.08))
+        amg = float(np.clip(style.get("archival_micro_grain", 0.0) or 0.0, 0.0, 0.12))
         if amg > 1e-4:
             hf_1px = rng.standard_normal((height, width)).astype(np.float32)
             hf_2px = _bilinear_upsample(
@@ -204,6 +204,25 @@ def make_manuscript_paper(
                 width,
             )
             fine_noise += hf_1px * np.float32(amg * 0.55) + hf_2px * np.float32(amg * 0.75)
+
+        # Round 27 (Historical-ONLY): soft flatbed-scan outer 4-6% margin/gutter patina
+        # (smoothly fades to 0 before notation margins; never a hard frame)
+        abp = float(np.clip(style.get("archival_border_patina", 0.0) or 0.0, 0.0, 0.45))
+        if abp > 1e-4:
+            ef = float(rng.uniform(0.042, 0.062))
+            u_x = np.linspace(0.0, 1.0, width, dtype=np.float32)
+            u_y = np.linspace(0.0, 1.0, height, dtype=np.float32)
+            d_l = np.clip((ef - u_x) / ef, 0.0, 1.0) ** 2
+            d_r = np.clip((ef - (1.0 - u_x)) / ef, 0.0, 1.0) ** 2
+            d_t = np.clip((ef - u_y) / ef, 0.0, 1.0) ** 2
+            d_b = np.clip((ef - (1.0 - u_y)) / ef, 0.0, 1.0) ** 2
+            # Stronger patina on one binding-gutter side (left or right folio edge)
+            if float(rng.random()) < 0.5:
+                d_l = d_l * np.float32(1.45)
+            else:
+                d_r = d_r * np.float32(1.45)
+            border_ramp = np.clip(np.maximum(d_l + d_r, (d_t + d_b)[:, None]), 0.0, 1.45)
+            fine_noise -= (border_ramp * np.float32(abp)).astype(np.float32)
         img += fine_noise[:, :, None]
 
     # 2. Subtle archival paper aging & mid-scale rag mottling (~16-24 px at 1024 px canonical scale)

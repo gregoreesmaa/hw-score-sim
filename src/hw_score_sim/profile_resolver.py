@@ -2292,7 +2292,9 @@ def resolve_page_and_expressive_profile(
         if resolved.get("quill_terminal_hook") is None and st.get("quill_terminal_hook") is None:
             resolved["quill_terminal_hook"] = round(float(0.20 + 0.22 * _u01("r26_qth", name, raw_era)), 4)
         if resolved.get("archival_micro_grain") is None and st.get("archival_micro_grain") is None:
-            resolved["archival_micro_grain"] = round(float(0.022 + 0.020 * _u01("r26_amg", name, raw_era)), 4)
+            resolved["archival_micro_grain"] = round(float(0.046 + 0.042 * _u01("r27_amg", name, raw_era)), 4)
+        if resolved.get("archival_border_patina") is None and st.get("archival_border_patina") is None:
+            resolved["archival_border_patina"] = round(float(0.16 + 0.16 * _u01("r27_abp", name, raw_era)), 4)
 
         # Round 8/10A structural polish (Historical-ONLY): gentler dry-rastrum micro-gap [0.22, 0.36]
         # + broad-nib calligraphic taper + broad-nib clef/accidental quill calligraphy.
@@ -2303,7 +2305,8 @@ def resolve_page_and_expressive_profile(
         if resolved.get("archival_clef_calligraphy") is None and st.get("archival_clef_calligraphy") is None:
             resolved["archival_clef_calligraphy"] = round(float(0.65 + 0.30 * _u01("r10_acc", name, raw_era)), 4)
 
-        # Round 11 (Historical-ONLY): liquid iron-gall 4-8 px ink-pooling variance (lifts ink_pool_s4_var)
+        # Round 11/27 (Historical-ONLY): liquid iron-gall ink-pooling with consistent bottle darkness
+        # (tighter ink_var [0.09, 0.15] & calibrated ink_granulation [0.28, 0.48] -> lowers ink_core_darkness_iqr)
         ip_h = float(resolved.get("ink_pooling", st.get("ink_pooling", 0.25)) or 0.25)
         if ip_h < 0.56:
             resolved["ink_pooling"] = round(float(0.56 + 0.28 * _u01("r11_ip", name, raw_era)), 4)
@@ -2311,11 +2314,13 @@ def resolve_page_and_expressive_profile(
         if im_h < 0.50:
             resolved["ink_mass"] = round(float(0.50 + 0.30 * _u01("r11_im", name, raw_era)), 4)
         ig_h = float(resolved.get("ink_granulation", st.get("ink_granulation", 0.24)) or 0.24)
-        if ig_h < 0.46:
-            resolved["ink_granulation"] = round(float(0.46 + 0.28 * _u01("r11_ig", name, raw_era)), 4)
+        resolved["ink_granulation"] = round(
+            float(np.clip(ig_h if 0.28 <= ig_h <= 0.48 else (0.28 + 0.20 * _u01("r27_ig", name, raw_era)), 0.28, 0.48)), 4
+        )
         iv_h = float(resolved.get("ink_var", st.get("ink_var", 0.10)) or 0.10)
-        if iv_h < 0.20:
-            resolved["ink_var"] = round(float(0.20 + 0.10 * _u01("r11_iv", name, raw_era)), 4)
+        resolved["ink_var"] = round(
+            float(np.clip(iv_h if 0.09 <= iv_h <= 0.15 else (0.09 + 0.06 * _u01("r27_iv", name, raw_era)), 0.09, 0.15)), 4
+        )
         na_cur = float(resolved.get("nib_anisotropy", st.get("nib_anisotropy", 0.0)) or 0.0)
         if na_cur < 0.42:
             resolved["nib_anisotropy"] = round(float(0.42 + 0.26 * _u01("r7_na", name, raw_era)), 4)
