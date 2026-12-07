@@ -156,6 +156,7 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     assert 0.70 <= float(pen_res["system_slant_drift_deg"]) <= 1.65
     assert 0.25 <= float(pen_res["beam_curve_px"]) <= 0.88
     assert 2.0 <= float(pen_res["glyph_tilt_jitter_deg"]) <= 4.05
+    assert 0.08 <= float(pen_res.get("stem_len_jitter_frac", 0.0) or 0.0) <= 0.20
     assert float(pen_res.get("archival_clef_calligraphy", 0.0) or 0.0) == 0.0
     assert float(pen_res.get("quill_terminal_hook", 0.0) or 0.0) == 0.0
     assert float(pen_res.get("archival_micro_grain", 0.0) or 0.0) == 0.0

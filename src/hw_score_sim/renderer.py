@@ -464,6 +464,10 @@ def layout_score_pages(
     bow_cfg_abs = abs(float(style.get("staff_curve_px", 4.0)))
     explicit_sys_slope = style.get("sys_slope_deg")
     explicit_sys_bow = style.get("sys_bow_px")
+    # Round 32 (Tier-4b cross_sys_slope_std): coherent page-level base slope shared across all systems
+    # on a page (±0.35 deg) + tiny per-system residual (±0.05-0.16 deg) matching real ~0.0023 slope std.
+    page_slope_lim = float(np.clip(slope_cfg_abs * 0.5, 0.0, 0.35))
+    page_slope_deg = float(rng.uniform(-page_slope_lim, page_slope_lim)) if page_slope_lim > 1e-4 else 0.0
 
     active_sys_count = 0
     prev_bot_ext_sp = 2.6
@@ -619,8 +623,8 @@ def layout_score_pages(
             if explicit_sys_slope is not None:
                 sys_slope_deg = float(np.clip(explicit_sys_slope, -1.5, 1.5))
             else:
-                slope_lim = float(np.clip(slope_cfg_abs * 1.6, 0.25, 1.5))
-                sys_slope_deg = float(np.clip(rng.uniform(-slope_lim, slope_lim), -1.5, 1.5))
+                res_lim = float(np.clip(slope_cfg_abs * 0.18, 0.05, 0.16)) if slope_cfg_abs > 1e-4 else 0.0
+                sys_slope_deg = float(np.clip(page_slope_deg + (rng.uniform(-res_lim, res_lim) if res_lim > 1e-4 else 0.0), -1.5, 1.5))
             if explicit_sys_bow is not None:
                 sys_bow_px = float(np.clip(explicit_sys_bow, -9.0, 9.0))
             else:
@@ -3098,8 +3102,8 @@ def render_score_handwritten(
                 np_rng,
             )
             if use_shared_sys_curve:
-                res_slope = float(np_rng.uniform(-0.15, 0.15))
-                res_bow = float(np_rng.uniform(-1.5, 1.5))
+                res_slope = float(np_rng.uniform(-0.08, 0.08))
+                res_bow = float(np_rng.uniform(-1.2, 1.2))
                 y_fn_2, ctrl_pts = _apply_shared_system_curve(
                     y_fn_2,
                     ctrl_pts,

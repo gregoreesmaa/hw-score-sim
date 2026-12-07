@@ -1044,13 +1044,16 @@ def draw_notehead(
             default_weights=_DEFAULT_NOTEHEAD_WEIGHTS,
         )
 
-    # Intra-page coherent allograph mixing (0.18-0.32, +0.15 on 16th/32nd runs, 0.0 if exact_archetype=True).
+    # Intra-page coherent allograph mixing (0.18-0.42, +0.15 on 16th/32nd runs, 0.0 if exact_archetype=True).
+    _is_tab_nh = bool(style.get("is_tablet_stylus", False))
     if not bool(style.get("exact_archetype", False)):
         if "allograph_mix_prob" in style:
             base_mix = float(np.clip(style["allograph_mix_prob"], 0.0, 1.0))
         else:
             wob = float(style.get("wobble_px", 0.7))
             base_mix = float(np.clip(0.18 + 0.07 * wob, 0.18, 0.32))
+            if not _is_tab_nh:
+                base_mix = min(0.45, base_mix + 0.10)
         is_fast_run = raw_dk in ("16th", "32nd", "16", "32", "semiquaver", "demisemiquaver") or bool(
             style.get("_in_fast_run", False)
         )
@@ -1069,21 +1072,33 @@ def draw_notehead(
     dur_slope = float(np.clip(resolve_ductus_param(style, "duration_head_scale_slope", 0.0), -0.22, 0.25))
     dur_scale = float(np.clip(1.0 + dur_slope * math.log2(raw_beats), 0.72, 1.28))
 
-    # Correlated slant / size / aspect micro-drift
+    # Round 32 (Tier-4b glyph_self_sim): per-notehead organic angle, aspect, scale & fill variation
+    # (both historical & modern non-tablet; crisp on tablet_stylus & exact_archetype; 100% pitch-safe!)
+    _nh_organic = (not _is_tab_nh) and (not bool(style.get("exact_archetype", False)))
+    _nh_hist = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0)) > 1e-4
     micro_z = float(rng.normal(0.0, 1.0))
-    size_raw = float(np.clip(rng.uniform(0.85, 1.18) + 0.02 * micro_z, 0.85, 1.18))
+    if _nh_organic:
+        size_raw = float(np.clip(rng.uniform(0.83, 1.20) + 0.025 * micro_z, 0.80, 1.22))
+        aspect_drift = float(np.clip((1.0 + 0.04 * micro_z) * float(rng.uniform(0.86, 1.15)), 0.78, 1.26))
+        fill_jit = float(rng.uniform(0.88, 1.14))
+        ang_jit = float(np.clip(rng.normal(0.0, 6.5 if _nh_hist else 4.5), -14.0 if _nh_hist else -10.0, 14.0 if _nh_hist else 10.0))
+    else:
+        size_raw = float(np.clip(rng.uniform(0.85, 1.18) + 0.02 * micro_z, 0.85, 1.18))
+        aspect_drift = float(np.clip(1.0 + 0.035 * micro_z + float(rng.normal(0.0, 0.025)), 0.88, 1.14))
+        fill_jit = 1.0
+        ang_jit = float(np.clip(1.2 * micro_z, -3.0, 3.0))
+
     size_j = size_raw * float(style.get("notehead_scale", 1.0)) * dur_scale
-    aspect_drift = float(np.clip(1.0 + 0.035 * micro_z + float(rng.normal(0.0, 0.025)), 0.88, 1.14))
     aspect = float(np.clip(float(style.get("notehead_aspect", 1.0)) * aspect_drift, 0.25, 2.20))
-    fill_density = float(np.clip(style.get("notehead_fill_density", 1.0), 0.25, 1.50))
+    fill_density = float(np.clip(float(style.get("notehead_fill_density", 1.0)) * fill_jit, 0.25, 1.50))
     rx_mult, ry_mult, stroke_mult = _notehead_aspect_scales(aspect)
     fill_w = 0.50 + 0.50 * fill_density  # 0.625 .. 1.25
 
     if "notehead_angle_deg" in style:
-        base_angle = float(style["notehead_angle_deg"]) + float(np.clip(1.2 * micro_z, -3.0, 3.0))
+        base_angle = float(style["notehead_angle_deg"]) + ang_jit
     else:
         slant_bias = float(style.get("slant_deg", 0.0)) * 0.25
-        base_angle = float(np.clip(rng.uniform(-42.0, -15.0) - slant_bias + 1.5 * micro_z, -42.0, -15.0))
+        base_angle = float(np.clip(rng.uniform(-42.0, -15.0) - slant_bias + ang_jit, -48.0, -8.0))
     ox = float(rng.normal(0.0, 0.03 * sp))
     # Hard-clamp internal oy to ±0.025*sp so combined pitch-slop <= ±0.17*sp
     oy = float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
