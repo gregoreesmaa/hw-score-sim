@@ -2292,9 +2292,9 @@ def resolve_page_and_expressive_profile(
         if resolved.get("quill_terminal_hook") is None and st.get("quill_terminal_hook") is None:
             resolved["quill_terminal_hook"] = round(float(0.20 + 0.22 * _u01("r26_qth", name, raw_era)), 4)
         if resolved.get("archival_micro_grain") is None and st.get("archival_micro_grain") is None:
-            resolved["archival_micro_grain"] = round(float(0.062 + 0.028 * _u01("r30_amg", name, raw_era)), 4)
+            resolved["archival_micro_grain"] = round(float(0.058 + 0.027 * _u01("r31_amg", name, raw_era)), 4)
         if resolved.get("archival_ink_contrast_stretch") is None and st.get("archival_ink_contrast_stretch") is None:
-            resolved["archival_ink_contrast_stretch"] = round(float(0.28 + 0.18 * _u01("r30_ics", name, raw_era)), 4)
+            resolved["archival_ink_contrast_stretch"] = round(float(0.22 + 0.17 * _u01("r31_ics", name, raw_era)), 4)
 
         # Round 8/10A structural polish (Historical-ONLY): gentler dry-rastrum micro-gap [0.22, 0.36]
         # + broad-nib calligraphic taper + broad-nib clef/accidental quill calligraphy.
@@ -2340,11 +2340,16 @@ def resolve_page_and_expressive_profile(
             pm_cur = float(resolved.get("paper_mottle", st.get("paper_mottle", 0.08)))
             if pm_cur < 0.15:
                 resolved["paper_mottle"] = round(float(0.15 + 0.06 * _u01("r6_pm", name, raw_era)), 4)
-            # Subtle archival verso bleed-through patina on 18c-19c sheets (VARIANCE.md §4.3 compliant)
+            # Subtle archival verso bleed-through patina on 18c-19c sheets (Round 31: [0.10, 0.16] softens inter-system troughs)
             if not clean_paper and era in ("renaissance", "baroque", "classical", "romantic"):
                 bt_cur = float(resolved.get("bleed_through", st.get("bleed_through", 0.0)))
-                if bt_cur < 0.085:
-                    resolved["bleed_through"] = round(float(0.085 + 0.055 * _u01("r4_bt", name, raw_era)), 4)
+                if bt_cur < 0.10:
+                    resolved["bleed_through"] = round(float(0.10 + 0.06 * _u01("r31_bt", name, raw_era)), 4)
+
+        # Round 31 (Historical-ONLY): gently tighten inter-system gap by ~8% (closes vert_proj_cv without collisions)
+        if st.get("inter_system_gap_mult") is None:
+            isgm_cur = float(resolved.get("inter_system_gap_mult", 1.0) or 1.0)
+            resolved["inter_system_gap_mult"] = round(float(np.clip(isgm_cur * 0.92, 0.72, 1.08)), 4)
 
         # Predominantly isotropic cotton-rag paper (eliminates 90-deg 2D-FFT vertical-stripe aniso spike)
         if not dense_archival and archival_layout is None and resolved.get("paper_laid_orientation") is None and st.get("paper_laid_orientation") is None:
