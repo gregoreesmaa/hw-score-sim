@@ -1364,87 +1364,104 @@ def draw_notehead(
     # ------------------------------------------------------------------
     # Filled noteheads ("filled")
     # ------------------------------------------------------------------
-    # Round 40 (Wave 2 glyph_self_sim): multi-topology calligraphic filled noteheads within the SAME page
-    # (diagonal broad-nib slash, asymmetric teardrop/comma, tilted rhomb, curved crescent, classic oval),
-    # pulling fill_mean from 0.73 -> ~0.64 & lifting fill_std while keeping 100% pitch/solidity GT safety!
-    # Strictly gated to standard oval-family archetypes (never override explicit slim/needle/wedge/diamond
+    # Round 40/41 (Wave 2+3 glyph_self_sim): softer single-stroke calligraphic filled noteheads within the SAME page
+    # (diagonal broad-nib slash, asymmetric teardrop/comma, smooth pinched S-almond, curved crescent, classic oval),
+    # pulling fill_mean from 0.748 -> ~0.65 & lifting fill_std >= 0.17 with zero sharp polygon corners (recovering
+    # 55d / T2b PM / patch_lf) while keeping 100% pitch-pinned solidity GT safety!
+    # Strictly gated to non-slim/non-special calligraphic archetypes (never override explicit slim/needle/wedge/diamond
     # archetypes or exact_archetype=True or minimal unit-test dicts without a full style profile).
     if (
         _nh_organic
         and _nh_rng is not None
         and not bool(style.get("_in_dense_chord", False))
         and not bool(style.get("exact_archetype", False))
-        and ("name" in style or "pen_type" in style)
-        and arch in ("oval", "compact", "round", "slanted_oval", "teardrop", "heavy_oval")
+        and "_local_dx_sp" in style
+        and arch in (
+            "oval",
+            "compact",
+            "teardrop",
+            "slash",
+            "broad_nib_lozenge",
+            "open_loop",
+            "zigzag_fill",
+            "boomerang_hook",
+            "chevron_wedge",
+        )
     ):
         _u_top = float(_nh_rng.random())
-        _p_slash = 0.22 + 0.10 * max(0.0, _speed_u)
+        _p_slash = 0.26 + 0.08 * max(0.0, _speed_u)
         _p_tear = _p_slash + 0.22
-        _p_rhomb = _p_tear + 0.18
-        _p_cresc = _p_rhomb + (0.16 + 0.10 * max(0.0, _speed_u))
-        _rx_t = sp * 0.62 * size_j * rx_mult
-        _ry_t = sp * 0.43 * size_j * ry_mult
-        _rad_t = math.radians(float(base_angle + float(_nh_rng.uniform(-7.0, 7.0))))
+        _p_almond = _p_tear + 0.20
+        _p_cresc = _p_almond + (0.18 + 0.06 * max(0.0, _speed_u))
+        _rx_t = sp * float(_nh_rng.uniform(0.58, 0.67)) * size_j * rx_mult
+        _ry_t = sp * float(_nh_rng.uniform(0.39, 0.46)) * size_j * ry_mult
+        _rad_t = math.radians(float(base_angle + float(_nh_rng.uniform(-7.5, 7.5))))
         _st_t = dict(style)
         if _nh_hist:
-            _st_t["taper_start"] = float(_nh_rng.uniform(0.08, 0.18))
-            _st_t["taper_end"] = float(_nh_rng.uniform(0.10, 0.22))
+            _st_t["taper_start"] = float(_nh_rng.uniform(0.10, 0.22))
+            _st_t["taper_end"] = float(_nh_rng.uniform(0.12, 0.24))
         else:
             _st_t["taper_start"] = float(_nh_rng.uniform(0.02, 0.05))
-            _st_t["taper_end"] = float(_nh_rng.uniform(0.03, 0.07))
+            _st_t["taper_end"] = float(_nh_rng.uniform(0.03, 0.06))
 
         if _u_top < _p_slash:
-            # A. Diagonal broad-nib slash / heavy angled stroke (fill ~ 0.50-0.62)
-            _bow = float(_nh_rng.uniform(-0.22, 0.22)) * _ry_t
+            # A. Smooth diagonal broad-nib slash / angled stroke (fill ~ 0.54-0.63, zero sharp corners)
+            _bow = float(_nh_rng.uniform(-0.20, 0.20)) * _ry_t
             _pts = _eval_quad(
-                np.array([-_rx_t * 1.04, _ry_t * 0.42]),
+                np.array([-_rx_t * 1.06, _ry_t * 0.40]),
                 np.array([0.0, _bow]),
-                np.array([_rx_t * 1.04, -_ry_t * 0.42]),
-                n=10,
-            )
-            _w_sl = max(1.1, sp * float(_nh_rng.uniform(0.44, 0.58)) * size_j * stroke_mult * fill_w)
-            draw_calligraphic_polyline(canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_sl, _st_t, kind="notehead_slash")
-            return
-        if _u_top < _p_tear:
-            # B. Asymmetric teardrop / comma-hook stroke (fuller on one side, crisp tapered tail on other)
-            _sgn_t = 1.0 if float(_nh_rng.random()) < 0.5 else -1.0
-            _pts = _eval_quad(
-                np.array([-_sgn_t * _rx_t * 0.92, _ry_t * 0.26]),
-                np.array([0.0, -_ry_t * 0.42]),
-                np.array([_sgn_t * _rx_t * 1.08, _ry_t * 0.34]),
+                np.array([_rx_t * 1.06, -_ry_t * 0.40]),
                 n=12,
             )
-            _w_td = max(1.0, sp * float(_nh_rng.uniform(0.46, 0.60)) * size_j * stroke_mult * fill_w)
-            _wp_td = lambda t_arr: 1.32 - 0.82 * (t_arr ** 1.3)
+            _w_sl = max(1.0, sp * float(_nh_rng.uniform(0.40, 0.52)) * size_j * stroke_mult * fill_w)
+            _wp_sl = lambda t_arr: 0.86 + 0.28 * np.sin(math.pi * t_arr)
+            draw_calligraphic_polyline(
+                canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_sl, _st_t, kind="notehead_slash", width_profile=_wp_sl
+            )
+            return
+        if _u_top < _p_tear:
+            # B. Smooth asymmetric teardrop / comma-hook stroke (fuller head, crisp organic tail; fill ~ 0.56-0.65)
+            _sgn_t = 1.0 if float(_nh_rng.random()) < 0.5 else -1.0
+            _pts = _eval_quad(
+                np.array([-_sgn_t * _rx_t * 0.94, _ry_t * 0.24]),
+                np.array([0.0, -_ry_t * 0.40]),
+                np.array([_sgn_t * _rx_t * 1.08, _ry_t * 0.32]),
+                n=14,
+            )
+            _w_td = max(1.0, sp * float(_nh_rng.uniform(0.42, 0.54)) * size_j * stroke_mult * fill_w)
+            _wp_td = lambda t_arr: 1.28 - 0.72 * (t_arr ** 1.25)
             draw_calligraphic_polyline(
                 canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_td, _st_t, kind="notehead_teardrop", width_profile=_wp_td
             )
             return
-        if _u_top < _p_rhomb:
-            # C. Tilted calligraphic rhomb / pinched-oval (distinct sharp diagonal corners)
-            _verts = np.array([
-                [-_rx_t * 0.98, 0.0],
-                [0.0, -_ry_t * 0.88],
-                [_rx_t * 0.98, 0.0],
-                [0.0, _ry_t * 0.88],
-                [-_rx_t * 0.90, -_ry_t * 0.08],
-            ], dtype=np.float64) + _nh_rng.normal(0.0, 0.04 * sp, size=(5, 2))
-            _w_rh = max(0.95, sp * float(_nh_rng.uniform(0.32, 0.44)) * size_j * stroke_mult * fill_w)
-            draw_calligraphic_polyline(canvas, _rot_pts(_verts, nx, ny, _rad_t), color_rgb, _w_rh, _st_t, kind="notehead_rhomb")
-            _core = np.array([[-_rx_t * 0.56, 0.0], [_rx_t * 0.56, 0.0]], dtype=np.float64)
-            draw_calligraphic_polyline(canvas, _rot_pts(_core, nx, ny, _rad_t), color_rgb, _w_rh * 1.25, _st_t, kind="notehead_rhomb")
+        if _u_top < _p_almond:
+            # C. Smooth single-stroke calligraphic pinched S-almond (replaces sharp polygon rhomb; fill ~ 0.58-0.67)
+            _sgn_s = 1.0 if float(_nh_rng.random()) < 0.5 else -1.0
+            _inf = _sgn_s * float(_nh_rng.uniform(0.10, 0.24)) * _ry_t
+            _pts = _eval_cubic(
+                np.array([-_rx_t * 1.04, _ry_t * 0.22]),
+                np.array([-_rx_t * 0.32, -_ry_t * 0.46 + _inf]),
+                np.array([_rx_t * 0.32, _ry_t * 0.46 - _inf]),
+                np.array([_rx_t * 1.04, -_ry_t * 0.22]),
+                n=14,
+            )
+            _w_al = max(1.0, sp * float(_nh_rng.uniform(0.42, 0.54)) * size_j * stroke_mult * fill_w)
+            _wp_al = lambda t_arr: 0.78 + 0.44 * np.sin(math.pi * t_arr)
+            draw_calligraphic_polyline(
+                canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_al, _st_t, kind="notehead_almond", width_profile=_wp_al
+            )
             return
         if _u_top < _p_cresc:
-            # D. Quick curved crescent / arched-dash stroke (fill ~ 0.48-0.60)
+            # D. Quick smooth curved crescent / arched-dash stroke (fill ~ 0.52-0.62)
             _dir_c = 1.0 if float(_nh_rng.random()) < 0.5 else -1.0
             _pts = _eval_quad(
-                np.array([-_rx_t * 1.02, _dir_c * _ry_t * 0.36]),
-                np.array([0.0, -_dir_c * _ry_t * 0.58]),
-                np.array([_rx_t * 1.02, _dir_c * _ry_t * 0.28]),
-                n=11,
+                np.array([-_rx_t * 1.04, _dir_c * _ry_t * 0.34]),
+                np.array([0.0, -_dir_c * _ry_t * 0.56]),
+                np.array([_rx_t * 1.04, _dir_c * _ry_t * 0.26]),
+                n=12,
             )
-            _w_cr = max(1.0, sp * float(_nh_rng.uniform(0.42, 0.56)) * size_j * stroke_mult * fill_w)
-            _wp_cr = lambda t_arr: 0.72 + 0.62 * np.sin(math.pi * t_arr)
+            _w_cr = max(0.95, sp * float(_nh_rng.uniform(0.38, 0.50)) * size_j * stroke_mult * fill_w)
+            _wp_cr = lambda t_arr: 0.76 + 0.50 * np.sin(math.pi * t_arr)
             draw_calligraphic_polyline(
                 canvas, _rot_pts(_pts, nx, ny, _rad_t), color_rgb, _w_cr, _st_t, kind="notehead_crescent", width_profile=_wp_cr
             )

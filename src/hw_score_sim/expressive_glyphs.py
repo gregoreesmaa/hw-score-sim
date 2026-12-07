@@ -389,6 +389,7 @@ def draw_slur_variant(
         _sl_rng = np.random.default_rng(_sl_seed)
         if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4:
             base_w = max(0.80, base_w * float(_sl_rng.uniform(0.86, 1.16)))
+            h = h * float(_sl_rng.uniform(0.88, 1.14))
             lst = _st(
                 style,
                 taper_start=float(_sl_rng.uniform(0.18, 0.34)),
@@ -396,6 +397,7 @@ def draw_slur_variant(
             )
         else:
             base_w = max(0.80, base_w * float(_sl_rng.uniform(0.92, 1.09)))
+            h = h * float(_sl_rng.uniform(0.91, 1.10))
             lst = _st(
                 style,
                 taper_start=float(_sl_rng.uniform(0.16, 0.24)),
@@ -664,6 +666,23 @@ def draw_dynamic_variant(
         dyn_slope_y = float(rng.uniform(-0.04, 0.04)) * sp
 
     w = max(0.85, sp * float(style.get("dynamic_stroke_ratio", 0.19)) * wm)
+    # Round 41 (Wave 3 glyph_self_sim): position-seeded per-instance dynamic proportion/slant/weight diversity
+    if (
+        not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    ):
+        _dn_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x41D91A) & 0x7FFFFFFF
+        _dn_rng = np.random.default_rng(_dn_seed)
+        sx = float(sx) * float(_dn_rng.uniform(0.88, 1.13))
+        sy = float(sy) * float(_dn_rng.uniform(0.88, 1.13))
+        step_sp = float(step_sp) * float(_dn_rng.uniform(0.89, 1.12))
+        if ac_clef > 1e-4:
+            slant = float(slant) + float(_dn_rng.uniform(-5.0, 5.0))
+            w = max(0.80, w * float(_dn_rng.uniform(0.86, 1.15)))
+        else:
+            slant = float(slant) + float(_dn_rng.uniform(-3.5, 3.5))
+            w = max(0.80, w * float(_dn_rng.uniform(0.91, 1.09)))
     lst = _st(style, ink_pooling=0.55) if arch == "beethoven_slashed_bold" else style
     step = sp * step_sp
     x0 = cx - 0.5 * step * (len(chars) - 1)
@@ -746,16 +765,35 @@ def draw_hairpin_variant(
     base_w = max(0.8, sp * float(style.get("hairpin_stroke_ratio", 0.13)) * (
         1.40 if arch == "wide_flared_dramatic" else 0.65 if arch == "narrow_needle_slit" else 1.0
     ))
+    # Round 41 (Wave 3 glyph_self_sim): position-seeded per-hairpin opening, arm bow & weight diversity
+    _hp_rng = None
+    if (
+        not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    ):
+        _hp_seed = (int(round(vx * 16.0)) * 73856093 ^ int(round(yc * 16.0)) * 19349663 ^ 0x41AA1B) & 0x7FFFFFFF
+        _hp_rng = np.random.default_rng(_hp_seed)
+        half_h = half_h * float(_hp_rng.uniform(0.86, 1.16))
+        if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4:
+            base_w = max(0.75, base_w * float(_hp_rng.uniform(0.86, 1.15)))
+        else:
+            base_w = max(0.75, base_w * float(_hp_rng.uniform(0.91, 1.09)))
 
     gap_x = sgn_dir * sp * 0.30 if arch == "open_vertex_gap" else (-sgn_dir * sp * 0.28 if arch == "crossed_overshoot_x" else 0.0)
     for arm_sign in (-1.0, 1.0):
         vy = yc + (arm_sign * sp * 0.12 if arch == "open_vertex_gap" else -arm_sign * sp * 0.14 if arch == "crossed_overshoot_x" else 0.0)
-        oy = yc + (0.0 if (arch == "asymmetric_tilted_wedge" and arm_sign > 0) else arm_sign * half_h * (1.55 if arch == "asymmetric_tilted_wedge" else 1.0))
+        _arm_asym = float(_hp_rng.uniform(-0.10, 0.10)) * sp if _hp_rng is not None else 0.0
+        oy = yc + _arm_asym + (0.0 if (arch == "asymmetric_tilted_wedge" and arm_sign > 0) else arm_sign * half_h * (1.55 if arch == "asymmetric_tilted_wedge" else 1.0))
         p0 = np.array([vx + gap_x, vy + float(rng.normal(0.0, 0.03 * sp))], dtype=np.float64)
         p2 = np.array([ox, oy + float(rng.normal(0.0, 0.03 * sp))], dtype=np.float64)
         if arch == "bowed_curved_arms":
             mid = 0.5 * (p0 + p2) + np.array([0.0, arm_sign * sp * 0.26])
             pts = _eval_quad(p0, mid, p2, n=16)
+        elif _hp_rng is not None:
+            _bow_hp = float(_hp_rng.uniform(-0.08, 0.08)) * sp
+            mid = 0.5 * (p0 + p2) + np.array([0.0, _bow_hp])
+            pts = _eval_quad(p0, mid, p2, n=12)
         else:
             pts = np.vstack((p0, p2))
         draw_calligraphic_polyline(canvas, pts, color_rgb, base_w, style, kind="hairpin")
@@ -804,6 +842,9 @@ def draw_articulation_variant(
     arch = archetype or resolve_expressive_archetype(style, "articulation_archetype")
     s = -1.0 if above else 1.0
     w = max(0.95, sp * 0.14 * (1.40 if arch == "heavy_jazz_marker" else 1.0))
+    _ar_rng = None
+    _ar_sx = 1.0
+    _ar_sy = 1.0
     if (
         not bool(style.get("is_tablet_stylus", False))
         and not bool(style.get("dense_archival", False))
@@ -811,10 +852,12 @@ def draw_articulation_variant(
     ):
         _ar_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x37A471) & 0x7FFFFFFF
         _ar_rng = np.random.default_rng(_ar_seed)
+        _ar_sx = float(_ar_rng.uniform(0.85, 1.17))
+        _ar_sy = float(_ar_rng.uniform(0.85, 1.17))
         if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4:
-            w = max(0.80, w * float(_ar_rng.uniform(0.86, 1.16)))
+            w = max(0.80, w * float(_ar_rng.uniform(0.85, 1.17)))
         else:
-            w = max(0.80, w * float(_ar_rng.uniform(0.92, 1.09)))
+            w = max(0.80, w * float(_ar_rng.uniform(0.91, 1.10)))
     ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
     m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
     cx = cx + float(rng.normal(0.0, 0.02 * sp))
@@ -827,41 +870,45 @@ def draw_articulation_variant(
         art_tilt = math.radians(float(rng.uniform(-m_jit, m_jit)))
     else:
         art_tilt = 0.0
+    if _ar_rng is not None:
+        art_tilt += math.radians(float(_ar_rng.uniform(-5.5, 5.5)) if ac_clef > 1e-4 else float(_ar_rng.uniform(-3.5, 3.5)))
 
     if art == "staccato":
         if arch == "keil_baroque_wedge":
             pts = np.array([
-                [cx, cy - s * sp * 0.45],
-                [cx - sp * 0.14, cy + s * sp * 0.18],
-                [cx + sp * 0.14, cy + s * sp * 0.18],
-                [cx, cy - s * sp * 0.45],
+                [cx, cy - s * sp * 0.45 * _ar_sy],
+                [cx - sp * 0.14 * _ar_sx, cy + s * sp * 0.18 * _ar_sy],
+                [cx + sp * 0.14 * _ar_sx, cy + s * sp * 0.18 * _ar_sy],
+                [cx, cy - s * sp * 0.45 * _ar_sy],
             ], dtype=np.float64)
             draw_calligraphic_polyline(canvas, _rot_about(pts, cx, cy, art_tilt), color_rgb, w * 1.15, style, kind="articulation")
-        elif arch == "hurried_slash_flick":
-            pts = np.array([[cx - sp * 0.14, cy + sp * 0.16], [cx + sp * 0.18, cy - sp * 0.18]], dtype=np.float64)
+        elif arch == "hurried_slash_flick" or (_ar_rng is not None and float(_ar_rng.random()) < 0.22):
+            pts = np.array([[cx - sp * 0.14 * _ar_sx, cy + sp * 0.16 * _ar_sy], [cx + sp * 0.18 * _ar_sx, cy - sp * 0.18 * _ar_sy]], dtype=np.float64)
             draw_calligraphic_polyline(
                 canvas,
                 _rot_about(pts, cx, cy, art_tilt),
                 color_rgb, w * 1.1, style, kind="articulation",
             )
         elif arch == "flat_squared_fermata":
-            pts = np.array([[cx - sp * 0.18, cy], [cx + sp * 0.18, cy]], dtype=np.float64)
+            pts = np.array([[cx - sp * 0.18 * _ar_sx, cy], [cx + sp * 0.18 * _ar_sx, cy]], dtype=np.float64)
             draw_calligraphic_polyline(
                 canvas,
                 _rot_about(pts, cx, cy, art_tilt),
                 color_rgb, w * 1.35, style, kind="articulation",
             )
         else:
-            r = max(1.4, sp * (0.24 if arch == "horseshoe_deep_fermata" else 0.17))
+            r = max(1.4, sp * (0.24 if arch == "horseshoe_deep_fermata" else 0.17)) * (0.5 * (_ar_sx + _ar_sy))
             rx, ry, ang = _quill_dot_params(r, style, rng)
             draw_filled_blob(canvas, cx, cy, rx, ry, ang, color_rgb, style)
     elif art == "staccatissimo":
-        hh = sp * 0.46
-        pts = np.array([[cx - sp * 0.14, cy + s * hh], [cx, cy - s * hh * 0.65], [cx + sp * 0.14, cy + s * hh]], dtype=np.float64)
+        hh = sp * 0.46 * _ar_sy
+        pts = np.array([[cx - sp * 0.14 * _ar_sx, cy + s * hh], [cx, cy - s * hh * 0.65], [cx + sp * 0.14 * _ar_sx, cy + s * hh]], dtype=np.float64)
         draw_calligraphic_polyline(canvas, _rot_about(pts, cx, cy, art_tilt), color_rgb, w * 1.25, style, kind="articulation")
     elif art == "tenuto":
-        hw = sp * (0.64 if arch == "heavy_jazz_marker" else 0.46 if arch == "flat_squared_fermata" else 0.54)
-        pts = np.array([[cx - hw, cy], [cx + hw, cy + float(rng.normal(0.0, 0.04 * sp))]], dtype=np.float64)
+        hw = sp * (0.64 if arch == "heavy_jazz_marker" else 0.46 if arch == "flat_squared_fermata" else 0.54) * _ar_sx
+        _ten_bow = float(_ar_rng.uniform(-0.07, 0.07)) * sp if _ar_rng is not None else 0.0
+        _y_end = cy + float(rng.normal(0.0, 0.04 * sp))
+        pts = _eval_quad(np.array([cx - hw, cy]), np.array([cx, 0.5 * (cy + _y_end) + _ten_bow]), np.array([cx + hw, _y_end]), n=8)
         draw_calligraphic_polyline(
             canvas,
             _rot_about(pts, cx, cy, art_tilt),
@@ -899,22 +946,26 @@ def draw_articulation_variant(
             color_rgb, w * 2.15, style, kind="articulation",
         )
     elif art == "accent":
-        hw = sp * (0.72 if arch in ("romantic_expressive_trill", "heavy_jazz_marker") else 0.56)
-        hh = sp * (0.42 if arch == "heavy_jazz_marker" else 0.34)
+        hw = sp * (0.72 if arch in ("romantic_expressive_trill", "heavy_jazz_marker") else 0.56) * _ar_sx
+        hh = sp * (0.42 if arch == "heavy_jazz_marker" else 0.34) * _ar_sy
+        _ac_top = float(_ar_rng.uniform(0.86, 1.15)) if _ar_rng is not None else 1.0
+        _ac_bot = float(_ar_rng.uniform(0.86, 1.15)) if _ar_rng is not None else 1.0
         if arch == "romantic_expressive_trill":
-            top = _eval_quad(np.array([cx - hw, cy - hh]), np.array([cx, cy - hh * 0.35]), np.array([cx + hw, cy]), 10)
-            bot = _eval_quad(np.array([cx - hw, cy + hh]), np.array([cx, cy + hh * 0.35]), np.array([cx + hw, cy]), 10)
+            top = _eval_quad(np.array([cx - hw * _ac_top, cy - hh * _ac_top]), np.array([cx, cy - hh * 0.35]), np.array([cx + hw, cy]), 10)
+            bot = _eval_quad(np.array([cx - hw * _ac_bot, cy + hh * _ac_bot]), np.array([cx, cy + hh * 0.35]), np.array([cx + hw, cy]), 10)
             draw_calligraphic_polyline(canvas, _rot_about(top, cx, cy, art_tilt), color_rgb, w * 1.15, style, kind="articulation")
             draw_calligraphic_polyline(canvas, _rot_about(bot, cx, cy, art_tilt), color_rgb, w * 1.15, style, kind="articulation")
         else:
-            pts = np.array([[cx - hw, cy - hh], [cx + hw, cy], [cx - hw, cy + hh]], dtype=np.float64)
+            pts = np.array([[cx - hw * _ac_top, cy - hh * _ac_top], [cx + hw, cy], [cx - hw * _ac_bot, cy + hh * _ac_bot]], dtype=np.float64)
             draw_calligraphic_polyline(canvas, _rot_about(pts, cx, cy, art_tilt), color_rgb, w * 1.20, style, kind="articulation")
     elif art == "marcato":
-        hw, hh = sp * (0.44 if arch == "heavy_jazz_marker" else 0.36), sp * 0.55
-        pts = np.array([[cx - hw, cy - s * hh * 0.5], [cx, cy + s * hh * 0.62], [cx + hw, cy - s * hh * 0.5]], dtype=np.float64)
+        hw, hh = sp * (0.44 if arch == "heavy_jazz_marker" else 0.36) * _ar_sx, sp * 0.55 * _ar_sy
+        _mc_l = float(_ar_rng.uniform(0.88, 1.14)) if _ar_rng is not None else 1.0
+        _mc_r = float(_ar_rng.uniform(0.88, 1.14)) if _ar_rng is not None else 1.0
+        pts = np.array([[cx - hw * _mc_l, cy - s * hh * 0.5], [cx, cy + s * hh * 0.62], [cx + hw * _mc_r, cy - s * hh * 0.5]], dtype=np.float64)
         draw_calligraphic_polyline(canvas, _rot_about(pts, cx, cy, art_tilt), color_rgb, w * 1.25, style, kind="articulation")
     elif art == "fermata":
-        hw, hh = sp * 0.96, sp * 0.80
+        hw, hh = sp * 0.96 * _ar_sx, sp * 0.80 * _ar_sy
         asym = float(rng.uniform(-0.12, 0.12)) * ac_clef if ac_clef > 1e-4 else 0.0
         hw_l = hw * (1.0 - asym)
         hw_r = hw * (1.0 + asym)
