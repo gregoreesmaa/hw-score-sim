@@ -1497,8 +1497,10 @@ def _draw_gt_safe_scribe_micro_marks(
             if b_idx == 0 and float(lrng.random()) >= 0.78:
                 continue
             mnum = str(sys_lay.measure_start + b_idx + 1)
-            mx = float(bx0) + sp * float(lrng.uniform(0.10, 0.35))
-            my = float(top_st.y_center) - sp * float(lrng.uniform(3.25, 3.65))
+            # Shift bar-0 measure numbers slightly left of the clef slot so they never collide with 8va '8' above G-clef
+            _x_off_mn = -sp * float(lrng.uniform(0.35, 0.65)) if b_idx == 0 else sp * float(lrng.uniform(0.10, 0.35))
+            mx = max(4.0, float(bx0) + _x_off_mn)
+            my = float(top_st.y_center) - sp * float(lrng.uniform(3.45, 3.85))
             est_w = max(sp * 0.85, len(mnum) * sp * 0.64)
             bbox = (mx - 0.25 * sp, my - 1.05 * sp, mx + est_w + 0.25 * sp, my + 0.25 * sp)
             if guard.is_safe(*bbox):

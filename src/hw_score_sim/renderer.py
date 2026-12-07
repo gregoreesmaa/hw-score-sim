@@ -174,32 +174,36 @@ def layout_score_pages(
     has_explicit_sp = ("sp" in style and style["sp"] is not None) or (
         "staff_space" in style and style["staff_space"] is not None
     )
-    sp_base = float(style.get("sp", style.get("staff_space", 12.2 if page_h >= 1500 else 16.0)))
+    res_scale = max(1.0, float(max(page_w, page_h)) / 1440.0)
+    sp_base = float(style.get("sp", style.get("staff_space", (12.2 if page_h >= 1500 else 16.0) * res_scale)))
     if has_explicit_sp:
         if n_staves >= 5:
-            sp = min(sp_base, 10.5)
+            sp = min(sp_base, 10.5 * res_scale)
         elif n_staves == 4:
-            sp = min(sp_base, 12.0)
+            sp = min(sp_base, 12.0 * res_scale)
         elif n_staves == 3:
-            sp = min(sp_base, 13.5)
+            sp = min(sp_base, 13.5 * res_scale)
         elif n_staves == 2:
-            sp = min(sp_base, 15.0)
+            sp = min(sp_base, 15.0 * res_scale)
         else:
             sp = sp_base
     else:
         if n_staves >= 5:
-            sp = min(sp_base, 9.4)
+            sp = min(sp_base, 9.4 * res_scale)
         elif n_staves == 4:
-            sp = min(sp_base, 10.2)
+            sp = min(sp_base, 10.2 * res_scale)
         elif n_staves == 3:
-            sp = min(sp_base, 10.8)
+            sp = min(sp_base, 10.8 * res_scale)
         elif n_staves == 2:
-            sp = min(sp_base, 11.4)
+            sp = min(sp_base, 11.4 * res_scale)
         else:
-            sp = min(sp_base, 12.2 if page_h >= 1500 else 16.0)
+            sp = min(sp_base, (12.2 if page_h >= 1500 else 16.0) * res_scale)
 
     sp_scale_mult = float(np.clip(style.get("sp_scale_mult", 1.0), 0.58, 1.55))
-    sp = float(np.clip(sp * sp_scale_mult, 8.0, 26.0))
+    # Nyquist legibility floor: ensure sp >= 4.5 px when downsampled to 1024px longest edge
+    sp_floor = max(8.0, 4.5 * float(max(page_w, page_h)) / 1024.0)
+    sp_ceil = max(26.0, 26.0 * res_scale)
+    sp = float(np.clip(sp * sp_scale_mult, sp_floor, sp_ceil))
 
     default_mx_frac = float(style.get("margin_x", page_w * 0.048)) / max(1.0, float(page_w))
     ml_frac = float(np.clip(style.get("margin_left_frac", default_mx_frac), 0.015, 0.20))
@@ -1267,9 +1271,12 @@ def _draw_tuplet_bracket(
     ink_rgb: Any,
     style: Dict[str, Any],
     np_rng: np.random.Generator,
+    normal_num: Optional[int] = None,
 ) -> None:
     """Draw a hand-drawn tuplet bracket with centered handwritten numeral (6 archetypes)."""
-    expressive_glyphs.draw_tuplet_variant(canvas, x0, y0, x1, y1, num, above, sp, ink_rgb, style, np_rng)
+    expressive_glyphs.draw_tuplet_variant(
+        canvas, x0, y0, x1, y1, num, above, sp, ink_rgb, style, np_rng, normal_num=normal_num
+    )
 
 
 def _draw_hairpin(
@@ -2402,10 +2409,23 @@ def plan_measure_beam_groups(
     split_prob = float(np.clip(style.get("beam_split_to_flag_prob", 0.0), 0.0, 1.0))
 
     n = len(events)
-    if mode == "all_flags_vocal":
-        return [None] * n
-
     beamable_kinds = ("eighth", "16th", "32nd")
+    if mode == "all_flags_vocal":
+        # Bug 2-7: Never unbeam dense lyric-free 32nd runs or tuplets into colliding 3-hook scribbles!
+        has_32nd_or_tuplet = any(
+            isinstance(ev, NoteEvent)
+            and not ev.is_grace
+            and (ev.duration_kind == "32nd" or ev.tuplet_id is not None)
+            for ev in events
+        )
+        n_beamable = sum(
+            1 for ev in events if isinstance(ev, NoteEvent) and not ev.is_grace and ev.duration_kind in beamable_kinds
+        )
+        has_lyrics = any(bool(getattr(ev, "lyrics", ())) for ev in events if isinstance(ev, NoteEvent))
+        if has_32nd_or_tuplet and n_beamable >= 4 and not has_lyrics:
+            mode = "standard_beat"
+        else:
+            return [None] * n
     eff: List[Optional[int]] = [
         ev.beam_group if (isinstance(ev, NoteEvent) and not ev.is_grace and ev.duration_kind in beamable_kinds) else None
         for ev in events
@@ -3856,7 +3876,7 @@ def render_score_handwritten(
                                     )
                             if ev.tuplet_id is not None and ev.tuplet_actual:
                                 tuplet_groups.setdefault(ev.tuplet_id, []).append(
-                                    (ex, yc - sp * 2.4, yc + sp * 2.4, ev.tuplet_actual, 1 if ev.voice % 2 == 1 else -1)
+                                    (ex, yc - sp * 2.4, yc + sp * 2.4, ev.tuplet_actual, 1 if ev.voice % 2 == 1 else -1, getattr(ev, "tuplet_normal", None))
                                 )
                             continue
 
@@ -4263,11 +4283,19 @@ def render_score_handwritten(
                                     expressive_glyphs.draw_arpeggio_variant(
                                         canvas, arp_x, y_top_arp, y_bot_arp, sp, ink_rgb, style, np_rng
                                     )
-                                elif (art == "tremolo" or art.startswith("tremolo-") or art.startswith("tremolo_")) and ev.duration_kind not in ("whole", "breve"):
-                                    trem_y = 0.45 * far_y + 0.55 * tip_y
-                                    _draw_articulation(
-                                        canvas, stroke_engine, art, stem_x, trem_y, stem_dir == 1, sp, ink_rgb, style, np_rng
-                                    )
+                                elif art == "tremolo" or art.startswith("tremolo-") or art.startswith("tremolo_"):
+                                    if ev.duration_kind in ("whole", "breve"):
+                                        # Bug 2-8: Draw whole/breve tremolos centered above/below the stemless notehead
+                                        trem_above = min(ys_note) >= yc
+                                        trem_y = (min(ys_note) - sp * 1.15) if trem_above else (max(ys_note) + sp * 1.15)
+                                        _draw_articulation(
+                                            canvas, stroke_engine, art, ex, trem_y, trem_above, sp, ink_rgb, style, np_rng
+                                        )
+                                    else:
+                                        trem_y = 0.45 * far_y + 0.55 * tip_y
+                                        _draw_articulation(
+                                            canvas, stroke_engine, art, stem_x, trem_y, stem_dir == 1, sp, ink_rgb, style, np_rng
+                                        )
                                 elif art == "harmonic":
                                     # Small open harmonic circle 'o' above notehead
                                     r_h = max(1.6, sp * 0.26)
@@ -4366,7 +4394,7 @@ def render_score_handwritten(
                             top_ref = min(min(ys_note), tip_y) - sp * 0.95
                             bot_ref = max(max(ys_note), tip_y) + sp * 0.95
                             tuplet_groups.setdefault(ev.tuplet_id, []).append(
-                                (ex, top_ref, bot_ref, ev.tuplet_actual, stem_dir)
+                                (ex, top_ref, bot_ref, ev.tuplet_actual, stem_dir, getattr(ev, "tuplet_normal", None))
                             )
 
                         rendered_notes[(m_idx, ev_idx)] = (
@@ -4379,27 +4407,29 @@ def render_score_handwritten(
 
                     # Draw beamed stems + beams
                     for grp_ord, grp_items in enumerate(beam_groups.values()):
-                        if len(grp_items) == 1:
-                            sx, fy, ty, sdir, dk = grp_items[0]
-                            n_flags = {"eighth": 1, "16th": 2, "32nd": 3}.get(dk, 1)
-                            glyph_variants.draw_stem_and_flag(
-                                canvas=canvas,
-                                x=sx,
-                                y0=fy,
-                                y1=ty,
-                                sp=sp,
-                                flags=n_flags,
-                                stem_up=(sdir == 1),
-                                color_rgb=ink_rgb,
-                                style=style,
-                                rng=np_rng,
-                                scale_length=False,
-                            )
+                        # Bug 2-3: sort by x and fall back to individual flags if collapsed span < 0.25*sp
+                        grp_items = sorted(grp_items, key=lambda it: it[0])
+                        if len(grp_items) == 1 or (grp_items[-1][0] - grp_items[0][0]) < sp * 0.25:
+                            for sx, fy, ty, sdir, dk in grp_items:
+                                n_flags = {"eighth": 1, "16th": 2, "32nd": 3}.get(dk, 1)
+                                glyph_variants.draw_stem_and_flag(
+                                    canvas=canvas,
+                                    x=sx,
+                                    y0=fy,
+                                    y1=ty,
+                                    sp=sp,
+                                    flags=n_flags,
+                                    stem_up=(sdir == 1),
+                                    color_rgb=ink_rgb,
+                                    style=style,
+                                    rng=np_rng,
+                                    scale_length=False,
+                                )
                             continue
 
                         x0, _, _, sdir, _ = grp_items[0]
                         x1 = grp_items[-1][0]
-                        dx_span = max(1e-3, x1 - x0)
+                        dx_span = max(sp * 0.25, x1 - x0)
                         geom = glyph_variants.compute_beam_geometry(grp_items, sp, style, rng=np_rng)
                         y0 = geom["y0"]
                         y1 = geom["y1"]
@@ -4429,7 +4459,7 @@ def render_score_handwritten(
                         beam_dx = -mean_dy * math.tan(math.radians(eff_beam_slant)) * 0.90
 
                         for sx, fy, _, _, _ in grp_items:
-                            t = (sx - x0) / dx_span
+                            t = float(np.clip((sx - x0) / dx_span, 0.0, 1.0))
                             by = _beam_y(t)
                             glyph_variants.draw_stem_and_flag(
                                 canvas=canvas,
@@ -4554,8 +4584,8 @@ def render_score_handwritten(
                                         else:
                                             bx_a = grp_items[run_start][0]
                                             bx_b = grp_items[run_end][0]
-                                        ta = (bx_a - x0) / dx_span
-                                        tb = (bx_b - x0) / dx_span
+                                        ta = float(np.clip((bx_a - x0) / dx_span, 0.0, 1.0))
+                                        tb = float(np.clip((bx_b - x0) / dx_span, 0.0, 1.0))
                                         if beam_grouping_mode == "feathered_splay":
                                             # Fan secondary/tertiary beams outward (accelerando) or inward (ritardando).
                                             f_a = (0.24 + 1.52 * ta) if splay_out else (1.76 - 1.52 * ta)
@@ -4598,6 +4628,7 @@ def render_score_handwritten(
                         tx0 = t_items[0][0] - sp * 0.35
                         tx1 = t_items[-1][0] + sp * 0.35
                         t_num = t_items[0][3]
+                        t_normal = t_items[0][5] if len(t_items[0]) > 5 else None
                         sdir_avg = sum(it[4] for it in t_items)
                         above = sdir_avg >= 0
                         if above:
@@ -4605,7 +4636,8 @@ def render_score_handwritten(
                         else:
                             ty = max(it[2] for it in t_items) + sp * 0.35
                         _draw_tuplet_bracket(
-                            canvas, stroke_engine, glyph_variants, tx0, ty, tx1, ty, t_num, above, sp, ink_rgb, style, np_rng
+                            canvas, stroke_engine, glyph_variants, tx0, ty, tx1, ty, t_num, above, sp, ink_rgb, style, np_rng,
+                            normal_num=t_normal,
                         )
 
                     # Dynamics

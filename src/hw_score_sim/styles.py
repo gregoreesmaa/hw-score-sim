@@ -1381,7 +1381,11 @@ def resolve_beam_grouping_mode(style: dict[str, Any]) -> str:
         return val
     name = str(style.get("name", ""))
     era = str(style.get("era", ""))
-    return _det_pick("beam_grouping", name, era, BEAM_GROUPING_MODES)
+    low = name.lower()
+    # Bug 2-7: only auto-pick all_flags_vocal on genuinely vocal/choral/song styles
+    is_vocal = any(k in low for k in ("vocal", "choral", "choir", "lied", "song", "cantata", "hymn", "aria"))
+    pool = BEAM_GROUPING_MODES if is_vocal else tuple(m for m in BEAM_GROUPING_MODES if m != "all_flags_vocal")
+    return _det_pick("beam_grouping", name, era, pool)
 
 
 def _normalize_rest_weights(raw_weights: dict[str, Any]) -> dict[str, float]:

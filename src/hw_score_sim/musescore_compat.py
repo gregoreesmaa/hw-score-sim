@@ -1446,19 +1446,16 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         raw_voice = int(v_txt) if v_txt else 1
                     except ValueError:
                         raw_voice = 1
-                    if 1 <= raw_voice <= 4:
-                        voice = raw_voice
-                    else:
-                        vkey = (s, raw_voice)
-                        if vkey not in staff_voice_map:
-                            used_on_staff = {v for (st_k, _), v in staff_voice_map.items() if st_k == s}
-                            preferred = ((raw_voice - 1) % 4) + 1
-                            if preferred not in used_on_staff:
-                                staff_voice_map[vkey] = preferred
-                            else:
-                                avail = [v for v in (1, 2, 3, 4) if v not in used_on_staff]
-                                staff_voice_map[vkey] = avail[0] if avail else preferred
-                        voice = staff_voice_map[vkey]
+                    vkey = (s, raw_voice)
+                    if vkey not in staff_voice_map:
+                        used_on_staff = {v for (st_k, _), v in staff_voice_map.items() if st_k == s}
+                        preferred = raw_voice if (1 <= raw_voice <= 4) else (((raw_voice - 1) % 4) + 1)
+                        if preferred not in used_on_staff:
+                            staff_voice_map[vkey] = preferred
+                        else:
+                            avail = [v for v in (1, 2, 3, 4) if v not in used_on_staff]
+                            staff_voice_map[vkey] = avail[0] if avail else preferred
+                    voice = staff_voice_map[vkey]
 
                     dur_txt = child.findtext("duration")
                     dur_beats = (float(dur_txt) / float(divisions)) if (dur_txt and not is_grace) else 0.0

@@ -1225,7 +1225,9 @@ def draw_clef_variant(
         _draw_c_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
 
     if octave_shift != 0:
-        y8 = y_draw + (sp * 2.75 * cfg["sy"] if octave_shift < 0 else -sp * 2.75 * cfg["sy"])
+        # Place 8va cleanly ABOVE G-clef top finial (-3.95*sp) so it never embeds inside the finial;
+        # place 8vb cleanly BELOW clef (+2.95*sp).
+        y8 = y_draw + (sp * 2.95 * cfg["sy"] if octave_shift < 0 else -sp * 3.95 * cfg["sy"])
         _draw_small_octave_8(canvas, x, y8, sp, ink, local_style, cfg, rng)
 
 

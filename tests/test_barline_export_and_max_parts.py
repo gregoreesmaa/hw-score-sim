@@ -112,7 +112,9 @@ class TestBarlineExportAndMaxParts(unittest.TestCase):
         sys_p = layout_score_pages(score, page_w=1650, page_h=2200, max_parts=6)
         self.assertGreaterEqual(len(sys_p), 1)
         self.assertEqual(len(sys_p[0].staves), 6)
-        self.assertLessEqual(sys_p[0].staves[0].sp, 10.5 + 1e-6)
+        # Bug 2-5 (DPI-aware Nyquist floor): sp scales proportionally with max(page_w, page_h) / 1440.0
+        self.assertGreaterEqual(sys_p[0].staves[0].sp, 4.5 * 2200.0 / 1024.0 - 0.05)
+        self.assertLessEqual(sys_p[0].staves[0].sp, 10.5 * (2200.0 / 1440.0) + 1e-6)
         # Landscape
         sys_l = layout_score_pages(score, page_w=2200, page_h=1550, max_parts=6)
         self.assertGreaterEqual(len(sys_l), 1)

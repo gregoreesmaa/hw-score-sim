@@ -1239,12 +1239,12 @@ def draw_notehead(
             return
 
         if arch == "pinprick_dot":
-            # Tiny delicate hollow eyelet ring.
-            rx = sp * 0.32 * w_boost * size_j * rx_mult
-            ry = sp * 0.26 * size_j * ry_mult
+            # Tiny delicate hollow eyelet ring — enforce legibility floor so low notehead_scale never vanishes
+            rx = max(2.4, sp * 0.38, sp * 0.36 * w_boost * size_j * rx_mult)
+            ry = max(2.2, sp * 0.34, sp * 0.30 * size_j * ry_mult)
             angle = float(rng.normal(base_angle * 0.5, 8.0))
             local_style = dict(style)
-            local_style["hollow_stroke_ratio"] = 0.34
+            local_style["hollow_stroke_ratio"] = 0.48
             draw_filled_blob(canvas, nx, ny, rx, ry, angle, color_rgb, local_style, hollow=True, open_gap=gap)
             return
 
@@ -1663,9 +1663,9 @@ def draw_notehead(
         return
 
     if arch == "pinprick_dot":
-        # Tiny sharp pinprick / spider-leg dot head.
-        rx = sp * 0.24 * size_j * rx_mult * float(rng.uniform(0.90, 1.10))
-        ry = sp * 0.21 * size_j * ry_mult * float(rng.uniform(0.90, 1.10))
+        # Tiny sharp pinprick / spider-leg dot head — enforce legibility floor so low notehead_scale stays visible
+        rx = max(2.0, sp * 0.30, sp * 0.26 * size_j * rx_mult * float(rng.uniform(0.90, 1.10)))
+        ry = max(1.8, sp * 0.28, sp * 0.24 * size_j * ry_mult * float(rng.uniform(0.90, 1.10)))
         angle = float(rng.normal(base_angle * 0.5, 10.0))
         _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, style, rng, fill_density, sp, arch="pinprick_dot")
         return
