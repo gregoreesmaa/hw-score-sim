@@ -139,20 +139,23 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     assert 1.5 <= float(bach_res["system_slant_drift_deg"]) <= 3.1
     assert 0.55 <= float(bach_res["ledger_jitter_strength"]) <= 0.92
     assert float(bach_res["accidental_x_jitter_sp"]) >= 0.14
+    assert 0.80 <= float(bach_res["beam_curve_px"]) <= 2.25
     assert float(bach_res.get("pencil_tooth_skip", 0.0) or 0.0) == 0.0
 
-    # Modern pencil gets granular paper-tooth skip + subtle casual drift, NEVER archival calligraphy/spatter/ledger-jitter
+    # Modern pencil gets granular paper-tooth skip + subtle casual drift/beam bow, NEVER archival bleed
     pen_raw = get_modern_preset("modern_pencil_hb", jitter=False)
     pen_res = resolve_page_and_expressive_profile(pen_raw)
     assert 0.45 <= float(pen_res["pencil_tooth_skip"]) <= 0.78
     assert 0.70 <= float(pen_res["system_slant_drift_deg"]) <= 1.65
+    assert 0.25 <= float(pen_res["beam_curve_px"]) <= 0.88
     assert float(pen_res.get("archival_clef_calligraphy", 0.0) or 0.0) == 0.0
     assert float(pen_res.get("ledger_jitter_strength", 0.0) or 0.0) == 0.0
     assert int(pen_res.get("ink_spatter_specks", 0) or 0) == 0
 
-    # Tablet stylus stays crisp with 0.0 slant drift and 0.0 ledger jitter
+    # Tablet stylus stays crisp with 0.0 slant drift, 0.0 beam bow, and 0.0 ledger jitter
     tab_res = resolve_page_and_expressive_profile(get_modern_preset("modern_tablet_stylus", jitter=False))
     assert float(tab_res.get("system_slant_drift_deg", 0.0) or 0.0) == 0.0
+    assert float(tab_res.get("beam_curve_px", 0.0) or 0.0) == 0.0
     assert float(tab_res.get("ledger_jitter_strength", 0.0) or 0.0) == 0.0
 
     # Modern ballpoint gets landing bead + dry-start micro-physics, NEVER archival clef calligraphy

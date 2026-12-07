@@ -2154,9 +2154,11 @@ def resolve_page_and_expressive_profile(
             if slj_m < 0.08:
                 resolved["stem_len_jitter_frac"] = round(float(0.08 + 0.08 * _u01("r9_mslj", name, raw_era)), 4)
 
-        # Round 14B (Modern-ONLY, excl. tablet_stylus): subtle modern casual hand-flow slant drift
+        # Round 14B/15B (Modern-ONLY, excl. tablet_stylus): subtle modern casual slant drift & gentle beam bow
         if resolved.get("system_slant_drift_deg") is None and st.get("system_slant_drift_deg") is None:
             resolved["system_slant_drift_deg"] = round(float(0.70 + 0.90 * _u01("r14_msd", name, raw_era)), 4)
+        if resolved.get("beam_curve_px") is None and st.get("beam_curve_px") is None:
+            resolved["beam_curve_px"] = round(float(0.25 + 0.60 * _u01("r15_mbc", name, raw_era)), 4)
 
         # Round 10B (Modern-ONLY) implement-authentic micro-physics (ZERO archival bleed!)
         if impl in ("pencil", "mech_pencil") or "pencil" in _name_l:
@@ -2358,6 +2360,9 @@ def resolve_page_and_expressive_profile(
         axj_cur = float(resolved.get("accidental_x_jitter_sp", st.get("accidental_x_jitter_sp", 0.0)) or 0.0)
         if axj_cur < 0.14:
             resolved["accidental_x_jitter_sp"] = round(float(0.14 + 0.10 * _u01("r14_axj", name, raw_era)), 4)
+        # Round 15A (Historical-ONLY): organic hand-drawn beam bow/arc (stems attach cleanly via _beam_y)
+        if resolved.get("beam_curve_px") is None and st.get("beam_curve_px") is None:
+            resolved["beam_curve_px"] = round(float(0.80 + 1.40 * _u01("r15_bc", name, raw_era)), 4)
         slj_cur = float(resolved.get("stem_len_jitter_frac", st.get("stem_len_jitter_frac", 0.05)))
         resolved["stem_len_jitter_frac"] = round(float(np.clip(max(slj_cur, 0.10 + 0.09 * _u01("r4_slj", name, raw_era)), 0.10, 0.24)), 4)
         resolved["phrase_arc_mod"] = round(float(np.clip(max(float(resolved.get("phrase_arc_mod", 0.12)), 0.15 + 0.14 * _u01("r4_parc", name, raw_era)), 0.14, 0.34)), 4)

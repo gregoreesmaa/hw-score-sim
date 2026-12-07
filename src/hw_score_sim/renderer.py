@@ -4254,6 +4254,11 @@ def render_score_handwritten(
                         y0 = geom["y0"]
                         y1 = geom["y1"]
                         curve_sag_px = geom["curve_sag_px"]
+                        bc_px = float(np.clip(style.get("beam_curve_px", 0.0) or 0.0, 0.0, 4.0))
+                        if bc_px > 1e-4 and abs(curve_sag_px) < 1e-3 and dx_span > 1.5 * sp:
+                            span_sc = min(1.0, dx_span / max(1.0, 4.5 * sp))
+                            sign_b = 1.0 if float(np_rng.random()) < 0.5 else -1.0
+                            curve_sag_px = sign_b * bc_px * span_sc * float(np_rng.uniform(0.55, 1.15))
                         secondary_tilt_px = geom["secondary_tilt_px"]
 
                         def _beam_y(t_norm: float) -> float:
