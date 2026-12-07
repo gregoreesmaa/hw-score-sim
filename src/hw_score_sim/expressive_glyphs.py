@@ -411,6 +411,18 @@ def draw_slur_variant(
 
     p0 = np.array([x0 + float(rng.normal(0.0, 0.02 * sp)), y0 + float(rng.normal(0.0, 0.02 * sp)) + ep_y_jit_0], dtype=np.float64)
     p3 = np.array([x1 + float(rng.normal(0.0, 0.02 * sp)), y1 + float(rng.normal(0.0, 0.02 * sp)) + ep_y_jit_3], dtype=np.float64)
+    # Round 53: subtle collision-free slur/tie endpoint micro-placement jitter (±0.10*sp) on non-tablet styles
+    if (
+        not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    ):
+        _slep_seed = (int(round(x0 * 16.0)) * 73856093 ^ int(round(y1 * 16.0)) * 19349663 ^ 0x5351E9) & 0x7FFFFFFF
+        _slep_rng = np.random.default_rng(_slep_seed)
+        p0[0] += float(_slep_rng.uniform(-0.10, 0.10)) * sp
+        p0[1] += float(_slep_rng.uniform(-0.09, 0.09)) * sp
+        p3[0] += float(_slep_rng.uniform(-0.10, 0.10)) * sp
+        p3[1] += float(_slep_rng.uniform(-0.09, 0.09)) * sp
     n_pts = max(14, min(48, int(span / 5.5)))
 
     if arch == "angular_bracket_tie":
@@ -895,6 +907,8 @@ def draw_articulation_variant(
         art_tilt = 0.0
     if _ar_rng is not None:
         art_tilt += math.radians(float(_ar_rng.uniform(-5.5, 5.5)) if ac_clef > 1e-4 else float(_ar_rng.uniform(-3.5, 3.5)))
+        # Round 53: subtle collision-free articulation vertical clearance jitter (±0.10*sp)
+        cy = cy + float(_ar_rng.uniform(-0.10, 0.10)) * sp
 
     if art == "staccato":
         if arch == "keil_baroque_wedge":

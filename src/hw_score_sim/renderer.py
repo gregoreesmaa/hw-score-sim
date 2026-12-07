@@ -617,7 +617,23 @@ def layout_score_pages(
             w_sum = sum(weights)
             bar_bounds: List[Tuple[float, float]] = []
             bx = x_left
-            avail_w = x_right - x_left
+            # Round 53: subtle per-system right-margin breathing (±0.5-1.2% width, zero clipping, 0.0 on tablet)
+            x_right_sys = x_right
+            if (
+                not bool(style.get("is_tablet_stylus", False))
+                and not bool(style.get("dense_archival", False))
+                and not bool(style.get("hairline_ink_mode"))
+            ):
+                _rm_seed = (
+                    int(round(y_cursor * 16.0)) * 73856093
+                    ^ (int(m_start) * 19349663)
+                    ^ (int(page_w) * 83492791)
+                    ^ 0x53AA91
+                ) & 0x7FFFFFFF
+                _rm_rng = np.random.default_rng(_rm_seed)
+                _rm_mult = float(_rm_rng.uniform(0.988, 1.012))
+                x_right_sys = min(float(page_w) - 10.0, x_left + (x_right - x_left) * _rm_mult)
+            avail_w = max(sp * 8.0, x_right_sys - x_left)
             for w in weights:
                 bw = avail_w * (w / w_sum)
                 bar_bounds.append((bx, bx + bw))
@@ -3557,6 +3573,23 @@ def render_score_handwritten(
                     )
                     cursor_x += sp * time_adv_sp
 
+                # Round 53: subtle clef/key-sig-to-first-note organic entrance breathing (±0.12*sp)
+                if (
+                    meas.events
+                    and not clean_paper
+                    and not is_tablet_stylus
+                    and not bool(style.get("dense_archival", False))
+                    and not bool(style.get("hairline_ink_mode"))
+                ):
+                    _ent_seed = (
+                        int(seed) * 2654435761
+                        ^ (cur_active_sys_idx * 73856093)
+                        ^ (m_idx * 19349663)
+                        ^ 0x53E47A
+                    ) & 0x7FFFFFFF
+                    _ent_rng = np.random.default_rng(_ent_seed)
+                    cursor_x = max(bx0 + 0.25 * sp, cursor_x + float(_ent_rng.uniform(-0.12, 0.12)) * sp)
+
                 # Clamp header cursor_x so notes never crush even with dense 6-7 sharp/flat headers
                 if meas.events:
                     max_hdr_x = bx0 + 0.58 * max(1.0, bx1 - bx0)
@@ -4272,6 +4305,10 @@ def render_score_handwritten(
                             else:
                                 n_flags = {"eighth": 1, "16th": 2, "32nd": 3}.get(ev.duration_kind, 0)
                                 n_flags_ev = n_flags
+                                stem_style_ev = ev_style
+                                if abs(ev_pressure - 1.0) > 1e-4:
+                                    stem_style_ev = dict(ev_style)
+                                    stem_style_ev["stroke_scale"] = float(ev_style.get("stroke_scale", 1.0)) * ev_pressure
                                 glyph_variants.draw_stem_and_flag(
                                     canvas=canvas,
                                     x=stem_x,
@@ -4280,8 +4317,8 @@ def render_score_handwritten(
                                     sp=sp,
                                     flags=n_flags,
                                     stem_up=(stem_dir == 1),
-                                    color_rgb=ink_rgb,
-                                    style=ev_style,
+                                    color_rgb=ev_ink_rgb,
+                                    style=stem_style_ev,
                                     rng=np_rng,
                                     scale_length=False,
                                 )
