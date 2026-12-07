@@ -2146,20 +2146,18 @@ def resolve_page_and_expressive_profile(
     ):
         if resolved.get("paper_laid_orientation") is None and st.get("paper_laid_orientation") is None:
             resolved["paper_laid_orientation"] = "isotropic"
-        # Round 32 (Tier-4a Modern 20c-21c, excl. tablet_stylus): natural hand-drawn bar-width & stem-length
-        # cadence across ALL modern styles (including modern_* presets) with ZERO archival paper/ink bleed!
+        # Round 32/36 (Tier-4a Modern 20c-21c, excl. tablet_stylus): natural hand-drawn bar-width & stem-length
+        # cadence across ALL modern styles (moderately tightened bar_width_var for rhythmic barline spacing).
         bwv_m = float(resolved.get("bar_width_var", st.get("bar_width_var", 0.12)) or 0.0)
         if _is_modern_preset:
-            if bwv_m > 0.0 and bwv_m < 0.12:
-                resolved["bar_width_var"] = round(float(0.12 + 0.12 * _u01("r32_mbwv", name, raw_era)), 4)
-            elif bwv_m == 0.0 and st.get("bar_width_var") is None:
-                resolved["bar_width_var"] = round(float(0.12 + 0.12 * _u01("r32_mbwv", name, raw_era)), 4)
+            if (bwv_m > 0.0 and (bwv_m < 0.09 or bwv_m > 0.18)) or (bwv_m == 0.0 and st.get("bar_width_var") is None):
+                resolved["bar_width_var"] = round(float(0.09 + 0.08 * _u01("r36_mbwv", name, raw_era)), 4)
             slj_m = float(resolved.get("stem_len_jitter_frac", st.get("stem_len_jitter_frac", 0.05)) or 0.0)
             if slj_m < 0.08:
                 resolved["stem_len_jitter_frac"] = round(float(0.08 + 0.10 * _u01("r32_mslj", name, raw_era)), 4)
         else:
-            if bwv_m > 0.0 and bwv_m < 0.16:
-                resolved["bar_width_var"] = round(float(0.16 + 0.12 * _u01("r9_mbwv", name, raw_era)), 4)
+            if bwv_m > 0.0 and (bwv_m < 0.10 or bwv_m > 0.19):
+                resolved["bar_width_var"] = round(float(0.10 + 0.08 * _u01("r36_mbwv2", name, raw_era)), 4)
             slj_m = float(resolved.get("stem_len_jitter_frac", st.get("stem_len_jitter_frac", 0.05)))
             if slj_m < 0.08:
                 resolved["stem_len_jitter_frac"] = round(float(0.08 + 0.08 * _u01("r9_mslj", name, raw_era)), 4)
@@ -2396,8 +2394,8 @@ def resolve_page_and_expressive_profile(
         # Organic multi-bar strip cadence (Tier-3 SystemStripCNN: width jitter, end-of-line cram, stem/phrase variance,
         # & subtle non-periodic intra-page system-to-system slant drift — Historical-ONLY; NO periodic ink_dip sawtooth!).
         bwv_cur = float(resolved.get("bar_width_var", st.get("bar_width_var", 0.12)))
-        if bwv_cur > 0.0 and bwv_cur < 0.19:
-            resolved["bar_width_var"] = round(float(0.19 + 0.14 * _u01("r4_bwv", name, raw_era)), 4)
+        if bwv_cur > 0.0 and (bwv_cur < 0.11 or bwv_cur > 0.21):
+            resolved["bar_width_var"] = round(float(0.11 + 0.09 * _u01("r36_bwv", name, raw_era)), 4)
         if resolved.get("sys_cram_strength") is None and st.get("sys_cram_strength") is None:
             resolved["sys_cram_strength"] = round(float(0.22 + 0.18 * _u01("r13_cram", name, raw_era)), 4)
         if resolved.get("system_slant_drift_deg") is None and st.get("system_slant_drift_deg") is None:

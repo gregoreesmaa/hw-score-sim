@@ -520,7 +520,7 @@ def layout_score_pages(
                         overlap_px = (prev_bot_y + prev_bot_ext_sp * sp) - (y_cursor - cur_top_ext_sp * sp)
                         max_kiss_px = (0.35 + vcol_relax_sp) * sp
                         if overlap_px > max_kiss_px:
-                            nudge = min(overlap_px - max_kiss_px, 0.55 * sp)
+                            nudge = min(overlap_px - max_kiss_px, 0.35 * sp)
                             if y_cursor + nudge + system_h - staff_h * 0.5 <= page_h - margin_bottom:
                                 y_cursor += nudge
 
@@ -642,7 +642,7 @@ def layout_score_pages(
                 yc = y_cursor + local_s_i * (staff_h + intra_gap)
                 sp_staff = sp
                 if sp_jitter_frac > 1e-4:
-                    sp_staff = float(np.clip(sp * (1.0 + rng.uniform(-sp_jitter_frac, sp_jitter_frac)), 4.6, 30.0))
+                    sp_staff = float(np.clip(sp * (1.0 + rng.uniform(-0.5 * sp_jitter_frac, 0.5 * sp_jitter_frac)), 4.6, 30.0))
                 staves.append(
                     StaffLayout(
                         part_index=orig_p_i,

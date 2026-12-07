@@ -1692,9 +1692,10 @@ def draw_filled_blob(
         n_pts = 28
         phis = np.linspace(start_phi, start_phi + span, n_pts)
         # Organic radial asymmetry so no two hollow ovals are identical.
-        c2 = float(rng.normal(0.0, 0.06))
+        _is_tab_b = bool(style.get("is_tablet_stylus", False))
+        c2 = float(rng.normal(0.0, 0.06 if _is_tab_b else 0.095))
         p2 = float(rng.uniform(0.0, 2.0 * math.pi))
-        c3 = float(rng.normal(0.0, 0.045))
+        c3 = float(rng.normal(0.0, 0.045 if _is_tab_b else 0.075))
         p3 = float(rng.uniform(0.0, 2.0 * math.pi))
         rmod = 1.0 + c2 * np.cos(2.0 * phis + p2) + c3 * np.cos(3.0 * phis + p3)
 
@@ -1717,12 +1718,29 @@ def draw_filled_blob(
     # Filled organic blob: evaluate perturbed signed-distance field on local bbox.
     wobble_px = float(style.get("wobble_px", 0.7))
     irreg = float(np.clip(wobble_px / max(rx, ry, 4.0), 0.02, 0.18))
-    c1 = float(rng.normal(0.0, irreg * 0.45))
-    p1 = float(rng.uniform(0.0, 2.0 * math.pi))
-    c2 = float(rng.normal(0.0, irreg * 0.65))
-    p2 = float(rng.uniform(0.0, 2.0 * math.pi))
-    c3 = float(rng.normal(0.0, irreg * 0.50))
-    p3 = float(rng.uniform(0.0, 2.0 * math.pi))
+    _nh_blob_org = (
+        rx >= 2.8
+        and wobble_px > 1e-4
+        and not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    )
+    if _nh_blob_org:
+        _is_hist_b = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0)) > 1e-4
+        irreg_eff = max(irreg, 0.14 if _is_hist_b else 0.105)
+        c1 = float(np.clip(rng.normal(0.0, irreg_eff * 0.72), -0.18, 0.18))
+        p1 = float(rng.uniform(0.0, 2.0 * math.pi))
+        c2 = float(np.clip(rng.normal(0.0, irreg_eff * 0.88), -0.22, 0.22))
+        p2 = float(rng.uniform(0.0, 2.0 * math.pi))
+        c3 = float(np.clip(rng.normal(0.0, irreg_eff * 0.68), -0.17, 0.17))
+        p3 = float(rng.uniform(0.0, 2.0 * math.pi))
+    else:
+        c1 = float(rng.normal(0.0, irreg * 0.45))
+        p1 = float(rng.uniform(0.0, 2.0 * math.pi))
+        c2 = float(rng.normal(0.0, irreg * 0.65))
+        p2 = float(rng.uniform(0.0, 2.0 * math.pi))
+        c3 = float(rng.normal(0.0, irreg * 0.50))
+        p3 = float(rng.uniform(0.0, 2.0 * math.pi))
 
     ink_feather = float(np.clip(style.get("ink_feather", 0.0), 0.0, 1.0))
     edge_crispness = float(np.clip(style.get("edge_crispness", 0.0), 0.0, 1.0))
@@ -1813,6 +1831,20 @@ def draw_filled_blob(
 
     if grain_strength > 0.0 and tooth is not None:
         patch *= np.clip(1.0 - grain_strength * (1.0 - tooth) * 1.15, 0.12, 1.0)
+    # Round 36 (Tier-4b glyph_self_sim): subtle calligraphic nib-fill & eccentric pinhole modulation
+    # on ~30% of non-tablet solid noteheads (position-seeded local RNG; stays 100% solid & legible!).
+    if _nh_blob_org and rx >= 3.2:
+        _b_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x36B10B) & 0x7FFFFFFF
+        _b_rng = np.random.default_rng(_b_seed)
+        g_tilt = np.float32(_b_rng.uniform(-0.14, 0.14))
+        patch *= np.clip(np.float32(1.0) + g_tilt * nx, np.float32(0.76), np.float32(1.0))
+        if float(_b_rng.random()) < 0.30:
+            sx_c = np.float32(_b_rng.uniform(-0.22, 0.22))
+            sy_c = np.float32(_b_rng.uniform(-0.20, 0.20))
+            sr_c = np.float32(_b_rng.uniform(0.24, 0.38))
+            dip_c = np.float32(_b_rng.uniform(0.30, 0.52))
+            d2_slit = ((nx - sx_c) / sr_c) ** 2 + ((ny - sy_c) / (sr_c * np.float32(0.85))) ** 2
+            patch *= np.float32(1.0) - dip_c * np.exp(-np.float32(1.6) * d2_slit)
     if ink_dropout > 0.08:
         # Occasional subtle dry streak across the center of a filled notehead.
         streak_dir = np.float32(rng.uniform(-0.4, 0.4))
