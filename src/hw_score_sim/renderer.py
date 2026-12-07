@@ -125,7 +125,7 @@ def _estimate_system_vertical_extents(
                     hi = max(ev.staff_steps)
                     # Staff top line is step 8 (+2*sp above center); stems/beams add ~1.6*sp
                     above_sp = max(2.2, (hi - 4) * 0.5 + 1.4)
-                    top_ext = max(top_ext, min(4.2, above_sp))
+                    top_ext = max(top_ext, above_sp)
         if m_i < len(bot_part.measures):
             for ev in bot_part.measures[m_i].events:
                 if isinstance(ev, NoteEvent) and ev.staff_steps:
@@ -514,6 +514,12 @@ def layout_score_pages(
             # allows stem-tip/beam/lyric near-collisions & kiss-overlaps up to (0.35 + vcol_relax_sp)*sp
             # while enforcing hard legibility floor (center-to-center >= (4.0 + min_gap_sp)*sp).
             cur_top_ext_sp, cur_bot_ext_sp = _estimate_system_vertical_extents(parts, m_start, m_end)
+            if active_sys_count == 0:
+                # Push system 0 down when extreme high ledger lines (oct_7 / oct_8) would clip y=0
+                min_sys0_y = cur_top_ext_sp * sp + sp * 1.2
+                max_sys0_y = max(y_cursor, page_h - margin_bottom - system_h + staff_h * 0.5)
+                if y_cursor < min_sys0_y:
+                    y_cursor = min(min_sys0_y, max_sys0_y)
             if active_sys_count > 0 and systems:
                 prev_active = next((s for s in reversed(systems) if not s.is_blank_prerule), None)
                 if prev_active is not None and prev_active.staves:
@@ -1979,6 +1985,7 @@ def _draw_harmony_symbol(
         y_baseline = y_baseline + float(np_rng.uniform(-0.08, 0.08)) * sp * ac_clef
     elif m_jit > 1e-4:
         y_baseline = y_baseline + float(np_rng.uniform(-0.05, 0.05)) * sp
+    y_baseline = max(sp * 1.35, y_baseline)
     return _draw_handwritten_text(
         canvas,
         stroke_mod,
@@ -2026,6 +2033,7 @@ def _draw_rehearsal_mark(
         reh_tilt_rad = math.radians(float(np_rng.uniform(-2.5, 2.5)) * min(1.0, m_jit / 3.0))
 
     sz = sp * 1.18
+    y_baseline = max(sp * 1.75, y_baseline)
     tx0 = x - sp * 0.15
     tx1 = _draw_handwritten_text(
         canvas,
@@ -3585,22 +3593,6 @@ def render_score_handwritten(
                 time_adv_sp = float(np.clip(time_adv_sp_base * float(np_rng.uniform(0.88, 1.12)), 1.50, 2.80))
                 cursor_x = bx0 + sp * left_pad_sp
 
-                # Left repeat barline if present
-                if meas.left_barline == "repeat_left":
-                    lb_top, lb_bot = _staff_barline_span(getattr(st_lay, "staff_lines", 5))
-                    glyph_variants.draw_barline(
-                        canvas=canvas,
-                        x=bx0 + sp * 0.15,
-                        y_top=float(y_fn_2(bx0, lb_top)),
-                        y_bot=float(y_fn_2(bx0, lb_bot)),
-                        sp=sp,
-                        kind="repeat-left",
-                        color_rgb=ink_rgb,
-                        style=style,
-                        rng=np_rng,
-                    )
-                    cursor_x += sp * 1.1
-
                 sys0_hdr = sys0_part_header.get(st_lay.part_index)
                 omit_cont_header_here = (
                     omit_cont_header_active
@@ -3612,6 +3604,7 @@ def render_score_handwritten(
                     and (meas.clef, int(meas.key_fifths)) == sys0_hdr
                 )
 
+                drew_hdr_here = False
                 # Clef at start of system or on clef change
                 if (rel_m == 0 or meas.clef_change) and not omit_cont_header_here:
                     clef_x = cursor_x + sp * (clef_adv_sp * 0.36)
@@ -3637,6 +3630,7 @@ def render_score_handwritten(
                         np_rng=np_rng,
                     )
                     cursor_x += sp * clef_adv_sp
+                    drew_hdr_here = True
 
                 # Key signature at start of system or on key change
                 if (rel_m == 0 or meas.key_change) and meas.key_fifths != 0 and not omit_cont_header_here:
@@ -3652,16 +3646,19 @@ def render_score_handwritten(
                         rng=np_rng,
                     )
                     cursor_x = end_x + sp * key_post_sp
+                    drew_hdr_here = True
 
                 # Time signature on measure 0 or on time change
                 if m_idx == 0 or meas.time_change:
-                    tx = cursor_x + sp * (time_adv_sp * 0.38)
                     eff_ts_sym = expressive_glyphs.resolve_time_sig_symbol(
                         meas.time_sig[0],
                         meas.time_sig[1],
                         style,
                         time_symbol=getattr(meas, "time_symbol", None),
                     )
+                    is_2digit_ts = (eff_ts_sym is None) and (int(meas.time_sig[0]) >= 10 or int(meas.time_sig[1]) >= 10)
+                    eff_time_adv_sp = time_adv_sp + (0.40 if is_2digit_ts else 0.0)
+                    tx = cursor_x + sp * (eff_time_adv_sp * 0.42 if is_2digit_ts else eff_time_adv_sp * 0.38)
                     if eff_ts_sym is not None and getattr(meas, "time_symbol", None) is None:
                         meas.time_symbol = eff_ts_sym
                         # Propagate effective symbol to subsequent measures until next time change
@@ -3682,7 +3679,27 @@ def render_score_handwritten(
                         rng=np_rng,
                         time_symbol=eff_ts_sym,
                     )
-                    cursor_x += sp * time_adv_sp
+                    cursor_x += sp * eff_time_adv_sp
+                    drew_hdr_here = True
+
+                # Left repeat barline if present (drawn AFTER clef/key/time when a header is drawn!)
+                if meas.left_barline == "repeat_left":
+                    lb_top, lb_bot = _staff_barline_span(getattr(st_lay, "staff_lines", 5))
+                    rep_x = (cursor_x + sp * 0.10) if drew_hdr_here else (bx0 + sp * 0.15)
+                    glyph_variants.draw_barline(
+                        canvas=canvas,
+                        x=rep_x,
+                        y_top=float(y_fn_2(rep_x, lb_top)),
+                        y_bot=float(y_fn_2(rep_x, lb_bot)),
+                        sp=sp,
+                        kind="repeat-left",
+                        color_rgb=ink_rgb,
+                        style=style,
+                        rng=np_rng,
+                    )
+                    cursor_x = max(cursor_x, rep_x) + sp * 1.1
+
+                min_post_hdr_x = cursor_x
 
                 # Round 53: subtle clef/key-sig-to-first-note organic entrance breathing (±0.12*sp)
                 if (
@@ -3699,11 +3716,11 @@ def render_score_handwritten(
                         ^ 0x53E47A
                     ) & 0x7FFFFFFF
                     _ent_rng = np.random.default_rng(_ent_seed)
-                    cursor_x = max(bx0 + 0.25 * sp, cursor_x + float(_ent_rng.uniform(-0.12, 0.12)) * sp)
+                    cursor_x = max(min_post_hdr_x, cursor_x + float(_ent_rng.uniform(-0.12, 0.12)) * sp)
 
-                # Clamp header cursor_x so notes never crush even with dense 6-7 sharp/flat headers
+                # Clamp header cursor_x so notes never crush, while NEVER rewinding left of drawn header!
                 if meas.events:
-                    max_hdr_x = bx0 + 0.58 * max(1.0, bx1 - bx0)
+                    max_hdr_x = max(min_post_hdr_x, bx0 + 0.58 * max(1.0, bx1 - bx0))
                     if cursor_x > max_hdr_x:
                         cursor_x = max_hdr_x
 
@@ -3771,7 +3788,7 @@ def render_score_handwritten(
                         )
                     for harm in getattr(meas, "harmonies", []):
                         h_pl = getattr(harm, "placement", "above")
-                        hy = float(y_fn_2(cx_rep, 2)) + sp * 3.35 if h_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 3.15
+                        hy = float(y_fn_2(cx_rep, 2)) + sp * 3.35 if h_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 2.55
                         _draw_harmony_symbol(canvas, stroke_engine, harm.text, cx_rep, hy, sp, ink_rgb, style, np_rng)
                         layer3_counts["harmonies"] += 1
                         if getattr(harm, "frame", None) is not None:
@@ -3782,7 +3799,7 @@ def render_score_handwritten(
                             layer3_counts["chord_frames"] += 1
                     for reh in getattr(meas, "rehearsals", []):
                         r_pl = getattr(reh, "placement", "above")
-                        ry = float(y_fn_2(cx_rep, 2)) + sp * 3.85 if r_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 3.75
+                        ry = float(y_fn_2(cx_rep, 2)) + sp * 3.85 if r_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 2.65
                         _draw_rehearsal_mark(
                             canvas, stroke_engine, reh.text, getattr(reh, "enclosure", "rectangle"),
                             cx_rep, ry, sp, ink_rgb, style, np_rng,
@@ -3798,10 +3815,22 @@ def render_score_handwritten(
                         + [fb.beat_offset for fb in getattr(meas, "figured_bass", [])]
                         + [mc.beat_offset for mc in meas.mid_changes]
                     )
+                    # Reserve extra right padding for right repeat barlines (|: / :|)
+                    right_bar_pad = sp * 1.40 if str(getattr(meas, "barline", "") or "").lower() in ("repeat-right", "repeat_right", "repeat-both", "repeat_both") else sp * 0.5
+                    # Reserve left headroom for leading beat-0 grace notes so they don't collide with header/barline
+                    n_lead_grace = 0
+                    for _ev_lg in meas.events:
+                        if isinstance(_ev_lg, NoteEvent) and _ev_lg.is_grace:
+                            n_lead_grace += 1
+                        else:
+                            break
+                    grace_lead_pad = min(sp * 1.05 * n_lead_grace, max(0.0, (bx1 - right_bar_pad - cursor_x) * 0.25)) if n_lead_grace > 0 else 0.0
+
                     if rel_m in system_beat_to_x_map:
                         shared_b2x = system_beat_to_x_map[rel_m]
-                        x_lo_m = cursor_x + sp * 0.4
-                        x_hi_m = max(x_lo_m + sp * 1.5, bx1 - sp * 0.5)
+                        x_lo_grace = cursor_x + sp * 0.35
+                        x_lo_m = cursor_x + sp * 0.4 + grace_lead_pad
+                        x_hi_m = max(x_lo_m + sp * 1.5, bx1 - right_bar_pad)
                         # Count consecutive grace notes preceding each beat
                         n_ev_m = len(meas.events)
                         g_tot_m: Dict[int, int] = {}
@@ -3826,8 +3855,8 @@ def render_score_handwritten(
                         for idx_e, ev_e in enumerate(meas.events):
                             base_x = shared_b2x(ev_e.beat_offset)
                             if isinstance(ev_e, NoteEvent) and ev_e.is_grace:
-                                gx = base_x - sp * (1.05 * (g_tot_m.get(idx_e, 1) - g_pos_m.get(idx_e, 0)))
-                                ev_xs.append(max(x_lo_m, min(x_hi_m, gx)))
+                                gx = max(x_lo_m, base_x) - sp * (1.05 * (g_tot_m.get(idx_e, 1) - g_pos_m.get(idx_e, 0)))
+                                ev_xs.append(max(x_lo_grace, min(x_hi_m, gx)))
                             else:
                                 v = int(getattr(ev_e, "voice", 1))
                                 b_key = int(round(ev_e.beat_offset * 96.0))
@@ -3858,7 +3887,7 @@ def render_score_handwritten(
                         beat_to_x = _staff_b2x
                     else:
                         ev_xs, beat_to_x = _compute_beat_x_map(
-                            layout_quirks, cursor_x, bx1 - sp * 0.5, sp, meas.events, extra_beats, bar_style_here, np_rng
+                            layout_quirks, cursor_x + grace_lead_pad, bx1 - right_bar_pad, sp, meas.events, extra_beats, bar_style_here, np_rng
                         )
                     # Round 52: Monotonic, collision-free human micro-timing note-spacing jitter (±0.14*sp)
                     # Breaks rigid pixel-grid rhythm in 512x128 strips while strictly preserving monotonic order
@@ -4554,7 +4583,7 @@ def render_score_handwritten(
                                         stroke_engine.draw_calligraphic_polyline(
                                             canvas, pts_cs, ink_rgb, max(0.95, sp * 0.13), style, kind="articulation"
                                         )
-                                elif art in ("fermata", "trill", "up-bow", "up_bow", "down-bow", "down_bow"):
+                                elif art in ("fermata", "trill", "up-bow", "up_bow", "down-bow", "down_bow", "mordent", "inverted_mordent", "turn", "inverted_turn", "inverted-turn", "baroque_plus"):
                                     ay = cur_y_above - (sp * 0.35 if art == "fermata" else sp * 0.2)
                                     _draw_articulation(
                                         canvas, stroke_engine, art, ex, ay, True, sp, ink_rgb, style, np_rng
@@ -4920,10 +4949,21 @@ def render_score_handwritten(
                             normal_num=t_normal,
                         )
 
-                    # Dynamics
+                    # Dynamics (push clear of low/high local rendered notes so dyn_* never collides with C4/ledger notes)
                     for dyn in meas.dynamics:
                         dx = beat_to_x(dyn.beat_offset)
-                        dy = y_mid(dx) + (sp * 3.25 if dyn.placement != "above" else -sp * 3.15)
+                        near_notes = [
+                            rn for (rm_i, _), rn in rendered_notes.items()
+                            if rm_i == m_idx and abs(rn[0] - dx) <= sp * 2.8
+                        ]
+                        if not near_notes:
+                            near_notes = [rn for (rm_i, _), rn in rendered_notes.items() if rm_i == m_idx]
+                        if dyn.placement != "above":
+                            local_bot = max((rn[4] for rn in near_notes), default=y_mid(dx) + sp * 2.0)
+                            dy = max(y_mid(dx) + sp * 3.9, local_bot + sp * 1.25)
+                        else:
+                            local_top = min((rn[3] for rn in near_notes), default=y_mid(dx) - sp * 2.0)
+                            dy = max(sp * 1.2, min(y_mid(dx) - sp * 3.6, local_top - sp * 1.25))
                         _draw_dynamic_marking(canvas, stroke_engine, dyn.text, dx, dy, sp, ink_rgb, style, np_rng)
 
                     # Tempo / Staff Text (above or below staff)
@@ -4985,7 +5025,7 @@ def render_score_handwritten(
                     for harm in getattr(meas, "harmonies", []):
                         hx = beat_to_x(harm.beat_offset)
                         h_pl = getattr(harm, "placement", "above")
-                        hy = float(y_fn_2(hx, 2)) + sp * 3.35 if h_pl == "below" else float(y_fn_2(hx, -2)) - sp * 3.15
+                        hy = float(y_fn_2(hx, 2)) + sp * 3.35 if h_pl == "below" else float(y_fn_2(hx, -2)) - sp * 2.55
                         _draw_harmony_symbol(canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng)
                         layer3_counts["harmonies"] += 1
                         if getattr(harm, "frame", None) is not None:
@@ -4999,7 +5039,7 @@ def render_score_handwritten(
                     for reh in getattr(meas, "rehearsals", []):
                         rx = beat_to_x(reh.beat_offset)
                         r_pl = getattr(reh, "placement", "above")
-                        ry = float(y_fn_2(rx, 2)) + sp * 3.85 if r_pl == "below" else float(y_fn_2(rx, -2)) - sp * 3.75
+                        ry = float(y_fn_2(rx, 2)) + sp * 3.85 if r_pl == "below" else float(y_fn_2(rx, -2)) - sp * 2.65
                         _draw_rehearsal_mark(
                             canvas, stroke_engine, reh.text, getattr(reh, "enclosure", "rectangle"),
                             rx, ry, sp, ink_rgb, style, np_rng,
@@ -5150,7 +5190,17 @@ def render_score_handwritten(
                     hx1 = sys_lay.x_right - sp * 0.5
                 if hx1 <= hx0 + sp * 0.5:
                     hx1 = min(sys_lay.x_right - sp * 0.3, hx0 + sp * 3.5)
-                hy = y_mid(0.5 * (hx0 + hx1)) + (sp * 3.35 if hp.placement != "above" else -sp * 3.15)
+                hp_notes = [
+                    rn for (rm_i, _), rn in rendered_notes.items()
+                    if hp.start_measure <= rm_i <= hp.end_measure and (hx0 - sp * 1.2) <= rn[0] <= (hx1 + sp * 1.2)
+                ]
+                ym_hp = y_mid(0.5 * (hx0 + hx1))
+                if hp.placement != "above":
+                    local_bot = max((rn[4] for rn in hp_notes), default=ym_hp + sp * 2.0)
+                    hy = max(ym_hp + sp * 3.9, local_bot + sp * 1.25)
+                else:
+                    local_top = min((rn[3] for rn in hp_notes), default=ym_hp - sp * 2.0)
+                    hy = max(sp * 1.2, min(ym_hp - sp * 3.6, local_top - sp * 1.25))
                 _draw_hairpin(canvas, stroke_engine, hp.kind, hx0, hx1, hy, sp, ink_rgb, style, np_rng=np_rng)
 
             # Draw Ottava brackets (8va / 8vb / 15ma / 15mb) for this staff within this system

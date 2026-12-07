@@ -1189,7 +1189,7 @@ def build_curved_staff_y(
     inv_span = 1.0 / span_x
     sp_out = float(sp)
 
-    def y_fn(x: float | np.ndarray, line_idx: int = 0) -> float | np.ndarray:
+    def y_fn(x: float | np.ndarray, line_idx: int | float = 0) -> float | np.ndarray:
         is_scalar = np.ndim(x) == 0
         x_arr = np.asarray(x, dtype=np.float64)
         t = (x_arr - x0) * inv_span
@@ -1200,11 +1200,12 @@ def build_curved_staff_y(
             + 3.0 * omt * (t * t) * cy2
             + (t * t * t) * cy3
         )
-        idx = int(line_idx)
+        li_f = float(line_idx)
+        idx = int(round(li_f))
         offset = line_offsets.get(idx, 0.0)
         drift = line_drifts.get(idx, 0.0)
         bow = line_bows.get(idx, 0.0)
-        y_val = y_mid + idx * sp_out + offset + drift * (t - 0.5)
+        y_val = y_mid + li_f * sp_out + offset + drift * (t - 0.5)
         if bow != 0.0:
             y_val = y_val + bow * (4.0 * t * omt)
         if is_scalar:

@@ -637,7 +637,7 @@ def draw_time_sig_variant(
         digs = [c for c in s if c.isdigit()]
         if not digs:
             return
-        step = sp * 0.88 * sx
+        step = sp * 1.04 * sx
         x0 = x_c - 0.5 * step * (len(digs) - 1)
         for i, ch in enumerate(digs):
             _draw_ts_digit(canvas, ch, x0 + i * step, y_c, sp * (1.0 if len(digs) == 1 else 0.90),
@@ -919,6 +919,7 @@ def draw_articulation_variant(
                 [cx, cy - s * sp * 0.45 * _ar_sy],
             ], dtype=np.float64)
             draw_calligraphic_polyline(canvas, _rot_about(pts, cx, cy, art_tilt), color_rgb, w * 1.15, style, kind="articulation")
+            draw_filled_blob(canvas, cx, cy + s * sp * 0.04 * _ar_sy, max(1.1, sp * 0.13 * _ar_sx), max(1.4, sp * 0.20 * _ar_sy), math.degrees(art_tilt), color_rgb, style)
         elif arch == "hurried_slash_flick" or (_ar_rng is not None and float(_ar_rng.random()) < 0.22):
             pts = np.array([[cx - sp * 0.14 * _ar_sx, cy + sp * 0.16 * _ar_sy], [cx + sp * 0.18 * _ar_sx, cy - sp * 0.18 * _ar_sy]], dtype=np.float64)
             draw_calligraphic_polyline(
@@ -938,9 +939,22 @@ def draw_articulation_variant(
             rx, ry, ang = _quill_dot_params(r, style, rng)
             draw_filled_blob(canvas, cx, cy, rx, ry, ang, color_rgb, style)
     elif art == "staccatissimo":
+        # Solid filled narrow teardrop/wedge pointing toward the notehead (never an open-chevron marcato '^')
         hh = sp * 0.46 * _ar_sy
-        pts = np.array([[cx - sp * 0.14 * _ar_sx, cy + s * hh], [cx, cy - s * hh * 0.65], [cx + sp * 0.14 * _ar_sx, cy + s * hh]], dtype=np.float64)
-        draw_calligraphic_polyline(canvas, _rot_about(pts, cx, cy, art_tilt), color_rgb, w * 1.25, style, kind="articulation")
+        hw_w = sp * 0.14 * _ar_sx
+        pts = np.array([
+            [cx - hw_w, cy + s * hh],
+            [cx, cy - s * hh * 0.65],
+            [cx + hw_w, cy + s * hh],
+            [cx - hw_w, cy + s * hh],
+        ], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, _rot_about(pts, cx, cy, art_tilt), color_rgb, w * 1.10, style, kind="articulation")
+        draw_filled_blob(canvas, cx, cy + s * hh * 0.42, max(1.2, hw_w * 0.95), max(1.8, hh * 0.50), math.degrees(art_tilt), color_rgb, style)
+        draw_calligraphic_polyline(
+            canvas,
+            _rot_about(np.array([[cx, cy + s * hh * 0.78], [cx, cy - s * hh * 0.55]], dtype=np.float64), cx, cy, art_tilt),
+            color_rgb, w * 1.35, style, kind="articulation",
+        )
     elif art == "tenuto":
         hw = sp * (0.64 if arch == "heavy_jazz_marker" else 0.46 if arch == "flat_squared_fermata" else 0.54) * _ar_sx
         _ten_bow = float(_ar_rng.uniform(-0.07, 0.07)) * sp if _ar_rng is not None else 0.0
@@ -1058,11 +1072,11 @@ def draw_articulation_variant(
             if art == "mordent":
                 draw_calligraphic_polyline(canvas, np.array([[cx, cy - sp * 0.42], [cx, cy + sp * 0.42]], dtype=np.float64), color_rgb, w * 0.9, style, kind="articulation")
         elif art == "turn":
-            pts = _xform(np.array([[-0.65, 0.18], [-0.30, -0.34], [0.0, 0.0], [0.30, 0.34], [0.65, -0.18]]), cx, cy, sp, rng, style)
-            draw_calligraphic_polyline(canvas, _eval_catmull_rom(pts, 7), color_rgb, w * 1.05, style, kind="articulation")
+            pts = _xform(np.array([[-0.56, 0.34], [-0.70, 0.08], [-0.34, -0.36], [0.0, 0.0], [0.34, 0.36], [0.70, -0.08], [0.56, -0.34]]), cx, cy, sp, rng, style)
+            draw_calligraphic_polyline(canvas, _eval_catmull_rom(pts, 7), color_rgb, w * 1.08, style, kind="articulation")
         elif art in ("inverted_turn", "inverted-turn"):
-            pts = _xform(np.array([[-0.65, -0.18], [-0.30, 0.34], [0.0, 0.0], [0.30, -0.34], [0.65, 0.18]]), cx, cy, sp, rng, style)
-            draw_calligraphic_polyline(canvas, _eval_catmull_rom(pts, 7), color_rgb, w * 1.05, style, kind="articulation")
+            pts = _xform(np.array([[-0.56, -0.34], [-0.70, -0.08], [-0.34, 0.36], [0.0, 0.0], [0.34, -0.36], [0.70, 0.08], [0.56, 0.34]]), cx, cy, sp, rng, style)
+            draw_calligraphic_polyline(canvas, _eval_catmull_rom(pts, 7), color_rgb, w * 1.08, style, kind="articulation")
         else:
             t_v = _xform(np.array([[-0.42, -0.58], [-0.46, 0.18], [-0.22, 0.24]]), cx, cy, sp, rng, style, extra_slant=12.0)
             t_h = _xform(np.array([[-0.64, -0.28], [-0.20, -0.32]]), cx, cy, sp, rng, style, extra_slant=12.0)
@@ -1252,7 +1266,7 @@ def draw_grace_slash_variant(
     m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
     g_sc = (1.0 + float(rng.uniform(-0.10, 0.10)) * ac_clef) if ac_clef > 1e-4 else 1.0
     eff_s = eff_sp * g_sc
-    w = max(0.85, eff_s * (0.20 if arch == "double_thick_jazz_cut" else 0.14))
+    w = max(1.10, eff_s * (0.24 if arch == "double_thick_jazz_cut" else 0.18))
     j = float(rng.normal(0.0, 0.04 * eff_s))
     if arch == "steep_whip_slash":
         pts = _eval_quad(
@@ -1351,8 +1365,8 @@ def draw_courtesy_brackets_variant(
     archetype: Optional[str] = None,
 ) -> None:
     arch = archetype or resolve_expressive_archetype(style, "courtesy_archetype")
-    px_off = sp * (0.88 if is_double_flat else 0.64) * (1.15 if arch == "wide_heavy_parens" else 1.0)
-    ph = sp * (1.05 if arch == "tall_narrow_parens" else 0.56 if arch == "hurried_c_ticks" else 0.82)
+    px_off = sp * (1.18 if is_double_flat else 0.92) * (1.15 if arch == "wide_heavy_parens" else 1.0)
+    ph = sp * (1.18 if arch == "tall_narrow_parens" else 0.95 if arch == "hurried_c_ticks" else 1.05)
     pw = sp * (0.16 if arch == "tall_narrow_parens" else 0.26)
     w = max(0.8, sp * float(style.get("acc_stroke_ratio", 0.145)) * (1.18 if arch == "wide_heavy_parens" else 0.78))
 

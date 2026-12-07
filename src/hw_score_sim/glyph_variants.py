@@ -305,18 +305,19 @@ def _draw_quarter_rest_archetype(
         draw_calligraphic_polyline(canvas, full, color_rgb, base_w * 1.15, style, kind="rest")
 
     elif archetype == "backwards_7_hook":
-        # Tall slanted backwards-7 / reversed-r stem with bottom curved hook.
+        # Tall slanted backwards-7 / reversed-r quarter rest: top bar extends RIGHTWARD from top of spine
+        # (unmistakably distinct from an eighth rest whose flag/hook extends LEFTWARD).
         top_flick = np.array([
-            [-0.36, -1.25],
-            [0.24, -1.36],
-            [0.02, -0.35],
-            [-0.18, 0.72],
-            [0.28, 1.28],
+            [0.36, -1.24],
+            [-0.22, -1.34],
+            [-0.04, -0.35],
+            [0.12, 0.72],
+            [-0.26, 1.26],
         ], dtype=np.float64)
         pts = _transform_local(top_flick, cx, cy, sp, rng, style, jitter_sp=0.10, scale_x_range=(0.80, 1.20), scale_y_range=(0.88, 1.16))
-        # Draw top bar + slanted spine as one brisk stroke, lower curl as smooth curve.
+        # Draw top rightward bar + slanted spine as one brisk stroke, lower curl as smooth curve.
         spine = np.vstack((pts[:2], _eval_quad(pts[1], pts[2], pts[3], n=12)[1:]))
-        hook = _eval_quad(pts[3], pts[3] + np.array([0.05 * sp, 0.55 * sp]), pts[4], n=10)
+        hook = _eval_quad(pts[3], pts[3] + np.array([-0.05 * sp, 0.55 * sp]), pts[4], n=10)
         draw_calligraphic_polyline(canvas, np.vstack((spine, hook[1:])), color_rgb, base_w * 1.1, style, kind="rest")
 
     elif archetype == "cursive_3":
