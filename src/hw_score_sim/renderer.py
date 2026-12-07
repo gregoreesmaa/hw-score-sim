@@ -623,7 +623,7 @@ def layout_score_pages(
             if explicit_sys_slope is not None:
                 sys_slope_deg = float(np.clip(explicit_sys_slope, -1.5, 1.5))
             else:
-                res_lim = float(np.clip(slope_cfg_abs * 0.18, 0.05, 0.16)) if slope_cfg_abs > 1e-4 else 0.0
+                res_lim = float(np.clip(slope_cfg_abs * 0.09, 0.02, 0.08)) if slope_cfg_abs > 1e-4 else 0.0
                 sys_slope_deg = float(np.clip(page_slope_deg + (rng.uniform(-res_lim, res_lim) if res_lim > 1e-4 else 0.0), -1.5, 1.5))
             if explicit_sys_bow is not None:
                 sys_bow_px = float(np.clip(explicit_sys_bow, -9.0, 9.0))
@@ -3102,8 +3102,8 @@ def render_score_handwritten(
                 np_rng,
             )
             if use_shared_sys_curve:
-                res_slope = float(np_rng.uniform(-0.08, 0.08))
-                res_bow = float(np_rng.uniform(-1.2, 1.2))
+                res_slope = float(np_rng.uniform(-0.04, 0.04))
+                res_bow = float(np_rng.uniform(-1.0, 1.0))
                 y_fn_2, ctrl_pts = _apply_shared_system_curve(
                     y_fn_2,
                     ctrl_pts,

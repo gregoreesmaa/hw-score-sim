@@ -2164,14 +2164,26 @@ def resolve_page_and_expressive_profile(
             if slj_m < 0.08:
                 resolved["stem_len_jitter_frac"] = round(float(0.08 + 0.08 * _u01("r9_mslj", name, raw_era)), 4)
 
-        # Round 14B/15B/17B (Modern-ONLY, excl. tablet_stylus): subtle modern casual slant drift,
-        # gentle beam bow & subtle hand-drawn flag/rest tilt micro-jitter (ZERO archival bleed!)
+        # Round 14B/15B/17B/33 (Modern-ONLY, excl. tablet_stylus): subtle modern casual slant drift,
+        # gentle beam bow, flag/rest tilt micro-jitter, neutral achromatic bond-paper micro-grain,
+        # and crisp printed-staff vs fuller pen/pencil stroke contrast (ZERO archival sepia/rastrum bleed!)
         if resolved.get("system_slant_drift_deg") is None and st.get("system_slant_drift_deg") is None:
             resolved["system_slant_drift_deg"] = round(float(0.70 + 0.90 * _u01("r14_msd", name, raw_era)), 4)
         if resolved.get("beam_curve_px") is None and st.get("beam_curve_px") is None:
             resolved["beam_curve_px"] = round(float(0.25 + 0.60 * _u01("r15_mbc", name, raw_era)), 4)
         if resolved.get("glyph_tilt_jitter_deg") is None and st.get("glyph_tilt_jitter_deg") is None:
             resolved["glyph_tilt_jitter_deg"] = round(float(2.0 + 2.0 * _u01("r17_mgtj", name, raw_era)), 4)
+        if resolved.get("modern_paper_micro_grain") is None and st.get("modern_paper_micro_grain") is None:
+            resolved["modern_paper_micro_grain"] = round(float(0.022 + 0.020 * _u01("r33_mpmg", name, raw_era)), 4)
+        if not _is_hairline_style and not _is_faint_req:
+            ss_m = float(resolved.get("stroke_scale", st.get("stroke_scale", 1.0)) or 1.0)
+            if ss_m > 0.65:
+                resolved["stroke_scale"] = round(
+                    float(min(1.65, ss_m * (1.08 + 0.04 * _u01("r33_mss", name, raw_era)))), 4
+                )
+            slw_m = resolved.get("staff_line_width_ratio", st.get("staff_line_width_ratio"))
+            if slw_m is None or float(slw_m) < 0.10 or float(slw_m) > 0.14:
+                resolved["staff_line_width_ratio"] = round(float(0.10 + 0.035 * _u01("r33_mslw", name, raw_era)), 4)
 
         # Round 10B (Modern-ONLY) implement-authentic micro-physics (ZERO archival bleed!)
         if impl in ("pencil", "mech_pencil") or "pencil" in _name_l:

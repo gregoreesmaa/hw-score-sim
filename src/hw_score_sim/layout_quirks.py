@@ -193,17 +193,19 @@ def make_manuscript_paper(
             width,
         )
         fine_noise += fiber * np.float32(paper_grain * 0.11 * flatbed_lowf_scale)
-        # Round 26/27 (Historical-ONLY): isotropic 1-2 px archival cotton-rag / scanner micro-grain
-        # (lifts outer high-freq fft_ring3 & fine-scale Gabor std while remaining 100% GT-safe)
+        # Round 26/27/33: isotropic 1-2 px paper-tooth micro-grain (historical archival_micro_grain OR
+        # modern achromatic neutral bond-paper modern_paper_micro_grain; zero-mean, 0% color shift!)
         amg = float(np.clip(style.get("archival_micro_grain", 0.0) or 0.0, 0.0, 0.12))
-        if amg > 1e-4:
+        mpmg = float(np.clip(style.get("modern_paper_micro_grain", 0.0) or 0.0, 0.0, 0.06))
+        eff_mg = max(amg, mpmg)
+        if eff_mg > 1e-4:
             hf_1px = rng.standard_normal((height, width)).astype(np.float32)
             hf_2px = _bilinear_upsample(
                 rng.standard_normal((max(16, height // 2), max(16, width // 2))).astype(np.float32),
                 height,
                 width,
             )
-            fine_noise += hf_1px * np.float32(amg * 0.55) + hf_2px * np.float32(amg * 0.75)
+            fine_noise += hf_1px * np.float32(eff_mg * 0.55) + hf_2px * np.float32(eff_mg * 0.75)
 
         # Round 27 (Historical-ONLY): soft flatbed-scan outer 4-6% margin/gutter patina
         # (smoothly fades to 0 before notation margins; never a hard frame)
@@ -1140,9 +1142,9 @@ def build_curved_staff_y(
     y0 = float(y_center - 0.5 * dy_slope)
     y3 = float(y_center + 0.5 * dy_slope)
 
-    # Smooth quadratic arch + cubic S-wave hand-drawn curve
+    # Smooth quadratic arch + damped cubic S-wave hand-drawn curve (damped S-wave prevents fake cross-system slope swings)
     arch = float(rng.uniform(-curve_px, curve_px)) if curve_px > 0.0 else 0.0
-    scurve = float(rng.uniform(-0.65 * curve_px, 0.65 * curve_px)) if curve_px > 0.0 else 0.0
+    scurve = float(rng.uniform(-0.28 * curve_px, 0.28 * curve_px)) if curve_px > 0.0 else 0.0
 
     y1 = y0 + dy_slope / 3.0 + arch + scurve
     y2 = y0 + 2.0 * dy_slope / 3.0 + arch - scurve
