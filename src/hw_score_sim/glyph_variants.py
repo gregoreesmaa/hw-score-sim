@@ -1395,7 +1395,25 @@ def draw_notehead(
         _p_cresc = _p_almond + (0.18 + 0.06 * max(0.0, _speed_u))
         _rx_t = sp * float(_nh_rng.uniform(0.58, 0.67)) * size_j * rx_mult
         _ry_t = sp * float(_nh_rng.uniform(0.39, 0.46)) * size_j * ry_mult
-        _rad_t = math.radians(float(base_angle + float(_nh_rng.uniform(-7.5, 7.5))))
+        _rad_deg = float(base_angle + float(_nh_rng.uniform(-7.5, 7.5)))
+        # Round 47: across-beam-group wrist-slant & aspect progression (note 0 fuller/upright,
+        # middle notes leaner/more forward-slanted, final note subtle release/flare; zero blotches!)
+        _bg_len = int(style.get("_beam_grp_len", 0) or 0)
+        if _bg_len >= 2:
+            _b_u = float(np.clip(style.get("_beam_pos_u", 0.5), 0.0, 1.0))
+            _mid_arc = math.sin(math.pi * _b_u)
+            if _b_u <= 0.05:
+                _rad_deg -= float(_nh_rng.uniform(2.0, 5.0))
+                _rx_t *= float(_nh_rng.uniform(1.02, 1.08))
+                _ry_t *= float(_nh_rng.uniform(1.02, 1.08))
+            elif _b_u >= 0.95:
+                _rad_deg += float(_nh_rng.uniform(2.5, 6.5))
+                _rx_t *= float(_nh_rng.uniform(1.01, 1.07))
+            else:
+                _rad_deg += float(_nh_rng.uniform(5.0, 11.0)) * _mid_arc
+                _rx_t *= float(1.0 - 0.07 * _mid_arc)
+                _ry_t *= float(1.0 - 0.11 * _mid_arc)
+        _rad_t = math.radians(_rad_deg)
         _st_t = dict(style)
         if _nh_hist:
             _st_t["taper_start"] = float(_nh_rng.uniform(0.10, 0.22))

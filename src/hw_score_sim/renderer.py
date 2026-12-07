@@ -3718,6 +3718,17 @@ def render_score_handwritten(
                     # Pre-group beamed notes per effective beam_group ID (respecting beam_grouping_mode & split prob)
                     beam_grouping_mode = page_beam_grouping_mode
                     eff_beam_groups = plan_measure_beam_groups(meas.events, style, np_rng)
+                    beam_group_pos: Dict[int, Tuple[int, int]] = {}
+                    _bg_members: Dict[int, List[int]] = {}
+                    for ev_i, ev in enumerate(meas.events):
+                        eff_bg = eff_beam_groups[ev_i]
+                        if isinstance(ev, NoteEvent) and eff_bg is not None:
+                            _bg_members.setdefault(eff_bg, []).append(ev_i)
+                    for _bg_evs in _bg_members.values():
+                        _glen = len(_bg_evs)
+                        if _glen >= 2:
+                            for _gpos, _ei in enumerate(_bg_evs):
+                                beam_group_pos[_ei] = (_gpos, _glen)
                     beam_group_dir: Dict[int, int] = {}
                     for ev_i, ev in enumerate(meas.events):
                         eff_bg = eff_beam_groups[ev_i]
@@ -3755,42 +3766,57 @@ def render_score_handwritten(
                     center_p = page_center_p
                     wrong_p = page_wrong_p
 
-                    # Round 46: gentle within-page cross-system & cross-measure ink-darkness / nib-pressure drift
-                    # (position-seeded local RNG; 0.0 on tablet/clean/dense/hairline; zero sepia bleed onto modern paper)
-                    meas_ink_rgb = ink_rgb
-                    meas_pressure = 1.0
-                    if (
+                    # Round 47: smooth continuous x-along-system ink-darkness & nib-pressure wave
+                    # (replaces R46 abrupt per-measure barline step; 0.0 on tablet/clean/dense/hairline; zero sepia bleed)
+                    _enable_x_wave = (
                         not clean_paper
                         and not is_tablet_stylus
                         and not bool(style.get("dense_archival", False))
                         and not bool(style.get("hairline_ink_mode"))
-                    ):
-                        _wp_seed = (
+                    )
+                    if _enable_x_wave:
+                        _sw_seed = (
                             int(seed) * 2654435761
                             ^ (cur_active_sys_idx * 73856093)
-                            ^ (m_idx * 19349663)
-                            ^ 0x46D1AF
+                            ^ 0x475A1E
                         ) & 0x7FFFFFFF
-                        _wp_rng = np.random.default_rng(_wp_seed)
-                        _sys_wave = math.sin(cur_active_sys_idx * 1.35 + (int(seed) % 17) * 0.41)
-                        _m_drift = float(np.clip(float(_wp_rng.uniform(-0.14, 0.14)) + 0.09 * _sys_wave, -0.18, 0.18))
-                        meas_pressure = float(np.clip(1.0 + _m_drift * 0.72, 0.86, 1.15))
-                        _ink_a = float(np.clip(_m_drift * 0.68, -0.14, 0.14))
-                        if _ink_a < 0.0:
-                            _t_dry = abs(_ink_a)
-                            meas_ink_rgb = tuple(
-                                float(np.clip((1.0 - _t_dry) * float(ink_rgb[c]) + _t_dry * float(paper_rgb[c]), 0.0, 1.0))
-                                for c in range(3)
+                        _sw_rng = np.random.default_rng(_sw_seed)
+                        _sw_f1 = float(_sw_rng.uniform(0.65, 1.35))
+                        _sw_p1 = float(_sw_rng.uniform(0.0, 2.0 * math.pi))
+                        _sw_f2 = float(_sw_rng.uniform(1.80, 3.10))
+                        _sw_p2 = float(_sw_rng.uniform(0.0, 2.0 * math.pi))
+                        _sw_sys = math.sin(cur_active_sys_idx * 1.35 + (int(seed) % 17) * 0.41)
+                    _st_x_span = max(1.0, float(st_lay.x_right) - float(st_lay.x_left))
+
+                    def _eval_x_wave(x_pos: float) -> Tuple[Tuple[float, float, float], float]:
+                        if not _enable_x_wave:
+                            return ink_rgb, 1.0
+                        _ux = float(np.clip((x_pos - float(st_lay.x_left)) / _st_x_span, 0.0, 1.0))
+                        _dr = float(np.clip(
+                            0.11 * math.sin(2.0 * math.pi * _ux * _sw_f1 + _sw_p1)
+                            + 0.07 * math.cos(2.0 * math.pi * _ux * _sw_f2 + _sw_p2)
+                            + 0.07 * _sw_sys,
+                            -0.18,
+                            0.18,
+                        ))
+                        _pr = float(np.clip(1.0 + _dr * 0.72, 0.86, 1.15))
+                        _ia = float(np.clip(_dr * 0.68, -0.14, 0.14))
+                        if _ia < 0.0:
+                            _td = abs(_ia)
+                            _c = tuple(
+                                float(np.clip((1.0 - _td) * float(ink_rgb[k]) + _td * float(paper_rgb[k]), 0.0, 1.0))
+                                for k in range(3)
                             )
                         else:
-                            _t_wet = 1.0 - _ink_a * 0.85
-                            meas_ink_rgb = tuple(
-                                float(np.clip(float(ink_rgb[c]) * _t_wet, 0.0, 1.0))
-                                for c in range(3)
-                            )
+                            _tw = 1.0 - _ia * 0.85
+                            _c = tuple(float(np.clip(float(ink_rgb[k]) * _tw, 0.0, 1.0)) for k in range(3))
+                        return _c, _pr
+
+                    meas_ink_rgb, meas_pressure = _eval_x_wave(0.5 * (bx0 + bx1))
 
                     for ev_idx, (ev, ex) in enumerate(zip(meas.events, ev_xs)):
                         yc = y_mid(ex)
+                        ev_ink_rgb, ev_pressure = _eval_x_wave(ex)
 
                         if isinstance(ev, RestEvent):
                             # Shift rests slightly up/down in polyphonic measures;
@@ -3807,7 +3833,7 @@ def render_score_handwritten(
                                 cx=ex,
                                 cy=ry,
                                 sp=rest_sp,
-                                color_rgb=meas_ink_rgb,
+                                color_rgb=ev_ink_rgb,
                                 style=style,
                                 rng=np_rng,
                             )
@@ -3905,8 +3931,12 @@ def render_score_handwritten(
                         _dx_l = (ex - ev_xs[ev_idx - 1]) if ev_idx > 0 else 999.0
                         _dx_r = (ev_xs[ev_idx + 1] - ex) if (ev_idx + 1) < len(ev_xs) else 999.0
                         chord_style["_local_dx_sp"] = min(_dx_l, _dx_r) / max(sp, 1.0)
-                        if abs(meas_pressure - 1.0) > 1e-4:
-                            chord_style["stroke_scale"] = float(chord_style.get("stroke_scale", 1.0)) * meas_pressure
+                        if abs(ev_pressure - 1.0) > 1e-4:
+                            chord_style["stroke_scale"] = float(chord_style.get("stroke_scale", 1.0)) * ev_pressure
+                        if ev_idx in beam_group_pos:
+                            _bp_i, _bp_n = beam_group_pos[ev_idx]
+                            chord_style["_beam_pos_u"] = float(_bp_i) / float(max(1, _bp_n - 1))
+                            chord_style["_beam_grp_len"] = int(_bp_n)
 
                         # Ensure adjacent seconds in a chord always get crisp horizontal separation
                         # even when head_x_nudges_sp was not pre-populated by the parser.
@@ -4015,7 +4045,7 @@ def render_score_handwritten(
                                 cx=hx,
                                 cy=ny,
                                 sp=eff_sp,
-                                color_rgb=meas_ink_rgb,
+                                color_rgb=ev_ink_rgb,
                                 style=chord_style,
                                 rng=np_rng,
                                 notehead_shape=nh_shape,
@@ -4415,11 +4445,12 @@ def render_score_handwritten(
                         n_beams = max(beam_levels)
                         beam_step = glyph_variants.get_beam_spacing_sp(style) * sp
                         beam_draw_style = dict(style)
+                        bm_ink_rgb, bm_pressure = _eval_x_wave(0.5 * (x0 + x1))
                         if not is_tablet_stylus:
                             _bg_seed = (int(round(x0 * 16.0)) * 73856093 ^ int(round(y0 * 16.0)) * 19349663 ^ 0x46BEA1) & 0x7FFFFFFF
                             _bg_rng = np.random.default_rng(_bg_seed)
                             beam_draw_style["beam_thickness_scale"] = (
-                                float(style.get("beam_thickness_scale", 1.0)) * float(_bg_rng.uniform(0.90, 1.12)) * meas_pressure
+                                float(style.get("beam_thickness_scale", 1.0)) * float(_bg_rng.uniform(0.90, 1.12)) * bm_pressure
                             )
                             if n_beams >= 2:
                                 beam_step = max(sp * 0.68, beam_step * float(_bg_rng.uniform(0.96, 1.16)))
@@ -4444,7 +4475,7 @@ def render_score_handwritten(
                                     x1=x1 + beam_dx,
                                     y1=y1 + b_off,
                                     sp=sp,
-                                    color_rgb=meas_ink_rgb,
+                                    color_rgb=bm_ink_rgb,
                                     style=beam_draw_style,
                                     rng=np_rng,
                                     extra_sag_px=curve_sag_px,
