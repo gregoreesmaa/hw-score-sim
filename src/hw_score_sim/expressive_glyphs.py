@@ -379,6 +379,20 @@ def draw_slur_variant(
     h = h_base * float(rng.uniform(0.90, 1.12))
     base_w = max(0.9, sp * (0.14 if is_tie else 0.16))
     lst = _st(style, taper_start=0.25, taper_end=0.25)
+    # Round 37 (Tier-4a/4b): per-slur/tie stroke-width & taper variation (excl. tablet)
+    if (
+        not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    ):
+        _sl_seed = (int(round(x0 * 16.0)) * 73856093 ^ int(round(y0 * 16.0)) * 19349663 ^ 0x37510A) & 0x7FFFFFFF
+        _sl_rng = np.random.default_rng(_sl_seed)
+        base_w = max(0.80, base_w * float(_sl_rng.uniform(0.86, 1.16)))
+        lst = _st(
+            style,
+            taper_start=float(_sl_rng.uniform(0.18, 0.34)),
+            taper_end=float(_sl_rng.uniform(0.18, 0.34)),
+        )
 
     ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
     m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
@@ -782,6 +796,14 @@ def draw_articulation_variant(
     arch = archetype or resolve_expressive_archetype(style, "articulation_archetype")
     s = -1.0 if above else 1.0
     w = max(0.95, sp * 0.14 * (1.40 if arch == "heavy_jazz_marker" else 1.0))
+    if (
+        not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    ):
+        _ar_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x37A471) & 0x7FFFFFFF
+        _ar_rng = np.random.default_rng(_ar_seed)
+        w = max(0.80, w * float(_ar_rng.uniform(0.86, 1.16)))
     ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
     m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
     cx = cx + float(rng.normal(0.0, 0.02 * sp))

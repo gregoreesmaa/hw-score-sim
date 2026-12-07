@@ -1995,6 +1995,20 @@ def draw_stem_and_flag(
 
     local_style = dict(style)
     stem_w = base_w
+    # Round 37 (Tier-4a/4b): natural stem-notehead junction offset, weight jitter & pen-lift tip taper
+    # (excl. tablet_stylus, dense_archival, hairline_ink_mode; position-seeded local RNG -> zero rng drift!)
+    if (
+        not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    ):
+        _st_seed = (int(round(x * 16.0)) * 73856093 ^ int(round(y0 * 16.0)) * 19349663 ^ 0x3757E4) & 0x7FFFFFFF
+        _st_rng = np.random.default_rng(_st_seed)
+        ax = ax + float(_st_rng.uniform(-0.07, 0.07)) * sp
+        ay = ay + float(_st_rng.uniform(-0.05, 0.05)) * sp
+        stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.90, 1.12)))
+        local_style["taper_start"] = float(_st_rng.uniform(0.08, 0.18))
+        local_style["taper_end"] = float(_st_rng.uniform(0.16, 0.30))
 
     # ------------------------------------------------------------------
     # 18 Stem Archetypes
@@ -2385,6 +2399,17 @@ def draw_beam(
     local_style = dict(style)
     local_style["taper_start"] = 0.05
     local_style["taper_end"] = 0.05
+    # Round 37 (Tier-4a/4b): per-beam stroke-weight & start/end nib-taper variation (excl. tablet)
+    if (
+        not bool(style.get("is_tablet_stylus", False))
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    ):
+        _bm_seed = (int(round(x0 * 16.0)) * 73856093 ^ int(round(y0 * 16.0)) * 19349663 ^ 0x37BEA4) & 0x7FFFFFFF
+        _bm_rng = np.random.default_rng(_bm_seed)
+        base_w = max(1.0, base_w * float(_bm_rng.uniform(0.88, 1.14)))
+        local_style["taper_start"] = float(_bm_rng.uniform(0.05, 0.16))
+        local_style["taper_end"] = float(_bm_rng.uniform(0.06, 0.20))
     # Prevent dense beams (especially 18c beamed 16ths) from breaking into splatter confetti
     # while preserving continuous calligraphic nib swells and junction_ts pooling.
     local_style["ink_dropout"] = min(float(style.get("ink_dropout", 0.05)), 0.06)

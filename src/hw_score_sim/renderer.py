@@ -520,7 +520,7 @@ def layout_score_pages(
                         overlap_px = (prev_bot_y + prev_bot_ext_sp * sp) - (y_cursor - cur_top_ext_sp * sp)
                         max_kiss_px = (0.35 + vcol_relax_sp) * sp
                         if overlap_px > max_kiss_px:
-                            nudge = min(overlap_px - max_kiss_px, 0.35 * sp)
+                            nudge = min(overlap_px - max_kiss_px, 0.85 * sp)
                             if y_cursor + nudge + system_h - staff_h * 0.5 <= page_h - margin_bottom:
                                 y_cursor += nudge
 

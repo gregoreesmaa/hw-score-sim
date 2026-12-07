@@ -2374,10 +2374,11 @@ def resolve_page_and_expressive_profile(
                 if bt_cur < 0.10:
                     resolved["bleed_through"] = round(float(0.10 + 0.06 * _u01("r31_bt", name, raw_era)), 4)
 
-        # Round 31 (Historical-ONLY): gently tighten inter-system gap by ~8% (closes vert_proj_cv without collisions)
+        # Round 31/37 (Historical-ONLY): gentle inter-system gap tightening with 0.86 floor (prevents
+        # multi-system vertical ink-bridge merges in sys_height_cv while keeping compact archival density)
         if st.get("inter_system_gap_mult") is None:
             isgm_cur = float(resolved.get("inter_system_gap_mult", 1.0) or 1.0)
-            resolved["inter_system_gap_mult"] = round(float(np.clip(isgm_cur * 0.92, 0.72, 1.08)), 4)
+            resolved["inter_system_gap_mult"] = round(float(np.clip(isgm_cur * 0.94, 0.86, 1.08)), 4)
 
         # Predominantly isotropic cotton-rag paper (eliminates 90-deg 2D-FFT vertical-stripe aniso spike)
         if not dense_archival and archival_layout is None and resolved.get("paper_laid_orientation") is None and st.get("paper_laid_orientation") is None:
