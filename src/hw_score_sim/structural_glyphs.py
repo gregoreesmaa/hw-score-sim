@@ -1354,6 +1354,7 @@ def draw_accidental_variant(
     arch = archetype if archetype in KEYSIG_ARCHETYPES else "classic_neat"
     kind = _normalize_acc_kind(acc_kind)
     local_style, cfg = _keysig_params(arch, style)
+    local_style["stroke_scale"] = min(float(local_style.get("stroke_scale", 1.0)), 1.45)
 
     sx, sy = cfg["sx"], cfg["sy"]
     slant = cfg["slant"]

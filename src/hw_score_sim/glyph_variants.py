@@ -1746,17 +1746,20 @@ def draw_notehead(
 
     if arch == "broad_nib_lozenge":
         # Calligraphic broad-nib sheared lozenge — compact & solidly filled (never hollow giant parallelograms).
-        rx = sp * 0.54 * size_j * rx_mult
-        ry = sp * 0.39 * size_j * ry_mult
-        shear = rx * 0.24
-        angle_l = float(rng.normal(base_angle * 0.45, 5.0))
+        rx = min(sp * 0.54 * size_j * rx_mult, sp * 0.82)
+        ry = min(sp * 0.39 * size_j * ry_mult, sp * 0.36)
+        shear = rx * 0.18
+        angle_l = float(np.clip(rng.normal(base_angle * 0.28, 3.5), -11.0, 11.0))
         rad = math.radians(angle_l)
         local_style = dict(style)
         local_style["taper_start"] = 0.04
         local_style["taper_end"] = 0.05
         local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.70)
+        local_style["stroke_scale"] = min(float(local_style.get("stroke_scale", 1.0)), 1.45)
+        local_style["wobble_px"] = min(float(local_style.get("wobble_px", 0.7)), 0.75)
+        local_style["ink_feather"] = min(float(local_style.get("ink_feather", 0.0)), 0.20)
         # Solid interior core so filled lozenge noteheads carry real ink mass and never look hollow
-        draw_filled_blob(canvas, nx, ny, rx * 0.90, ry * 0.92, angle_l, color_rgb, local_style, hollow=False)
+        draw_filled_blob(canvas, nx, ny, rx * 0.96, ry * 0.96, angle_l, color_rgb, local_style, hollow=False)
         verts = np.array([
             [-rx + shear, -ry],
             [rx + shear, -ry],
@@ -1766,18 +1769,20 @@ def draw_notehead(
         ], dtype=np.float64)
         verts += rng.normal(0.0, 0.02 * sp, size=verts.shape)
         draw_calligraphic_polyline(
-            canvas, _rot_pts(verts, nx, ny, rad), color_rgb, max(0.80, sp * 0.20 * size_j * stroke_mult), local_style, kind="notehead_lozenge"
+            canvas, _rot_pts(verts, nx, ny, rad), color_rgb, max(0.80, min(sp * 0.20 * size_j * stroke_mult, sp * 0.16)), local_style, kind="notehead_lozenge"
         )
         return
 
     if arch == "ink_blot":
         # Heavy, irregular, pooled ink-blot notehead with optional satellite lobe.
-        rx = sp * 0.68 * size_j * rx_mult * float(rng.uniform(0.95, 1.12))
-        ry = sp * 0.54 * size_j * ry_mult * float(rng.uniform(0.95, 1.12))
+        rx = min(sp * 0.68 * size_j * rx_mult * float(rng.uniform(0.95, 1.12)), sp * 0.62)
+        ry = min(sp * 0.54 * size_j * ry_mult * float(rng.uniform(0.95, 1.12)), sp * 0.38)
         angle = float(rng.normal(base_angle * 0.7, 10.0))
         local_style = dict(style)
-        local_style["wobble_px"] = float(style.get("wobble_px", 0.7)) + 0.8
+        local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)) + 0.5, 1.1)
         local_style["ink_pooling"] = min(0.85, float(style.get("ink_pooling", 0.2)) + 0.35)
+        local_style["stroke_scale"] = min(float(local_style.get("stroke_scale", 1.0)), 1.25)
+        local_style["ink_feather"] = min(float(local_style.get("ink_feather", 0.0)), 0.20)
         _draw_blob_with_fill_density(canvas, nx, ny, rx, ry, angle, color_rgb, local_style, rng, fill_density, sp, arch="ink_blot")
         if fill_density >= 0.60:
             lobe_ang = float(rng.uniform(0.0, 2.0 * math.pi))
@@ -2651,9 +2656,10 @@ def draw_beam(
     thick_scale = float(np.clip(style.get("beam_thickness_scale", 1.0), 0.45, 2.10))
     base_w = max(1.1, sp * float(style.get("beam_width_ratio", 0.46)) * thick_scale * float(rng.uniform(0.94, 1.06)))
     is_multi_beam = bool(style.get("_multi_beam", False))
+    multi_beam_cap = min(max(1.1, sp * 0.32), max(1.1, 0.48 * get_beam_spacing_sp(style) * sp))
     if is_multi_beam:
-        # Enforce clear white inter-beam gap (>= 0.28*sp) on 16th/32nd multi-beam groups
-        base_w = min(base_w, max(1.1, sp * 0.34))
+        # Enforce clear white inter-beam gap on 16th/32nd multi-beam groups
+        base_w = min(base_w, multi_beam_cap)
 
     local_style = dict(style)
     local_style["taper_start"] = 0.05
@@ -2674,6 +2680,8 @@ def draw_beam(
             base_w = max(1.0, base_w * float(_bm_rng.uniform(0.92, 1.09)))
             local_style["taper_start"] = float(_bm_rng.uniform(0.02, 0.05))
             local_style["taper_end"] = float(_bm_rng.uniform(0.02, 0.06))
+        if is_multi_beam:
+            base_w = min(base_w, multi_beam_cap)
     # Prevent dense beams (especially 18c beamed 16ths) from breaking into splatter confetti
     # while preserving continuous calligraphic nib swells and junction_ts pooling.
     local_style["ink_dropout"] = min(float(style.get("ink_dropout", 0.05)), 0.06)
@@ -2750,7 +2758,7 @@ def draw_beam(
             local_style,
             kind="beam",
             junction_ts=junction_ts,
-            width_profile=lambda t_arr: 1.70 - 1.32 * t_arr,
+            width_profile=(lambda t_arr: 1.12 - 0.50 * t_arr) if is_multi_beam else (lambda t_arr: 1.70 - 1.32 * t_arr),
         )
 
     elif arch == "overhanging_ends":
@@ -2811,7 +2819,7 @@ def draw_beam(
             local_style,
             kind="beam",
             junction_ts=junction_ts,
-            width_profile=lambda t_arr: 0.70 + 0.85 * np.sin(math.pi * t_arr),
+            width_profile=(lambda t_arr: 0.76 + 0.34 * np.sin(math.pi * t_arr)) if is_multi_beam else (lambda t_arr: 0.70 + 0.85 * np.sin(math.pi * t_arr)),
         )
 
     elif arch == "stepped_wobbly":

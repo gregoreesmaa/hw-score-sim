@@ -1170,8 +1170,20 @@ def draw_tuplet_variant(
         tup_slant = 8.0
 
     xm, ym = 0.5 * (x0 + x1), 0.5 * (y0 + y1) + 0.5 * arm_bow
-    label = f"{num}:{normal_num or (2 if num % 2 == 1 else 3)}" if arch == "ratio_colon_bracket" else str(num)
-    gap = sp * (0.45 * len(label) + 0.35)
+    default_normal = 2 if num % 2 == 1 else 3
+    is_nonstandard_ratio = (normal_num is not None) and (int(normal_num) != default_normal)
+    if arch == "ratio_colon_bracket" or is_nonstandard_ratio:
+        label = f"{num}:{normal_num or default_normal}"
+    else:
+        label = str(num)
+    span_x = abs(x1 - x0)
+    if span_x < sp * 3.2:
+        t_sz = float(np.clip((span_x - sp * 1.2) / max(1e-3, sp * 2.0), 0.0, 1.0))
+        num_scale = 0.46 + 0.16 * t_sz
+    else:
+        num_scale = 0.62
+    size_ratio = num_scale / 0.62
+    gap = sp * (0.45 * len(label) + 0.35) * size_ratio
 
     if arch == "slur_arc_tuplet":
         draw_slur_variant(canvas, x0, y0, x1, y1, -1 if above else 1, sp, color_rgb, style, rng, is_tie=True, archetype="classic_tapered_arc")
@@ -1206,16 +1218,16 @@ def draw_tuplet_variant(
         draw_calligraphic_polyline(canvas, np.vstack(([[x0 + hk_dx, y0 + hdir * hlen]], left_arm)), color_rgb, w, style, kind="tuplet")
         draw_calligraphic_polyline(canvas, np.vstack((right_arm, [[x1 - hk_dx, y1 + hdir * hlen]])), color_rgb, w, style, kind="tuplet")
 
-    step = sp * 0.56
+    step = sp * 0.56 * size_ratio
     sx0 = xm - 0.5 * step * (len(label) - 1)
     for i, ch in enumerate(label):
         lx = sx0 + i * step
         if ch == ":":
-            rx, ry, ang = _quill_dot_params(max(1.0, sp * 0.09), style, rng)
-            draw_filled_blob(canvas, lx, ym - sp * 0.18, rx, ry, ang, color_rgb, style)
-            draw_filled_blob(canvas, lx, ym + sp * 0.18, rx, ry, ang, color_rgb, style)
+            rx, ry, ang = _quill_dot_params(max(1.0, sp * 0.09 * size_ratio), style, rng)
+            draw_filled_blob(canvas, lx, ym - sp * 0.18 * size_ratio, rx, ry, ang, color_rgb, style)
+            draw_filled_blob(canvas, lx, ym + sp * 0.18 * size_ratio, rx, ry, ang, color_rgb, style)
         elif ch.isdigit():
-            _draw_ts_digit(canvas, ch, lx, ym, sp * 0.62, color_rgb, style, rng, 0.92, 0.92, 0.90, tup_slant, "classic_engraved")
+            _draw_ts_digit(canvas, ch, lx, ym, sp * num_scale, color_rgb, style, rng, 0.92, 0.92, 0.90, tup_slant, "classic_engraved")
 
 
 # ---------------------------------------------------------------------------

@@ -584,7 +584,7 @@ def layout_score_pages(
 
                 # Actual beat-fill density without flat max_ev=4 floor:
                 # pickup bars (< 0.6 bar), whole-bar rests, and sparse final bars naturally shrink to 0.38-0.72x
-                density_w = 0.65 + 0.12 * min(max(1.0, max_ev), 16.0)
+                density_w = 0.65 + 0.14 * min(max(1.0, max_ev), 36.0)
                 if has_any_part:
                     is_pickup = (m_i == 0 and max_fill_ratio < 0.60 and not all_whole_rest)
                     is_sparse_final = (m_i == total_measures - 1 and (max_fill_ratio < 0.60 or max_ev <= 2.0))

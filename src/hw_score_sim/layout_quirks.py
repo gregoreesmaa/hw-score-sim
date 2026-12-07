@@ -1040,15 +1040,22 @@ def compute_quirky_note_positions(
         u = (u - u[0]) / max(u[-1] - u[0], 1e-9)
 
     # 1. Right-barline cramming + piecewise late-bar panic elbow
-    if end_bar_cram > 0.0:
-        cram_amt = float(rng.uniform(0.35, 1.0)) * end_bar_cram
+    # Attenuate linearly to 0.0 as usable_w / (n * sp) drops from 2.0 down to 1.25
+    # so dense measures (e.g. 24-note 6:4 tuplets) spread cleanly instead of piling up at the right barline.
+    _density_ratio = usable_w / max(1.0, float(n) * max(1e-3, float(sp)))
+    _cram_atten = float(np.clip((_density_ratio - 1.25) / 0.75, 0.0, 1.0))
+    eff_end_bar_cram = end_bar_cram * _cram_atten
+    eff_panic_str = panic_str * _cram_atten
+
+    if eff_end_bar_cram > 0.0:
+        cram_amt = float(rng.uniform(0.35, 1.0)) * eff_end_bar_cram
         power = 1.0 / (1.0 + 1.8 * cram_amt)
         u_warped = np.power(np.clip(u, 0.0, 1.0), power)
     else:
         u_warped = u.copy()
 
-    if panic_str > 0.0:
-        p_amt = float(rng.uniform(0.45, 1.0)) * panic_str
+    if eff_panic_str > 0.0:
+        p_amt = float(rng.uniform(0.45, 1.0)) * eff_panic_str
         tail = np.maximum(0.0, u_warped - panic_start) / max(1.0 - panic_start, 1e-4)
         elbow_compress = 1.0 - 0.62 * p_amt
         u_warped = np.where(
@@ -1072,7 +1079,7 @@ def compute_quirky_note_positions(
 
     # Slight random left/right margin utilization inside the bar
     start_frac = float(np.clip(rng.uniform(0.0, 0.06 + 0.06 * spacing_jitter), 0.0, 0.15))
-    end_frac = float(np.clip(1.0 - rng.uniform(0.0, 0.06 + 0.08 * (1.0 - end_bar_cram)), 0.78, 1.0))
+    end_frac = float(np.clip(1.0 - rng.uniform(0.0, 0.06 + 0.08 * (1.0 - eff_end_bar_cram)), 0.78, 1.0))
     xs = x_min + (start_frac + cum * (end_frac - start_frac)) * usable_w
 
     # 3. Small per-note horizontal jitter
