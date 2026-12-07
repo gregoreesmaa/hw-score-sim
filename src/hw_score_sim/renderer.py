@@ -3120,7 +3120,8 @@ def render_score_handwritten(
             ) & 0x7FFFFFFF
             _slw_rng = np.random.default_rng(_slw_seed)
             _slw_span = 0.085 if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4 else 0.042
-            staff_lw_ratio = float(np.clip(staff_lw_ratio * float(_slw_rng.uniform(1.0 - _slw_span, 1.0 + _slw_span)), 0.045, 0.225))
+            # Round 56: subtle +10% horizontal staff-line crispness/weight balance (lifts E_h vs vertical stems)
+            staff_lw_ratio = float(np.clip(staff_lw_ratio * 1.10 * float(_slw_rng.uniform(1.0 - _slw_span, 1.0 + _slw_span)), 0.045, 0.225))
         # Shared system-level baseline tilt/bow applied across all staves in this system
         # (+ small per-staff residual ±0.15 deg, ±1.5 px), keeping st_lay.ctrl_pts exact.
         use_shared_sys_curve = (
@@ -4543,6 +4544,19 @@ def render_score_handwritten(
                         geom = glyph_variants.compute_beam_geometry(grp_items, sp, style, rng=np_rng)
                         y0 = geom["y0"]
                         y1 = geom["y1"]
+                        # Round 56: subtle parallel beam-slope micro-tilt (±1.2 deg natural hand slope;
+                        # applied before stems & secondary beams so all multi-beams stay strictly parallel!)
+                        if (
+                            not clean_paper
+                            and not is_tablet_stylus
+                            and not bool(style.get("dense_archival", False))
+                            and not bool(style.get("hairline_ink_mode"))
+                        ):
+                            _bt_seed = (int(round(x0 * 16.0)) * 73856093 ^ int(round(y0 * 16.0)) * 19349663 ^ 0x56B717) & 0x7FFFFFFF
+                            _bt_rng = np.random.default_rng(_bt_seed)
+                            _bt_dy = float(np.clip(0.5 * dx_span * math.tan(math.radians(float(_bt_rng.uniform(-1.2, 1.2)))), -0.28 * sp, 0.28 * sp))
+                            y0 -= _bt_dy
+                            y1 += _bt_dy
                         curve_sag_px = geom["curve_sag_px"]
                         bc_px = float(np.clip(style.get("beam_curve_px", 0.0) or 0.0, 0.0, 4.0))
                         if bc_px > 1e-4 and abs(curve_sag_px) < 1e-3 and dx_span > 1.5 * sp:
