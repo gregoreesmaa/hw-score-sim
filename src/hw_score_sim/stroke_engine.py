@@ -1065,9 +1065,9 @@ def draw_calligraphic_polyline(
         if kind == "flag" and ac_clef > 1e-4:
             # Round 17A (Historical-ONLY): broad-nib oblique contrast on quill flags
             min_ratio = max(0.15, min_ratio * (1.0 - 0.25 * ac_clef))
-    elif kind in ("clef", "accidental", "rest", "timesig") and ac_clef > 1e-4:
-        # Round 10A/17A (Historical-ONLY): broad-nib quill angle contrast on clefs, accidentals,
-        # rests & time-signature numerals (thick oblique downstrokes + delicate hairline connectors)
+    elif kind in ("clef", "accidental", "rest", "timesig", "articulation", "fermata") and ac_clef > 1e-4:
+        # Round 10A/17A/18A (Historical-ONLY): broad-nib quill angle contrast on clefs, accidentals,
+        # rests, time-signature numerals, articulations & fermatas
         min_ratio = max(0.20, min_ratio * (1.0 - 0.42 * max(nib_aniso_w, 0.45) * ac_clef))
     elif kind == "brace" and ac_clef > 1e-4:
         # Round 16 (Historical-ONLY): broad-nib calligraphic swell on system brackets/braces
@@ -1080,8 +1080,8 @@ def draw_calligraphic_polyline(
     nib_factor = min_ratio + (1.0 - min_ratio) * np.abs(np.sin(theta - nib_angle))
     # Image y grows downward: sin(theta) > 0 on downstrokes, < 0 on upstrokes.
     down_bias = np.sin(theta)
-    if kind in ("clef", "accidental", "flag", "rest", "timesig") and ac_clef > 1e-4:
-        swell_k = 0.32 if kind == "clef" else (0.30 if kind == "flag" else (0.28 if kind in ("rest", "timesig") else 0.24))
+    if kind in ("clef", "accidental", "flag", "rest", "timesig", "articulation", "fermata") and ac_clef > 1e-4:
+        swell_k = 0.32 if kind == "clef" else (0.30 if kind == "flag" else (0.28 if kind in ("rest", "timesig", "articulation", "fermata") else 0.24))
         nib_factor = nib_factor * np.clip(
             1.0 + ac_clef * (swell_k * np.maximum(down_bias, 0.0) - 0.28 * np.maximum(-down_bias, 0.0)),
             0.52,
@@ -1137,6 +1137,16 @@ def draw_calligraphic_polyline(
                 # Historical-ONLY calligraphic swell on hairpins & system braces
                 hb_taper = 0.78 + (0.42 * ac_clef) * np.sin(math.pi * t)
                 widths = widths * np.clip(hb_taper, 0.65, 1.32)
+            elif kind == "fermata" and ac_clef > 1e-4:
+                # Round 18A (Historical-ONLY): asymmetric broad-nib fermata arch swell
+                peak_shift = float(rng.uniform(-0.10, 0.10)) * ac_clef
+                t_sh = np.clip(t + peak_shift * 4.0 * t * (1.0 - t), 0.0, 1.0)
+                f_taper = 0.72 + (0.50 * ac_clef) * np.sin(math.pi * t_sh)
+                widths = widths * np.clip(f_taper, 0.62, 1.36)
+            elif kind == "articulation" and ac_clef > 1e-4:
+                # Round 18A (Historical-ONLY): subtle quill landing-to-lift taper on articulations
+                a_taper = 1.0 + (0.16 * ac_clef) * (1.0 - 2.0 * t)
+                widths = widths * np.clip(a_taper, 0.72, 1.28)
     alphas = np.ones_like(t)
 
     # Optional ink-pool swell at endpoints (fountain pen / quill landing & lift).

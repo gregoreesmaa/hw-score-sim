@@ -188,8 +188,8 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     draw_calligraphic_polyline(cp2, pts, (0.32, 0.33, 0.35), 2.2, {"implement": "pencil", "pencil_tooth_skip": 0.65}, kind="stem")
     assert np.array_equal(cp1.buf, cp2.buf)
 
-    # Round 17A: flag, rest, timesig respond deterministically to archival_clef_calligraphy
-    for k in ("flag", "rest", "timesig"):
+    # Round 17A/18A: flag, rest, timesig, articulation, fermata respond deterministically to archival_clef_calligraphy
+    for k in ("flag", "rest", "timesig", "articulation", "fermata"):
         ca = StrokeCanvas(180, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(7))
         cb = StrokeCanvas(180, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(7))
         cc = StrokeCanvas(180, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(7))
@@ -198,6 +198,15 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
         draw_calligraphic_polyline(cc, pts, (0.08, 0.06, 0.04), 3.0, {"archival_clef_calligraphy": 0.0, "nib_anisotropy": 0.55}, kind=k)
         assert np.array_equal(ca.buf, cb.buf), f"{k} non-deterministic"
         assert not np.array_equal(ca.buf, cc.buf), f"{k} did not respond to archival_clef_calligraphy"
+
+    # Round 18A/18B: quill teardrop dots (historical) vs subtle oval (modern) vs pure circle (tablet)
+    from hw_score_sim.expressive_glyphs import _quill_dot_params
+    rx_h, ry_h, ang_h = _quill_dot_params(2.0, {"archival_clef_calligraphy": 0.85}, np.random.default_rng(8))
+    assert rx_h / ry_h >= 1.12 and abs(ang_h) > 5.0
+    rx_m, ry_m, _ = _quill_dot_params(2.0, {"glyph_tilt_jitter_deg": 3.0}, np.random.default_rng(8))
+    assert 1.05 <= rx_m / ry_m <= 1.25
+    rx_t, ry_t, ang_t = _quill_dot_params(2.0, {}, np.random.default_rng(8))
+    assert rx_t == 2.0 and ry_t == 2.0 and ang_t == 0.0
 
 
 def test_paper_macro_illum_and_bright_white_preserved() -> None:
