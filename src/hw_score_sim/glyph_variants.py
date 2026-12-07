@@ -1995,8 +1995,8 @@ def draw_stem_and_flag(
 
     local_style = dict(style)
     stem_w = base_w
-    # Round 37 (Tier-4a/4b): natural stem-notehead junction offset, weight jitter & pen-lift tip taper
-    # (excl. tablet_stylus, dense_archival, hairline_ink_mode; position-seeded local RNG -> zero rng drift!)
+    # Round 37/38 (Tier-4a/4b): medium-conditioned stem-notehead junction & terminal physics
+    # (quill/dip-pen: tapered lift [0.16, 0.30]; modern ballpoint/fineliner/felt/pencil: flat terminals <=0.07!)
     if (
         not bool(style.get("is_tablet_stylus", False))
         and not bool(style.get("dense_archival", False))
@@ -2006,9 +2006,14 @@ def draw_stem_and_flag(
         _st_rng = np.random.default_rng(_st_seed)
         ax = ax + float(_st_rng.uniform(-0.07, 0.07)) * sp
         ay = ay + float(_st_rng.uniform(-0.05, 0.05)) * sp
-        stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.90, 1.12)))
-        local_style["taper_start"] = float(_st_rng.uniform(0.08, 0.18))
-        local_style["taper_end"] = float(_st_rng.uniform(0.16, 0.30))
+        if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4:
+            stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.90, 1.12)))
+            local_style["taper_start"] = float(_st_rng.uniform(0.08, 0.18))
+            local_style["taper_end"] = float(_st_rng.uniform(0.16, 0.30))
+        else:
+            stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.93, 1.08)))
+            local_style["taper_start"] = float(_st_rng.uniform(0.02, 0.05))
+            local_style["taper_end"] = float(_st_rng.uniform(0.03, 0.07))
 
     # ------------------------------------------------------------------
     # 18 Stem Archetypes
@@ -2399,7 +2404,7 @@ def draw_beam(
     local_style = dict(style)
     local_style["taper_start"] = 0.05
     local_style["taper_end"] = 0.05
-    # Round 37 (Tier-4a/4b): per-beam stroke-weight & start/end nib-taper variation (excl. tablet)
+    # Round 37/38 (Tier-4a/4b): medium-conditioned per-beam weight & terminal taper (flat <=0.06 on modern pens!)
     if (
         not bool(style.get("is_tablet_stylus", False))
         and not bool(style.get("dense_archival", False))
@@ -2407,9 +2412,14 @@ def draw_beam(
     ):
         _bm_seed = (int(round(x0 * 16.0)) * 73856093 ^ int(round(y0 * 16.0)) * 19349663 ^ 0x37BEA4) & 0x7FFFFFFF
         _bm_rng = np.random.default_rng(_bm_seed)
-        base_w = max(1.0, base_w * float(_bm_rng.uniform(0.88, 1.14)))
-        local_style["taper_start"] = float(_bm_rng.uniform(0.05, 0.16))
-        local_style["taper_end"] = float(_bm_rng.uniform(0.06, 0.20))
+        if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4:
+            base_w = max(1.0, base_w * float(_bm_rng.uniform(0.88, 1.14)))
+            local_style["taper_start"] = float(_bm_rng.uniform(0.05, 0.16))
+            local_style["taper_end"] = float(_bm_rng.uniform(0.06, 0.20))
+        else:
+            base_w = max(1.0, base_w * float(_bm_rng.uniform(0.92, 1.09)))
+            local_style["taper_start"] = float(_bm_rng.uniform(0.02, 0.05))
+            local_style["taper_end"] = float(_bm_rng.uniform(0.02, 0.06))
     # Prevent dense beams (especially 18c beamed 16ths) from breaking into splatter confetti
     # while preserving continuous calligraphic nib swells and junction_ts pooling.
     local_style["ink_dropout"] = min(float(style.get("ink_dropout", 0.05)), 0.06)
