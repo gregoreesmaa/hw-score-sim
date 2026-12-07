@@ -1300,7 +1300,7 @@ def draw_arpeggio_variant(
     )
     if direction == "non":
         # Non-arpeggiate square vertical bracket '[' beside chord
-        hook = sp * 0.34
+        hook = sp * 0.44
         pts = np.array([
             [x + hook, y_top],
             [x, y_top],
@@ -1308,10 +1308,6 @@ def draw_arpeggio_variant(
             [x + hook, y_bot],
         ], dtype=np.float64)
         draw_calligraphic_polyline(canvas, _rot_about(pts, x, ym, arp_tilt), color_rgb, w * 1.15, style, kind="articulation")
-        return
-    if direction is None and arch == "bracket_non_arp_roll":
-        pts = _eval_quad(np.array([x + sp * 0.22, y_top]), np.array([x - sp * 0.35, ym]), np.array([x + sp * 0.22, y_bot]), 16)
-        draw_calligraphic_polyline(canvas, _rot_about(pts, x, ym, arp_tilt), color_rgb, w * 1.1, style, kind="articulation")
         return
 
     n_cycles = max(3, int(round(h / (sp * 0.65))))
@@ -1339,12 +1335,14 @@ def draw_arpeggio_variant(
     arp_pts = _rot_about(np.column_stack((xs, ys)), x, ym, arp_tilt)
     draw_calligraphic_polyline(canvas, arp_pts, color_rgb, w, style, kind="articulation")
 
-    if direction == "up" or (direction is None and arch == "up_arrow_arpeggio"):
-        aw = sp * 0.32
-        draw_calligraphic_polyline(canvas, np.array([[x - aw, y_top + aw * 1.1], [x, y_top - aw * 0.35], [x + aw, y_top + aw * 1.1]], dtype=np.float64), color_rgb, w * 1.1, style, kind="articulation")
-    elif direction == "down" or (direction is None and arch == "down_arrow_arpeggio"):
-        aw = sp * 0.32
-        draw_calligraphic_polyline(canvas, np.array([[x - aw, y_bot - aw * 1.1], [x, y_bot + aw * 0.35], [x + aw, y_bot - aw * 1.1]], dtype=np.float64), color_rgb, w * 1.1, style, kind="articulation")
+    if direction == "up":
+        aw = sp * 0.34
+        arr_u = np.array([[x - aw, y_top + aw * 1.1], [x, y_top - aw * 0.35], [x + aw, y_top + aw * 1.1]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, _rot_about(arr_u, x, ym, arp_tilt), color_rgb, w * 1.15, style, kind="articulation")
+    elif direction == "down":
+        aw = sp * 0.34
+        arr_d = np.array([[x - aw, y_bot - aw * 1.1], [x, y_bot + aw * 0.35], [x + aw, y_bot - aw * 1.1]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, _rot_about(arr_d, x, ym, arp_tilt), color_rgb, w * 1.15, style, kind="articulation")
 
 
 def draw_courtesy_brackets_variant(
@@ -1462,25 +1460,25 @@ def draw_navigation_glyph(
             [-0.10, 1.05],
             [-0.42, 0.82],
         ], dtype=np.float64)
-        s_pts = _xform(_eval_catmull_rom(s_ctrl, 6), cx, cy, sp, rng, style, extra_slant=6.0)
+        s_pts = _xform(_eval_catmull_rom(s_ctrl, 6), cx, cy, sp, rng, style, extra_slant=6.0, jitter=0.012)
         draw_calligraphic_polyline(canvas, s_pts, color_rgb, w * 1.25, style, kind="articulation")
         # Diagonal slash from bottom-left to top-right
-        sl_pts = _xform(np.array([[-0.64, 0.88], [0.64, -0.88]], dtype=np.float64), cx, cy, sp, rng, style)
+        sl_pts = _xform(np.array([[-0.64, 0.88], [0.64, -0.88]], dtype=np.float64), cx, cy, sp, rng, style, jitter=0.012)
         draw_calligraphic_polyline(canvas, sl_pts, color_rgb, w * 0.95, style, kind="articulation")
         # Two flanking dots
         r = max(1.4, sp * 0.16)
         for dx_d, dy_d in ((-0.58, -0.10), (0.58, 0.10)):
-            pt = _xform(np.array([[dx_d, dy_d]], dtype=np.float64), cx, cy, sp, rng, style)[0]
+            pt = _xform(np.array([[dx_d, dy_d]], dtype=np.float64), cx, cy, sp, rng, style, jitter=0.012)[0]
             draw_filled_blob(canvas, float(pt[0]), float(pt[1]), r, r, 0.0, color_rgb, style)
     elif k == "coda":
         # Tall oval loop
         th = np.linspace(0.0, 2.0 * math.pi, 25)
         oval = np.column_stack((0.52 * np.cos(th), 0.78 * np.sin(th)))
-        oval_pts = _xform(oval, cx, cy, sp, rng, style)
+        oval_pts = _xform(oval, cx, cy, sp, rng, style, jitter=0.012)
         draw_calligraphic_polyline(canvas, oval_pts, color_rgb, w * 1.15, style, kind="articulation")
         # Vertical & horizontal crosshairs extending beyond oval
-        v_pts = _xform(np.array([[0.0, -1.16], [0.0, 1.16]], dtype=np.float64), cx, cy, sp, rng, style)
-        h_pts = _xform(np.array([[-0.88, 0.0], [0.88, 0.0]], dtype=np.float64), cx, cy, sp, rng, style)
+        v_pts = _xform(np.array([[0.0, -1.16], [0.0, 1.16]], dtype=np.float64), cx, cy, sp, rng, style, jitter=0.012)
+        h_pts = _xform(np.array([[-0.88, 0.0], [0.88, 0.0]], dtype=np.float64), cx, cy, sp, rng, style, jitter=0.012)
         draw_calligraphic_polyline(canvas, v_pts, color_rgb, w * 1.05, style, kind="articulation")
         draw_calligraphic_polyline(canvas, h_pts, color_rgb, w * 1.05, style, kind="articulation")
 

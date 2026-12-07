@@ -468,8 +468,9 @@ def _draw_flagged_rest(
     draw_calligraphic_polyline(canvas, np.vstack((stem_top, stem_bot)), color_rgb, base_w * 1.05, style, kind="rest")
 
     # Attach n_hooks along the slanted stem.
+    hook_stride = 0.34 if n_hooks == 2 else min(0.26, 0.72 / max(1, n_hooks))
     for k in range(n_hooks):
-        frac = 0.06 + k * (0.34 if n_hooks == 2 else 0.26)
+        frac = 0.06 + k * hook_stride
         attach = stem_top * (1.0 - frac) + stem_bot * frac
         arm_dx = (0.58 + rng.uniform(-0.08, 0.10)) * sp
         arm_dy = (-0.12 + rng.uniform(-0.08, 0.08)) * sp
@@ -537,13 +538,14 @@ def draw_rest(
     rt = alias_map.get(rt, rt)
 
     if rt == "breve":
-        # Breve (double-whole) rest: solid vertical ink bar filling the full staff space
-        w_b = sp * float(rng.uniform(0.46, 0.58))
-        pts = np.array([[cx, cy - 0.50 * sp], [cx, cy + 0.50 * sp]], dtype=np.float64)
+        # Breve (double-whole) rest: crisp 1.0*sp-tall filled bar spanning Space 3 without end-cap overshoot
+        w_b = sp * float(rng.uniform(0.46, 0.56))
+        half_h = max(1.0, 0.50 * sp - 0.5 * w_b * 0.55)
+        pts = np.array([[cx, cy - half_h], [cx, cy + half_h]], dtype=np.float64)
         local_style = dict(style)
-        local_style["taper_start"] = 0.02
-        local_style["taper_end"] = 0.02
-        local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.85)
+        local_style["taper_start"] = 0.0
+        local_style["taper_end"] = 0.0
+        local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.90)
         draw_calligraphic_polyline(canvas, pts, color_rgb, w_b, local_style, kind="beam")
         return
 

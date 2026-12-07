@@ -100,28 +100,44 @@ BARLINE_ARCHETYPES: Tuple[str, ...] = (
 # Key-signature diatonic staff steps (0 = bottom line, 8 = top line)
 _SHARP_STEPS: Dict[str, Tuple[int, ...]] = {
     "G": (8, 5, 9, 6, 3, 7, 4),
+    "G-1": (6, 3, 7, 4, 1, 5, 2),
     "G-2": (8, 5, 9, 6, 3, 7, 4),
+    "G-3": (3, 7, 4, 8, 5, 2, 6),
+    "G-4": (5, 2, 6, 3, 7, 4, 1),
+    "G-5": (7, 4, 8, 5, 2, 6, 3),
     "F": (6, 3, 7, 4, 1, 5, 2),
-    "F-4": (6, 3, 7, 4, 1, 5, 2),
+    "F-1": (7, 4, 8, 5, 2, 6, 3),
+    "F-2": (2, 6, 3, 7, 4, 8, 5),
     "F-3": (4, 1, 5, 2, 6, 3, 7),
+    "F-4": (6, 3, 7, 4, 1, 5, 2),
+    "F-5": (8, 5, 9, 6, 3, 7, 4),
     "C": (7, 4, 8, 5, 2, 6, 3),
     "C-1": (3, 7, 4, 8, 5, 2, 6),
     "C-2": (5, 2, 6, 3, 7, 4, 1),
     "C-3": (7, 4, 8, 5, 2, 6, 3),
     "C-4": (2, 6, 3, 7, 4, 8, 5),
+    "C-5": (4, 1, 5, 2, 6, 3, 7),
 }
 
 _FLAT_STEPS: Dict[str, Tuple[int, ...]] = {
     "G": (4, 7, 3, 6, 2, 5, 1),
+    "G-1": (2, 5, 1, 4, 0, 3, -1),
     "G-2": (4, 7, 3, 6, 2, 5, 1),
+    "G-3": (6, 2, 5, 1, 4, 0, 3),
+    "G-4": (8, 4, 7, 3, 6, 2, 5),
+    "G-5": (3, 6, 2, 5, 1, 4, 0),
     "F": (2, 5, 1, 4, 0, 3, -1),
-    "F-4": (2, 5, 1, 4, 0, 3, -1),
+    "F-1": (3, 6, 2, 5, 1, 4, 0),
+    "F-2": (5, 8, 4, 7, 3, 6, 2),
     "F-3": (7, 3, 6, 2, 5, 1, 4),
+    "F-4": (2, 5, 1, 4, 0, 3, -1),
+    "F-5": (4, 7, 3, 6, 2, 5, 1),
     "C": (3, 6, 2, 5, 1, 4, 0),
     "C-1": (6, 2, 5, 1, 4, 0, 3),
     "C-2": (8, 4, 7, 3, 6, 2, 5),
     "C-3": (3, 6, 2, 5, 1, 4, 0),
     "C-4": (5, 8, 4, 7, 3, 6, 2),
+    "C-5": (7, 3, 6, 2, 5, 1, 4),
 }
 
 
@@ -1214,10 +1230,15 @@ def draw_clef_variant(
     if sign == "G":
         # G-2 is the default anchor; shift by (2 - line) * sp for non-standard G-clef lines.
         y_draw = y_center + (2 - line) * sp
+        if y_draw - 3.2 * sp_clef < 4.0:
+            avail_top = max(sp_clef * 1.4, y_draw - 4.0)
+            cfg = dict(cfg)
+            cfg["sy"] = float(cfg.get("sy", 1.0)) * min(1.0, avail_top / max(1.0, 3.2 * sp_clef))
         _draw_g_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
     elif sign == "F":
-        # F-4 is the default anchor; shift by (4 - line) * sp (e.g. F-3 baritone shifts +1 sp).
-        y_draw = y_center + (4 - line) * sp
+        # F-clef dots straddle cy directly; Line 3 is y_center, so Line L is y_center + (3 - L) * sp
+        # (F-4 dots straddle Line 4 = y_center - sp; F-1..F-5 straddle exact target lines 1..5).
+        y_draw = y_center + (3 - line) * sp
         _draw_f_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
     elif sign == "P":
         # Neutral percussion clef (clef-p-2): two vertical parallel bars centered on the staff.

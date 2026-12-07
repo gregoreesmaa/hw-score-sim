@@ -327,10 +327,7 @@ def test_trill_line_and_glissando(render_probe):
 
 
 def test_explicit_beam_groups_respected(render_probe):
-    from hw_score_sim import styles as hw_styles
     render, _ = render_probe
-    std_style = dict(hw_styles.SCRIBE_STYLES[STYLE])
-    std_style["beam_grouping_mode"] = "standard_beat"
     xml_2_2 = _wrap_single(
         f'<measure number="1">{_attr()}'
         + _note("C", 4, 16, "eighth", beam_xml='<beam number="1">begin</beam>')
@@ -347,7 +344,38 @@ def test_explicit_beam_groups_respected(render_probe):
         + _note("F", 4, 16, "eighth", beam_xml='<beam number="1">end</beam>')
         + _rest(64, "half") + "</measure>"
     )
-    assert _px_diff(render(xml_2_2, style_override=std_style), render(xml_4, style_override=std_style)) > 0
+    # Must survive default style (baroque_quill_neat) without needing standard_beat override!
+    assert _px_diff(render(xml_2_2), render(xml_4)) > 0
+
+
+def test_rests_breve_64th_128th_and_mxml_export_parity(render_probe, tmp_path):
+    render, parse = render_probe
+    # Breve, 64th, and 128th rests must all be physically distinct from whole / 32nd rests
+    xml_rb = _wrap_single(f'<measure number="1">{_attr()}{_rest(256, "breve")}</measure>')
+    xml_rw = _wrap_single(f'<measure number="1">{_attr()}{_rest(128, "whole")}</measure>')
+    xml_r32 = _wrap_single(f'<measure number="1">{_attr()}{_rest(4, "32nd")}{_rest(32, "quarter")}</measure>')
+    xml_r64 = _wrap_single(f'<measure number="1">{_attr()}{_rest(2, "64th")}{_rest(32, "quarter")}</measure>')
+    xml_r128 = _wrap_single(f'<measure number="1">{_attr()}{_rest(1, "128th")}{_rest(32, "quarter")}</measure>')
+    assert _px_diff(render(xml_rb), render(xml_rw)) > 0
+    assert _px_diff(render(xml_r64), render(xml_r32)) > 0
+    assert _px_diff(render(xml_r128), render(xml_r64)) > 0
+
+    # MusicXML export preserves arpeggiate direction, non-arpeggiate, and T-2 clef line
+    xml_exp = _wrap_single(
+        f'<measure number="1">{_attr(clef_sign="TAB", clef_line=2, staff_lines=5)}'
+        + _note("C", 4, notations_xml='<arpeggiate direction="up"/>')
+        + _note("D", 4, notations_xml='<arpeggiate direction="down"/>')
+        + _note("E", 4, notations_xml='<non-arpeggiate/>')
+        + _note("F", 4) + "</measure>"
+    )
+    sc = parse(xml_exp)
+    out_xml = tmp_path / "roundtrip.musicxml"
+    mc.export_score_to_musicxml(sc, out_xml)
+    txt = out_xml.read_text(encoding="utf-8")
+    assert 'direction="up"' in txt
+    assert 'direction="down"' in txt
+    assert "<non-arpeggiate" in txt
+    assert "<line>2</line>" in txt
 
 
 def test_navigation_segno_coda_dc_ds_fine(render_probe):

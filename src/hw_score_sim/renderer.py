@@ -1234,7 +1234,7 @@ def _draw_double_or_courtesy_accidental(
     glyph_mod.draw_accidental(canvas, acc, cx, cy, sp, ink_rgb, style, np_rng)
     if courtesy:
         expressive_glyphs.draw_courtesy_brackets_variant(
-            canvas, cx, cy, sp, acc == "double_flat", ink_rgb, style, np_rng
+            canvas, cx, cy, sp, acc in ("double_flat", "three_quarters_flat", "three_quarters_sharp"), ink_rgb, style, np_rng
         )
 
 
@@ -2431,12 +2431,21 @@ def plan_measure_beam_groups(
 
     n = len(events)
     beamable_kinds = ("eighth", "16th", "32nd", "64th", "128th")
+    eff: List[Optional[int]] = [
+        ev.beam_group if (isinstance(ev, NoteEvent) and not ev.is_grace and ev.duration_kind in beamable_kinds) else None
+        for ev in events
+    ]
+    # Preserve explicit MusicXML <beam> groups across all default styles unless caller explicitly overrode beam_grouping_mode
+    if any(isinstance(ev, NoteEvent) and getattr(ev, "explicit_beam", False) for ev in events) and not bool(
+        style.get("_explicit_beam_mode_override", False)
+    ):
+        return eff
     if mode == "all_flags_vocal":
         # Bug 2-7: Never unbeam dense lyric-free 32nd runs or tuplets into colliding 3-hook scribbles!
         has_32nd_or_tuplet = any(
             isinstance(ev, NoteEvent)
             and not ev.is_grace
-            and (ev.duration_kind == "32nd" or ev.tuplet_id is not None)
+            and (ev.duration_kind in ("32nd", "64th", "128th") or ev.tuplet_id is not None)
             for ev in events
         )
         n_beamable = sum(
@@ -2447,10 +2456,6 @@ def plan_measure_beam_groups(
             mode = "standard_beat"
         else:
             return [None] * n
-    eff: List[Optional[int]] = [
-        ev.beam_group if (isinstance(ev, NoteEvent) and not ev.is_grace and ev.duration_kind in beamable_kinds) else None
-        for ev in events
-    ]
 
     next_gid = 1
     for g in eff:
@@ -2590,6 +2595,7 @@ def _compute_staggered_accidental_xs(
     eff_sp: float,
     base_offset_sp: float,
     courtesies: Optional[Sequence[bool]] = None,
+    accs: Optional[Sequence[Optional[str]]] = None,
 ) -> List[float]:
     """Compute non-overlapping x-coordinates for chord accidentals anchored left of ``anchor_x``.
 
@@ -2602,6 +2608,9 @@ def _compute_staggered_accidental_xs(
     court_list = list(courtesies) if courtesies is not None else [False] * n
     if len(court_list) < n:
         court_list.extend([False] * (n - len(court_list)))
+    acc_list = list(accs) if accs is not None else [None] * n
+    if len(acc_list) < n:
+        acc_list.extend([None] * (n - len(acc_list)))
     # Top-to-bottom (smallest y = highest pitch first)
     order = sorted(range(n), key=lambda idx: ys[idx])
     min_v_clearance = 2.55 * eff_sp
@@ -2610,6 +2619,7 @@ def _compute_staggered_accidental_xs(
     for idx in order:
         ny = float(ys[idx])
         is_c = bool(court_list[idx])
+        is_wide = acc_list[idx] in ("double_flat", "three_quarters_flat", "three_quarters_sharp")
         placed_col = -1
         for col_i, col_ys in enumerate(columns):
             if all(abs(ny - py) >= min_v_clearance for py in col_ys):
@@ -2619,8 +2629,9 @@ def _compute_staggered_accidental_xs(
         if placed_col < 0:
             placed_col = len(columns)
             columns.append([ny])
-        col_step = eff_sp * (1.28 if is_c else 1.05)
-        base_off = eff_sp * ((base_offset_sp + 0.10) if is_c else base_offset_sp)
+        col_step = eff_sp * (1.28 if is_c else (1.22 if is_wide else 1.05))
+        wide_pad = 0.28 if is_wide else 0.0
+        base_off = eff_sp * (((base_offset_sp + 0.10) if is_c else base_offset_sp) + wide_pad)
         xs_out[idx] = float(anchor_x) - base_off - float(placed_col) * col_step
     return xs_out
 
@@ -2915,6 +2926,7 @@ def render_score_handwritten(
         )
     )
     style.update(raw_style)
+    style["_explicit_beam_mode_override"] = ("beam_grouping_mode" in raw_style)
     if not allow_decorative_overlays or export_train_dir is not None:
         style["margin_annotations_prob"] = 0.0
     if eff_hist_clean:
@@ -4024,6 +4036,8 @@ def render_score_handwritten(
                                 ry += -sp * 1.1 if (ev.voice % 2 == 1) else sp * 1.1
                             elif str(ev.duration_kind).strip().lower() in ("whole", "1", "semibreve"):
                                 ry -= sp
+                            elif str(ev.duration_kind).strip().lower() in ("breve", "double-whole", "double_whole"):
+                                ry -= 0.5 * sp
                             rest_style_ev = style
                             if abs(ev_pressure - 1.0) > 1e-4:
                                 rest_style_ev = dict(style)
@@ -4302,6 +4316,7 @@ def render_score_handwritten(
                                 eff_sp=eff_sp,
                                 base_offset_sp=acc_off_sp,
                                 courtesies=[item[3] for item in pending_accs],
+                                accs=[item[2] for item in pending_accs],
                             )
                             acc_style_ev = ev_style
                             if abs(ev_pressure - 1.0) > 1e-4:
@@ -4466,7 +4481,7 @@ def render_score_handwritten(
                             for art in ev.articulations:
                                 if art in ("arpeggiate", "arpeggiate_up", "arpeggiate_down", "non_arpeggiate"):
                                     has_acc = any(a is not None for a in ev.accidentals)
-                                    arp_x = ex - sp * (1.85 if has_acc else 1.15)
+                                    arp_x = ex - sp * (2.15 if has_acc else 1.40)
                                     y_top_arp = min(ys_note) - sp * 0.55
                                     y_bot_arp = max(ys_note) + sp * 0.55
                                     if y_bot_arp - y_top_arp < sp * 1.4:
@@ -4559,16 +4574,20 @@ def render_score_handwritten(
                         # Fingerings (<technical><fingering>1..5</fingering></technical>)
                         ev_fings = getattr(ev, "fingerings", None) or ()
                         if ev_fings:
-                            fing_y = min(min(ys_note), yc - 2.0 * sp, tip_y if stem_dir == 1 else min(ys_note)) - sp * 1.15
-                            if ev.articulations:
-                                fing_y = min(fing_y, cur_y_above - sp * 0.25)
+                            base_cur_y_above = min(min(ys_note), yc - 2.0 * sp, tip_y if stem_dir == 1 else min(ys_note)) - sp * 0.95
+                            drew_art_above = bool(ev.articulations) and (cur_y_above < base_cur_y_above - 1e-3)
+                            fing_y = min(min(ys_note), yc - 2.0 * sp, tip_y if stem_dir == 1 else min(ys_note)) - sp * 0.65
+                            if drew_art_above:
+                                fing_y = min(fing_y, cur_y_above - sp * 0.15)
+                            fing_y = max(fing_y, sp * 0.95)
                             for fi_idx, f_txt in enumerate(ev_fings):
+                                fy_i = max(sp * 0.85, fing_y - fi_idx * sp * 0.85)
                                 _draw_handwritten_text(
                                     canvas,
                                     stroke_engine,
                                     str(f_txt),
                                     ex - sp * 0.24,
-                                    fing_y - fi_idx * sp * 0.95,
+                                    fy_i,
                                     sp * 0.78,
                                     ink_rgb,
                                     style,
@@ -4615,11 +4634,26 @@ def render_score_handwritten(
                                 if ext_t == "start":
                                     x_ext0, y_ext = _ly_verse_xy.get(ext_v, (ex + sp * 0.55, ly_base_y + (ext_v - 1) * sp * 1.35))
                                     x_ext1 = min(bx1 - sp * 0.4, ex + sp * 3.2)
-                                    # Extend toward next note in measure if present
+                                    # Span to actual matching <extend type="stop"/> (or end of melisma) and clear downward stems
+                                    found_stop = False
+                                    last_mel_x = x_ext0
                                     for nxt_ev in meas.events[ev_idx + 1:]:
-                                        if isinstance(nxt_ev, NoteEvent) and not nxt_ev.is_grace:
-                                            x_ext1 = max(x_ext0 + sp * 0.6, beat_to_x(nxt_ev.beat_offset) + sp * 0.35)
+                                        if not isinstance(nxt_ev, NoteEvent) or nxt_ev.is_grace:
+                                            continue
+                                        nx_e = beat_to_x(nxt_ev.beat_offset)
+                                        nxt_exts = getattr(nxt_ev, "lyric_extends", None) or ()
+                                        if any(nv == ext_v and nt == "stop" for nv, nt in nxt_exts):
+                                            x_ext1 = max(x_ext0 + sp * 0.6, nx_e + sp * 0.45)
+                                            found_stop = True
                                             break
+                                        if any(nv == ext_v for nv, _ in (nxt_ev.lyrics or ())):
+                                            break
+                                        last_mel_x = max(last_mel_x, nx_e + sp * 0.40)
+                                        # Clear downward stems of spanned notes
+                                        if nxt_ev.staff_steps and min(nxt_ev.staff_steps) >= 4:
+                                            y_ext = max(y_ext, yc + sp * 4.75 + (ext_v - 1) * sp * 1.35)
+                                    if not found_stop and last_mel_x > x_ext0 + sp * 0.5:
+                                        x_ext1 = last_mel_x
                                     if x_ext1 > x_ext0 + sp * 0.25:
                                         stroke_engine.draw_calligraphic_polyline(
                                             canvas,
@@ -4724,6 +4758,11 @@ def render_score_handwritten(
                         n_beams = max(beam_levels)
                         beam_step = glyph_variants.get_beam_spacing_sp(style) * sp
                         beam_draw_style = dict(style)
+                        if n_beams >= 4:
+                            beam_step = min(beam_step, sp * 0.44)
+                            beam_draw_style["beam_thickness_scale"] = (
+                                float(beam_draw_style.get("beam_thickness_scale", 1.0)) * 0.72
+                            )
                         bm_ink_rgb, bm_pressure = _eval_x_wave(0.5 * (x0 + x1))
                         if not is_tablet_stylus:
                             _bg_seed = (int(round(x0 * 16.0)) * 73856093 ^ int(round(y0 * 16.0)) * 19349663 ^ 0x46BEA1) & 0x7FFFFFFF
@@ -4911,9 +4950,12 @@ def render_score_handwritten(
                         )
 
                     # Navigation Symbols (<segno/>, <coda/>)
+                    has_nav_at_0 = False
                     for nav in (getattr(meas, "navigations", None) or ()):
                         nx_nav = beat_to_x(nav.beat_offset)
-                        ny_nav = float(y_fn_2(nx_nav, -2)) - sp * 2.15
+                        ny_nav = max(sp * 1.25, float(y_fn_2(nx_nav, -2)) - sp * 1.95)
+                        if abs(float(nav.beat_offset)) < 0.25:
+                            has_nav_at_0 = True
                         expressive_glyphs.draw_navigation_glyph(
                             canvas, nav.kind, nx_nav, ny_nav, sp, ink_rgb, style, np_rng
                         )
@@ -4921,8 +4963,10 @@ def render_score_handwritten(
                     # Instrument Change (<sound><instrument-change>)
                     ic_txt = getattr(meas, "inst_change", None)
                     if ic_txt:
-                        ix_ic = bx0 + sp * 0.55
-                        iy_ic = float(y_fn_2(ix_ic, -2)) - sp * 2.35
+                        ix_ic = beat_to_x(0.0) if m_idx == 0 else (bx0 + sp * 0.55)
+                        if has_nav_at_0:
+                            ix_ic += sp * 1.65
+                        iy_ic = max(sp * 1.05, float(y_fn_2(ix_ic, -2)) - sp * 1.85)
                         _draw_handwritten_text(
                             canvas,
                             stroke_engine,
@@ -5269,9 +5313,19 @@ def render_score_handwritten(
                         if bx1_t <= bx0_t + sp * 0.35:
                             bx0_t = x0_t + sp * 0.35
                             bx1_t = x1_t - sp * 0.35
+                        # Harmonize beam vertical anchors & clamp slope cleanly for opposite-stem pairs
                         y_mid0 = 0.5 * (top0 + bot0)
                         y_mid1 = 0.5 * (top1 + bot1)
-                        step_t = sp * 0.38
+                        if sdir0 != sdir1:
+                            y_avg = 0.5 * (y_mid0 + y_mid1)
+                            y_mid0 = 0.65 * y_avg + 0.35 * y_mid0
+                            y_mid1 = 0.65 * y_avg + 0.35 * y_mid1
+                        max_dy = min(sp * 1.4, 0.35 * abs(bx1_t - bx0_t))
+                        dy_t = float(np.clip(y_mid1 - y_mid0, -max_dy, max_dy))
+                        y_c_mid = 0.5 * (y_mid0 + y_mid1)
+                        y_mid0 = y_c_mid - 0.5 * dy_t
+                        y_mid1 = y_c_mid + 0.5 * dy_t
+                        step_t = sp * 0.36
                         y_base0 = y_mid0 - 0.5 * (n_bars - 1) * step_t
                         y_base1 = y_mid1 - 0.5 * (n_bars - 1) * step_t
                         tr_w = max(1.4, sp * 0.24)
@@ -5297,13 +5351,14 @@ def render_score_handwritten(
                 else:
                     tx1_w = sys_lay.x_right - sp * 0.5
                 if tx1_w > tx0_w + sp * 0.5:
-                    y_wl = float(y_fn_2(0.5 * (tx0_w + tx1_w), -2)) - sp * 1.65
-                    n_cyc_w = max(3, int(round((tx1_w - tx0_w) / (sp * 0.55))))
-                    n_pts_w = n_cyc_w * 4 + 1
+                    n_cyc_w = max(3, int(round((tx1_w - tx0_w) / (sp * 0.52))))
+                    n_pts_w = n_cyc_w * 8 + 1
                     xs_w = np.linspace(tx0_w, tx1_w, n_pts_w)
-                    ys_w = y_wl + sp * 0.18 * np.sin(np.linspace(0.0, n_cyc_w * 2.0 * math.pi, n_pts_w))
+                    # Follow staff top curve smoothly above stems
+                    y_curve_w = np.array([max(sp * 1.15, float(y_fn_2(float(xw), -2)) - sp * 1.85) for xw in xs_w], dtype=np.float64)
+                    ys_w = y_curve_w + sp * 0.24 * np.sin(np.linspace(0.0, n_cyc_w * 2.0 * math.pi, n_pts_w))
                     stroke_engine.draw_calligraphic_polyline(
-                        canvas, np.column_stack((xs_w, ys_w)), ink_rgb, max(0.95, sp * 0.12), style, kind="articulation"
+                        canvas, np.column_stack((xs_w, ys_w)), ink_rgb, max(1.3, sp * 0.16), style, kind="articulation"
                     )
 
             # Glissando / Slide Spanners (<glissando>, <slide>)

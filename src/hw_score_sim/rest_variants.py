@@ -719,11 +719,13 @@ def _draw_flagged_rest_variant(
         bot_y + rng.normal(0.0, 0.05 * sp),
     ])
 
+    hook_stride = 0.34 if n_hooks == 2 else min(0.26, 0.72 / max(1, n_hooks))
+
     if archetype == "classic_dot_slash":
         # Standard solid ink bulb + graceful concave arm into crisp slanted stem.
         draw_calligraphic_polyline(canvas, np.vstack((stem_top, stem_bot)), color_rgb, base_w * 1.05, style, kind="rest")
         for k in range(n_hooks):
-            frac = 0.05 + k * (0.34 if n_hooks == 2 else 0.27)
+            frac = 0.05 + k * hook_stride
             attach = stem_top * (1.0 - frac) + stem_bot * frac
             head_pt = attach + np.array([-(0.58 + rng.uniform(-0.06, 0.08)) * sp, (-0.10 + rng.uniform(-0.06, 0.06)) * sp])
             mid = 0.5 * (attach + head_pt) + np.array([0.06 * sp, 0.26 * sp + rng.normal(0.0, 0.04 * sp)])
@@ -740,7 +742,7 @@ def _draw_flagged_rest_variant(
         pts_main = np.vstack((top_left, stem_top, stem_bot))
         draw_calligraphic_polyline(canvas, pts_main, color_rgb, base_w * 0.96, st, kind="rest")
         for k in range(1, n_hooks):
-            frac = k * (0.34 if n_hooks == 2 else 0.27)
+            frac = k * hook_stride
             attach = stem_top * (1.0 - frac) + stem_bot * frac
             bar_left = attach + np.array([-(0.58 + rng.uniform(-0.06, 0.08)) * sp, float(rng.normal(0.06 * sp, 0.05 * sp))])
             draw_calligraphic_polyline(canvas, np.vstack((bar_left, attach)), color_rgb, base_w * 0.90, st, kind="rest")
@@ -752,7 +754,7 @@ def _draw_flagged_rest_variant(
         stem_curve = _eval_quad(stem_top, mid_stem, stem_bot, n=12)
         draw_calligraphic_polyline(canvas, stem_curve, color_rgb, base_w * 0.95, style, kind="rest")
         for k in range(n_hooks):
-            frac = 0.06 + k * (0.34 if n_hooks == 2 else 0.27)
+            frac = 0.06 + k * hook_stride
             attach = stem_top * (1.0 - frac) + stem_bot * frac
             head_pt = attach + np.array([-(0.60 + rng.uniform(-0.06, 0.08)) * sp, (-0.08 + rng.uniform(-0.05, 0.05)) * sp])
             r = max(1.4, sp * float(rng.uniform(0.22, 0.28)))
@@ -775,7 +777,7 @@ def _draw_flagged_rest_variant(
         st = _local_style(style, nib_angle_deg=22.0, nib_min_ratio=0.20, ink_pooling=0.35)
         draw_calligraphic_polyline(canvas, s_stem, color_rgb, base_w * 1.25, st, kind="rest")
         for k in range(n_hooks):
-            frac = 0.06 + k * (0.33 if n_hooks == 2 else 0.26)
+            frac = 0.06 + k * hook_stride
             idx = min(len(s_stem) - 1, int(round(frac * (len(s_stem) - 1))))
             attach = s_stem[idx]
             tip = attach + np.array([-0.68 * sp, 0.28 * sp + rng.normal(0.0, 0.05 * sp)])
@@ -796,7 +798,7 @@ def _draw_flagged_rest_variant(
         )
         draw_calligraphic_polyline(canvas, np.vstack((stem_top, stem_bot)), color_rgb, max(0.70, base_w * 0.62), st, kind="rest")
         for k in range(n_hooks):
-            frac = 0.12 + k * (0.34 if n_hooks == 2 else 0.27)
+            frac = 0.10 + k * hook_stride
             attach = stem_top * (1.0 - frac) + stem_bot * frac
             # Deliberately detached gap (~0.52 sp to the left) with no connecting bar.
             dot_pt = attach + np.array([-(0.52 + rng.uniform(0.0, 0.10)) * sp, float(rng.normal(-0.04 * sp, 0.04 * sp))])
@@ -818,7 +820,7 @@ def _draw_flagged_rest_variant(
         top_left = stem_top + np.array([-(0.72 + rng.uniform(-0.06, 0.08)) * sp, float(rng.normal(-0.04 * sp, 0.04 * sp))])
         draw_calligraphic_polyline(canvas, np.vstack((top_left, stem_top, stem_bot)), color_rgb, base_w * 2.05, st, kind="rest")
         for k in range(1, n_hooks):
-            frac = k * (0.36 if n_hooks == 2 else 0.28)
+            frac = k * hook_stride
             attach = stem_top * (1.0 - frac) + stem_bot * frac
             bar_left = attach + np.array([-(0.64 + rng.uniform(-0.05, 0.07)) * sp, float(rng.normal(0.0, 0.04 * sp))])
             draw_calligraphic_polyline(canvas, np.vstack((bar_left, attach)), color_rgb, base_w * 1.85, st, kind="rest")

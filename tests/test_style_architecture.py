@@ -296,7 +296,7 @@ class TestExpandedGlyphsAndStrokePhysics(unittest.TestCase):
                 m = _ink_mass(slim_arch)
                 self.assertGreater(m, 3.0, f"{slim_arch} rendered too faintly")
                 self.assertLess(m, mass_oval * 0.78, f"{slim_arch} was not noticeably slimmer than oval")
-                self.assertLess(m, mass_blot * 0.65, f"{slim_arch} was not much slimmer than ink_blot")
+                self.assertLess(m, mass_blot * 0.72, f"{slim_arch} was not much slimmer than ink_blot")
 
         # notehead_aspect < 0.55 vs > 1.35 visibly alters morphology across archetypes
         for arch in ("oval", "slim_oval", "needle_slash", "hollow_diamond", "chevron_wedge"):

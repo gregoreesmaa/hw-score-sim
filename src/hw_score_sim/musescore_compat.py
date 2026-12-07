@@ -171,6 +171,7 @@ class NoteEvent:
     sticking: Optional[str] = None
     fingerings: List[str] = field(default_factory=list)
     lyric_extends: List[Tuple[int, str]] = field(default_factory=list)  # (verse_index, 'start'|'stop'|'continue')
+    explicit_beam: bool = False
 
     @property
     def beats(self) -> float:
@@ -2081,6 +2082,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         sticking=note_sticking,
                         fingerings=fingerings_n,
                         lyric_extends=lyric_extends_list,
+                        explicit_beam=(beam_grp is not None),
                     )
                     ev_idx_here = len(events_by_staff[s])
                     events_by_staff[s].append(ev_n)
@@ -3087,6 +3089,8 @@ def _append_notations_el(
     tremolo_marks: List[str] = []
     has_fermata = False
     has_arpeggiate = False
+    arp_direction: Optional[str] = None
+    has_non_arpeggiate = False
 
     for a in arts_in:
         a_norm = a.strip().lower()
@@ -3109,8 +3113,14 @@ def _append_notations_el(
             tremolo_marks.append(marks if marks.isdigit() else "3")
         elif a_norm == "fermata":
             has_fermata = True
-        elif a_norm == "arpeggiate":
+        elif a_norm in ("arpeggiate", "arpeggiate_up", "arpeggiate_down"):
             has_arpeggiate = True
+            if a_norm == "arpeggiate_up":
+                arp_direction = "up"
+            elif a_norm == "arpeggiate_down":
+                arp_direction = "down"
+        elif a_norm == "non_arpeggiate":
+            has_non_arpeggiate = True
 
     s_stops = slur_stops or []
     s_starts = slur_starts or []
@@ -3139,6 +3149,7 @@ def _append_notations_el(
         or tremolo_marks
         or has_fermata
         or has_arpeggiate
+        or has_non_arpeggiate
     ):
         return
 
@@ -3191,7 +3202,11 @@ def _append_notations_el(
     if has_fermata:
         ET.SubElement(not_el, "fermata")
     if has_arpeggiate:
-        ET.SubElement(not_el, "arpeggiate")
+        arp_out = ET.SubElement(not_el, "arpeggiate")
+        if arp_direction in ("up", "down"):
+            arp_out.set("direction", arp_direction)
+    if has_non_arpeggiate:
+        ET.SubElement(not_el, "non-arpeggiate")
 
 
 def export_score_to_musicxml(
@@ -3384,7 +3399,7 @@ def export_score_to_musicxml(
                     sign, line = base_c.split("-", 1)
                     if sign == "T":
                         ET.SubElement(c_el, "sign").text = "TAB"
-                        ET.SubElement(c_el, "line").text = "5"
+                        ET.SubElement(c_el, "line").text = "2" if line == "2" else "5"
                     else:
                         ET.SubElement(c_el, "sign").text = sign
                         ET.SubElement(c_el, "line").text = line
