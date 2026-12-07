@@ -140,23 +140,27 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     assert 0.55 <= float(bach_res["ledger_jitter_strength"]) <= 0.92
     assert float(bach_res["accidental_x_jitter_sp"]) >= 0.14
     assert 0.75 <= float(bach_res["beam_curve_px"]) <= 1.88
+    assert float(bach_res.get("glyph_tilt_jitter_deg", 0.0) or 0.0) == 0.0
     assert float(bach_res.get("pencil_tooth_skip", 0.0) or 0.0) == 0.0
 
-    # Modern pencil gets granular paper-tooth skip + subtle casual drift/beam bow, NEVER archival bleed
+    # Modern pencil gets granular paper-tooth skip + subtle casual drift/beam bow/tilt, NEVER archival bleed
     pen_raw = get_modern_preset("modern_pencil_hb", jitter=False)
     pen_res = resolve_page_and_expressive_profile(pen_raw)
     assert 0.45 <= float(pen_res["pencil_tooth_skip"]) <= 0.78
     assert 0.70 <= float(pen_res["system_slant_drift_deg"]) <= 1.65
     assert 0.25 <= float(pen_res["beam_curve_px"]) <= 0.88
+    assert 2.0 <= float(pen_res["glyph_tilt_jitter_deg"]) <= 4.05
     assert float(pen_res.get("archival_clef_calligraphy", 0.0) or 0.0) == 0.0
     assert float(pen_res.get("ledger_jitter_strength", 0.0) or 0.0) == 0.0
     assert int(pen_res.get("ink_spatter_specks", 0) or 0) == 0
 
-    # Tablet stylus stays crisp with 0.0 slant drift, 0.0 beam bow, and 0.0 ledger jitter
+    # Tablet stylus stays crisp with 0.0 slant drift, 0.0 beam bow, 0.0 glyph tilt, and 0.0 ledger jitter
     tab_res = resolve_page_and_expressive_profile(get_modern_preset("modern_tablet_stylus", jitter=False))
     assert float(tab_res.get("system_slant_drift_deg", 0.0) or 0.0) == 0.0
     assert float(tab_res.get("beam_curve_px", 0.0) or 0.0) == 0.0
+    assert float(tab_res.get("glyph_tilt_jitter_deg", 0.0) or 0.0) == 0.0
     assert float(tab_res.get("ledger_jitter_strength", 0.0) or 0.0) == 0.0
+    assert float(tab_res.get("archival_clef_calligraphy", 0.0) or 0.0) == 0.0
 
     # Modern ballpoint gets landing bead + dry-start micro-physics, NEVER archival clef calligraphy
     bp_raw = get_modern_preset("modern_ballpoint_blue", jitter=False)
@@ -183,6 +187,17 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     draw_calligraphic_polyline(cp1, pts, (0.32, 0.33, 0.35), 2.2, {"implement": "pencil", "pencil_tooth_skip": 0.65}, kind="stem")
     draw_calligraphic_polyline(cp2, pts, (0.32, 0.33, 0.35), 2.2, {"implement": "pencil", "pencil_tooth_skip": 0.65}, kind="stem")
     assert np.array_equal(cp1.buf, cp2.buf)
+
+    # Round 17A: flag, rest, timesig respond deterministically to archival_clef_calligraphy
+    for k in ("flag", "rest", "timesig"):
+        ca = StrokeCanvas(180, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(7))
+        cb = StrokeCanvas(180, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(7))
+        cc = StrokeCanvas(180, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(7))
+        draw_calligraphic_polyline(ca, pts, (0.08, 0.06, 0.04), 3.0, {"archival_clef_calligraphy": 0.85, "nib_anisotropy": 0.55}, kind=k)
+        draw_calligraphic_polyline(cb, pts, (0.08, 0.06, 0.04), 3.0, {"archival_clef_calligraphy": 0.85, "nib_anisotropy": 0.55}, kind=k)
+        draw_calligraphic_polyline(cc, pts, (0.08, 0.06, 0.04), 3.0, {"archival_clef_calligraphy": 0.0, "nib_anisotropy": 0.55}, kind=k)
+        assert np.array_equal(ca.buf, cb.buf), f"{k} non-deterministic"
+        assert not np.array_equal(ca.buf, cc.buf), f"{k} did not respond to archival_clef_calligraphy"
 
 
 def test_paper_macro_illum_and_bright_white_preserved() -> None:

@@ -540,6 +540,12 @@ def draw_time_sig_variant(
         "heavy_box_framed_meter":    (1.08, 1.06, 1.32, 0.0,  1.04),
     }[arch]
     sx, sy, wm, slant, y_off_sp = cfg
+    # Round 17A (Historical-ONLY): per-instance quill tilt & scale micro-jitter on time signatures
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    if ac_clef > 1e-4:
+        slant = float(slant) + float(rng.uniform(-5.5, 5.5)) * ac_clef
+        sx = float(sx) * (1.0 + float(rng.uniform(-0.06, 0.06)) * ac_clef)
+        sy = float(sy) * (1.0 + float(rng.uniform(-0.06, 0.06)) * ac_clef)
 
     if use_c or use_cut:
         _draw_ts_digit(canvas, "CUT" if use_cut else "C", cx, cy, sp * 1.15, color_rgb, style, rng, sx, sy, wm, slant, arch)

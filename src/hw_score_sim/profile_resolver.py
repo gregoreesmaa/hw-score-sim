@@ -2154,11 +2154,14 @@ def resolve_page_and_expressive_profile(
             if slj_m < 0.08:
                 resolved["stem_len_jitter_frac"] = round(float(0.08 + 0.08 * _u01("r9_mslj", name, raw_era)), 4)
 
-        # Round 14B/15B (Modern-ONLY, excl. tablet_stylus): subtle modern casual slant drift & gentle beam bow
+        # Round 14B/15B/17B (Modern-ONLY, excl. tablet_stylus): subtle modern casual slant drift,
+        # gentle beam bow & subtle hand-drawn flag/rest tilt micro-jitter (ZERO archival bleed!)
         if resolved.get("system_slant_drift_deg") is None and st.get("system_slant_drift_deg") is None:
             resolved["system_slant_drift_deg"] = round(float(0.70 + 0.90 * _u01("r14_msd", name, raw_era)), 4)
         if resolved.get("beam_curve_px") is None and st.get("beam_curve_px") is None:
             resolved["beam_curve_px"] = round(float(0.25 + 0.60 * _u01("r15_mbc", name, raw_era)), 4)
+        if resolved.get("glyph_tilt_jitter_deg") is None and st.get("glyph_tilt_jitter_deg") is None:
+            resolved["glyph_tilt_jitter_deg"] = round(float(2.0 + 2.0 * _u01("r17_mgtj", name, raw_era)), 4)
 
         # Round 10B (Modern-ONLY) implement-authentic micro-physics (ZERO archival bleed!)
         if impl in ("pencil", "mech_pencil") or "pencil" in _name_l:

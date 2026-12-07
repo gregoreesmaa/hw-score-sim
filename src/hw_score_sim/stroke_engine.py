@@ -1062,9 +1062,12 @@ def draw_calligraphic_polyline(
         min_ratio = max(min_ratio * (1.0 - 0.24 * nib_aniso_w), 0.50)
     elif kind in ("flag", "slur", "tie", "notehead", "notehead_quill_dab", "notehead_dense", "notehead_scribble"):
         min_ratio = max(0.18, min_ratio * (1.0 - 0.34 * nib_aniso_w))
-    elif kind in ("clef", "accidental") and ac_clef > 1e-4:
-        # Round 10A (Historical-ONLY): broad-nib quill angle contrast on clefs & accidentals
-        # (thick oblique downstrokes + delicate hairline upstroke connectors)
+        if kind == "flag" and ac_clef > 1e-4:
+            # Round 17A (Historical-ONLY): broad-nib oblique contrast on quill flags
+            min_ratio = max(0.15, min_ratio * (1.0 - 0.25 * ac_clef))
+    elif kind in ("clef", "accidental", "rest", "timesig") and ac_clef > 1e-4:
+        # Round 10A/17A (Historical-ONLY): broad-nib quill angle contrast on clefs, accidentals,
+        # rests & time-signature numerals (thick oblique downstrokes + delicate hairline connectors)
         min_ratio = max(0.20, min_ratio * (1.0 - 0.42 * max(nib_aniso_w, 0.45) * ac_clef))
     elif kind == "brace" and ac_clef > 1e-4:
         # Round 16 (Historical-ONLY): broad-nib calligraphic swell on system brackets/braces
@@ -1077,12 +1080,12 @@ def draw_calligraphic_polyline(
     nib_factor = min_ratio + (1.0 - min_ratio) * np.abs(np.sin(theta - nib_angle))
     # Image y grows downward: sin(theta) > 0 on downstrokes, < 0 on upstrokes.
     down_bias = np.sin(theta)
-    if kind in ("clef", "accidental") and ac_clef > 1e-4:
-        swell_k = 0.32 if kind == "clef" else 0.24
+    if kind in ("clef", "accidental", "flag", "rest", "timesig") and ac_clef > 1e-4:
+        swell_k = 0.32 if kind == "clef" else (0.30 if kind == "flag" else (0.28 if kind in ("rest", "timesig") else 0.24))
         nib_factor = nib_factor * np.clip(
             1.0 + ac_clef * (swell_k * np.maximum(down_bias, 0.0) - 0.28 * np.maximum(-down_bias, 0.0)),
-            0.55,
-            1.36,
+            0.52,
+            1.38,
         )
     if upstroke_thin > 1e-4:
         dir_factor = np.clip(

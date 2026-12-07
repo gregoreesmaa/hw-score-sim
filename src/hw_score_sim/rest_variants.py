@@ -184,9 +184,19 @@ def _transform_local(
 
     sx = float(rng.uniform(*scale_x_range))
     sy = float(rng.uniform(*scale_y_range))
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    r17_tilt = 0.0
+    if ac_clef > 1e-4:
+        r17_tilt = float(rng.uniform(-5.5, 5.5)) * ac_clef
+        sx *= 1.0 + float(rng.uniform(-0.06, 0.06)) * ac_clef
+        sy *= 1.0 + float(rng.uniform(-0.06, 0.06)) * ac_clef
+    elif m_jit > 1e-4:
+        r17_tilt = float(rng.uniform(-m_jit, m_jit))
     slant_deg = (
         float(style.get("slant_deg", 0.0))
         + extra_slant_deg
+        + r17_tilt
         + float(rng.normal(0.0, slant_jitter_deg))
     )
     shear = math.tan(math.radians(float(np.clip(slant_deg, -32.0, 32.0))))
@@ -689,7 +699,15 @@ def _draw_flagged_rest_variant(
     rng: np.random.Generator,
 ) -> None:
     base_w = max(0.95, sp * float(style.get("glyph_stroke_ratio", 0.19)))
-    slant_deg = float(style.get("slant_deg", 0.0)) + float(rng.normal(7.0, 3.5))
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    r17_tilt = 0.0
+    if ac_clef > 1e-4:
+        r17_tilt = float(rng.uniform(-5.5, 5.5)) * ac_clef
+        sp = sp * (1.0 + float(rng.uniform(-0.05, 0.05)) * ac_clef)
+    elif m_jit > 1e-4:
+        r17_tilt = float(rng.uniform(-m_jit, m_jit))
+    slant_deg = float(style.get("slant_deg", 0.0)) + r17_tilt + float(rng.normal(7.0, 3.5))
     shear = math.tan(math.radians(float(np.clip(slant_deg, -18.0, 24.0))))
 
     top_y = cy - (0.58 + 0.36 * (n_hooks - 1)) * sp

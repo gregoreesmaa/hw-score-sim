@@ -1687,8 +1687,29 @@ def _draw_single_flag_archetype(
     th = float(toward_head)  # +1.0 for stem_up (downward), -1.0 for stem_down (upward)
     j = lambda s=0.04: float(rng.normal(0.0, s * sp))
 
+    # Round 17A/17B: Era-conditioned per-flag tilt & scale micro-jitter around stem anchor (fx, fy)
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    if ac_clef > 1e-4:
+        f_tilt = math.radians(float(rng.uniform(-5.5, 5.5)) * ac_clef)
+        f_scx = 1.0 + float(rng.uniform(-0.07, 0.07)) * ac_clef
+        f_scy = 1.0 + float(rng.uniform(-0.07, 0.07)) * ac_clef
+    elif m_jit > 1e-4:
+        f_tilt = math.radians(float(rng.uniform(-m_jit, m_jit)))
+        f_scx = 1.0
+        f_scy = 1.0
+    else:
+        f_tilt = 0.0
+        f_scx = 1.0
+        f_scy = 1.0
+    c_ft, s_ft = math.cos(f_tilt), math.sin(f_tilt)
+
     def _p(dx_sp: float, dy_sp: float) -> np.ndarray:
-        return np.array([fx + dx_sp * sp + j(0.025), fy + dy_sp * sp * th + j(0.025)], dtype=np.float64)
+        lx = dx_sp * sp * f_scx
+        ly = dy_sp * sp * th * f_scy
+        rx = lx * c_ft - ly * s_ft
+        ry = lx * s_ft + ly * c_ft
+        return np.array([fx + rx + j(0.025), fy + ry + j(0.025)], dtype=np.float64)
 
     if arch == "classic_droop":
         # Traditional graceful S-curve droop tapering gently inward.
