@@ -188,8 +188,8 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     draw_calligraphic_polyline(cp2, pts, (0.32, 0.33, 0.35), 2.2, {"implement": "pencil", "pencil_tooth_skip": 0.65}, kind="stem")
     assert np.array_equal(cp1.buf, cp2.buf)
 
-    # Round 17A/18A/20A: flag, rest, timesig, articulation, fermata, dynamic respond deterministically to archival_clef_calligraphy
-    for k in ("flag", "rest", "timesig", "articulation", "fermata", "dynamic"):
+    # Round 17A/18A/20A/22A: flag, rest, timesig, articulation, fermata, dynamic, tuplet, volta respond deterministically
+    for k in ("flag", "rest", "timesig", "articulation", "fermata", "dynamic", "tuplet", "volta"):
         ca = StrokeCanvas(180, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(7))
         cb = StrokeCanvas(180, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(7))
         cc = StrokeCanvas(180, 80, (0.96, 0.95, 0.93), rng=np.random.default_rng(7))

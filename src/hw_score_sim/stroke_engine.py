@@ -1065,9 +1065,9 @@ def draw_calligraphic_polyline(
         if kind == "flag" and ac_clef > 1e-4:
             # Round 17A (Historical-ONLY): broad-nib oblique contrast on quill flags
             min_ratio = max(0.15, min_ratio * (1.0 - 0.25 * ac_clef))
-    elif kind in ("clef", "accidental", "rest", "timesig", "articulation", "fermata", "dynamic") and ac_clef > 1e-4:
-        # Round 10A/17A/18A/20A (Historical-ONLY): broad-nib quill angle contrast on clefs,
-        # accidentals, rests, time-signatures, articulations, fermatas & dynamics
+    elif kind in ("clef", "accidental", "rest", "timesig", "articulation", "fermata", "dynamic", "tuplet", "volta") and ac_clef > 1e-4:
+        # Round 10A/17A/18A/20A/22A (Historical-ONLY): broad-nib quill angle contrast on clefs,
+        # accidentals, rests, time-signatures, articulations, fermatas, dynamics & brackets
         min_ratio = max(0.20, min_ratio * (1.0 - 0.42 * max(nib_aniso_w, 0.45) * ac_clef))
     elif kind == "brace" and ac_clef > 1e-4:
         # Round 16 (Historical-ONLY): broad-nib calligraphic swell on system brackets/braces

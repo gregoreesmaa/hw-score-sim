@@ -2232,8 +2232,9 @@ def _draw_page_furniture(
         est_w = len(t_up) * sz * 0.56
         tx = max(page_w * 0.08, 0.5 * (page_w - est_w))
         end_x = _draw_handwritten_text(canvas, stroke_engine, t_up, tx, top_y, sz, ink_rgb, style, np_rng, bold=True, sp=sp0)
+        _ul_bow = float(np_rng.uniform(-0.10, 0.10)) * sp0 if float(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0) > 1e-4 else 0.0
         stroke_engine.draw_calligraphic_polyline(
-            canvas, np.array([[tx, top_y + sp0 * 0.45], [end_x, top_y + sp0 * 0.40]], dtype=np.float64),
+            canvas, np.array([[tx, top_y + sp0 * 0.45], [0.5 * (tx + end_x), top_y + sp0 * 0.42 + _ul_bow], [end_x, top_y + sp0 * 0.40]], dtype=np.float64),
             ink_rgb, max(1.8, sp0 * 0.22), style, kind="annotation",
         )
         _draw_handwritten_text(canvas, stroke_engine, "MEDIUM SWING", page_w * 0.74, top_y + sp0 * 1.4, sp0 * 0.95, ink_rgb, style, np_rng, bold=True, sp=sp0)
@@ -2259,9 +2260,12 @@ def _draw_page_furniture(
         tx = max(page_w * 0.09, 0.5 * (page_w - est_w) + float(np_rng.uniform(-0.04, 0.04)) * page_w)
         ty = top_y + float(np_rng.uniform(-0.35, 0.35)) * sp0
         end_x = _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True, sp=sp0)
+        _ac_hd = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
         for dy in (0.35 * sp0, 0.58 * sp0):
+            _hd_bow = float(np_rng.uniform(-0.14, 0.14)) * sp0 * _ac_hd if _ac_hd > 1e-4 else 0.0
+            _hd_end = float(np_rng.uniform(-0.10, 0.10)) * sp0 * _ac_hd if _ac_hd > 1e-4 else 0.0
             stroke_engine.draw_calligraphic_polyline(
-                canvas, np.array([[tx, ty + dy], [end_x, ty + dy]], dtype=np.float64),
+                canvas, np.array([[tx, ty + dy], [0.5 * (tx + end_x), ty + dy + _hd_bow], [end_x, ty + dy + _hd_end]], dtype=np.float64),
                 ink_rgb, max(0.85, sp0 * 0.09), style, kind="annotation",
             )
         op_lbl = f"Op. {int(np_rng.integers(1, 88))}" if float(np_rng.random()) < 0.6 else f"No. {int(np_rng.integers(1, 24))}"
@@ -4725,7 +4729,18 @@ def render_score_handwritten(
                 if ox1 <= ox0 + sp * 0.5:
                     ox1 = min(sys_lay.x_right - sp * 0.3, ox0 + sp * 3.0)
                 above = (ot.placement != "below") if getattr(ot, "placement", None) in ("above", "below") else (ot.kind == "down")
-                oy = y_mid(0.5 * (ox0 + ox1)) + (-sp * 3.85 if above else sp * 4.05)
+                _ac_ot = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+                _mj_ot = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+                _ot_dy0 = float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_ot if _ac_ot > 1e-4 else 0.0
+                _ot_bow = float(np_rng.uniform(-0.14, 0.14)) * sp * _ac_ot if _ac_ot > 1e-4 else (
+                    float(np_rng.uniform(-0.05, 0.05)) * sp if _mj_ot > 1e-4 else 0.0
+                )
+                _ot_slope = (
+                    float(np_rng.uniform(-0.020, 0.020)) * _ac_ot
+                    if _ac_ot > 1e-4
+                    else (float(np_rng.uniform(-0.010, 0.010)) if _mj_ot > 1e-4 else 0.0)
+                )
+                oy = y_mid(0.5 * (ox0 + ox1)) + (-sp * 3.85 if above else sp * 4.05) + _ot_dy0
                 if ot.size >= 15:
                     ot_label = "15ma" if ot.kind == "down" else "15mb"
                 else:
@@ -4743,14 +4758,22 @@ def render_score_handwritten(
                     italic=True,
                 )
                 dash_x = text_end_x + sp * 0.22
+                dash_x0 = dash_x
+                dash_span = max(sp, ox1 - dash_x0)
                 dash_len = sp * 0.55
                 gap_len = sp * 0.42
                 ot_w = max(0.85, sp * 0.11)
+
+                def _ot_y(px: float) -> float:
+                    u = float(np.clip((px - dash_x0) / dash_span, 0.0, 1.0))
+                    dy_sl = float(np.clip((px - dash_x0) * _ot_slope, -0.18 * sp, 0.18 * sp))
+                    return oy + dy_sl + _ot_bow * 4.0 * u * (1.0 - u)
+
                 while dash_x < ox1 - sp * 0.15:
                     seg_x1 = min(ox1, dash_x + dash_len)
                     stroke_engine.draw_calligraphic_polyline(
                         canvas,
-                        np.array([[dash_x, oy], [seg_x1, oy]], dtype=np.float64),
+                        np.array([[dash_x, _ot_y(dash_x)], [seg_x1, _ot_y(seg_x1)]], dtype=np.float64),
                         ink_rgb,
                         ot_w,
                         style,
@@ -4758,10 +4781,12 @@ def render_score_handwritten(
                     )
                     dash_x += dash_len + gap_len
                 if ends_here:
-                    hook_y = oy + (sp * 0.72 if above else -sp * 0.72)
+                    oy_end = _ot_y(ox1)
+                    hook_y = oy_end + (sp * 0.72 if above else -sp * 0.72)
+                    hk_tilt_dx = float(np_rng.uniform(-0.08, 0.08)) * sp * _ac_ot if _ac_ot > 1e-4 else 0.0
                     stroke_engine.draw_calligraphic_polyline(
                         canvas,
-                        np.array([[ox1, oy], [ox1, hook_y]], dtype=np.float64),
+                        np.array([[ox1, oy_end], [ox1 + hk_tilt_dx, hook_y]], dtype=np.float64),
                         ink_rgb,
                         ot_w,
                         style,

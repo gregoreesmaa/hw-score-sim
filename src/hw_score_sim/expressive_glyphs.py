@@ -1007,7 +1007,23 @@ def draw_tuplet_variant(
     w = max(0.9, sp * 0.11)
     hdir = 1.0 if above else -1.0
     hlen = sp * 0.54
-    xm, ym = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    if ac_clef > 1e-4:
+        y0 = y0 + float(rng.uniform(-0.10, 0.10)) * sp * ac_clef
+        y1 = y1 + float(rng.uniform(-0.10, 0.10)) * sp * ac_clef
+        arm_bow = float(rng.uniform(-0.14, 0.14)) * sp * ac_clef
+        tup_slant = 8.0 + float(rng.uniform(-3.5, 3.5)) * ac_clef
+    elif m_jit > 1e-4:
+        y0 = y0 + float(rng.uniform(-0.04, 0.04)) * sp
+        y1 = y1 + float(rng.uniform(-0.04, 0.04)) * sp
+        arm_bow = float(rng.uniform(-0.05, 0.05)) * sp
+        tup_slant = 8.0 + float(rng.uniform(-2.0, 2.0)) * min(1.0, m_jit / 3.0)
+    else:
+        arm_bow = 0.0
+        tup_slant = 8.0
+
+    xm, ym = 0.5 * (x0 + x1), 0.5 * (y0 + y1) + 0.5 * arm_bow
     label = f"{num}:{normal_num or (2 if num % 2 == 1 else 3)}" if arch == "ratio_colon_bracket" else str(num)
     gap = sp * (0.45 * len(label) + 0.35)
 
@@ -1015,7 +1031,13 @@ def draw_tuplet_variant(
         draw_slur_variant(canvas, x0, y0, x1, y1, -1 if above else 1, sp, color_rgb, style, rng, is_tie=True, archetype="classic_tapered_arc")
         ym = ym - hdir * sp * 0.82
     elif arch == "continuous_over_bar":
-        pts = np.array([[x0, y0 + hdir * hlen], [x0, y0], [x1, y1], [x1, y1 + hdir * hlen]], dtype=np.float64)
+        top_arc = _eval_quad(
+            np.array([x0, y0], dtype=np.float64),
+            np.array([0.5 * (x0 + x1), 0.5 * (y0 + y1) + arm_bow], dtype=np.float64),
+            np.array([x1, y1], dtype=np.float64),
+            n=10,
+        )
+        pts = np.vstack(([[x0, y0 + hdir * hlen]], top_arc, [[x1, y1 + hdir * hlen]]))
         draw_calligraphic_polyline(canvas, pts, color_rgb, w, style, kind="tuplet")
         ym = ym - hdir * sp * 0.72
     elif arch != "numeral_only_bare" and abs(x1 - x0) > gap * 2.1:
@@ -1023,18 +1045,31 @@ def draw_tuplet_variant(
         tr = min(0.95, (xm + gap - x0) / max(1e-3, x1 - x0))
         yl_g, yr_g = y0 + tl * (y1 - y0), y0 + tr * (y1 - y0)
         hk_dx = sp * 0.28 if arch == "slanted_diagonal_hooks" else 0.0
-        draw_calligraphic_polyline(canvas, np.array([[x0 + hk_dx, y0 + hdir * hlen], [x0, y0], [xm - gap, yl_g]], dtype=np.float64), color_rgb, w, style, kind="tuplet")
-        draw_calligraphic_polyline(canvas, np.array([[xm + gap, yr_g], [x1, y1], [x1 - hk_dx, y1 + hdir * hlen]], dtype=np.float64), color_rgb, w, style, kind="tuplet")
+        left_arm = _eval_quad(
+            np.array([x0, y0], dtype=np.float64),
+            np.array([0.5 * (x0 + xm - gap), 0.5 * (y0 + yl_g) + arm_bow], dtype=np.float64),
+            np.array([xm - gap, yl_g], dtype=np.float64),
+            n=7,
+        )
+        right_arm = _eval_quad(
+            np.array([xm + gap, yr_g], dtype=np.float64),
+            np.array([0.5 * (xm + gap + x1), 0.5 * (yr_g + y1) + arm_bow], dtype=np.float64),
+            np.array([x1, y1], dtype=np.float64),
+            n=7,
+        )
+        draw_calligraphic_polyline(canvas, np.vstack(([[x0 + hk_dx, y0 + hdir * hlen]], left_arm)), color_rgb, w, style, kind="tuplet")
+        draw_calligraphic_polyline(canvas, np.vstack((right_arm, [[x1 - hk_dx, y1 + hdir * hlen]])), color_rgb, w, style, kind="tuplet")
 
     step = sp * 0.56
     sx0 = xm - 0.5 * step * (len(label) - 1)
     for i, ch in enumerate(label):
         lx = sx0 + i * step
         if ch == ":":
-            draw_filled_blob(canvas, lx, ym - sp * 0.18, max(1.0, sp * 0.09), max(1.0, sp * 0.09), 0.0, color_rgb, style)
-            draw_filled_blob(canvas, lx, ym + sp * 0.18, max(1.0, sp * 0.09), max(1.0, sp * 0.09), 0.0, color_rgb, style)
+            rx, ry, ang = _quill_dot_params(max(1.0, sp * 0.09), style, rng)
+            draw_filled_blob(canvas, lx, ym - sp * 0.18, rx, ry, ang, color_rgb, style)
+            draw_filled_blob(canvas, lx, ym + sp * 0.18, rx, ry, ang, color_rgb, style)
         elif ch.isdigit():
-            _draw_ts_digit(canvas, ch, lx, ym, sp * 0.62, color_rgb, style, rng, 0.92, 0.92, 0.90, 8.0, "classic_engraved")
+            _draw_ts_digit(canvas, ch, lx, ym, sp * 0.62, color_rgb, style, rng, 0.92, 0.92, 0.90, tup_slant, "classic_engraved")
 
 
 # ---------------------------------------------------------------------------
