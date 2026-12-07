@@ -1066,6 +1066,14 @@ def draw_calligraphic_polyline(
         # Round 10A (Historical-ONLY): broad-nib quill angle contrast on clefs & accidentals
         # (thick oblique downstrokes + delicate hairline upstroke connectors)
         min_ratio = max(0.20, min_ratio * (1.0 - 0.42 * max(nib_aniso_w, 0.45) * ac_clef))
+    elif kind == "brace" and ac_clef > 1e-4:
+        # Round 16 (Historical-ONLY): broad-nib calligraphic swell on system brackets/braces
+        min_ratio = max(0.24, min_ratio * (1.0 - 0.36 * max(nib_aniso_w, 0.45) * ac_clef))
+    elif kind == "hairpin" and ac_clef > 1e-4 and total_len > 8.0:
+        # Round 16 (Historical-ONLY): subtle organic quill curvature on crescendo/diminuendo arms
+        hp_bow = float(rng.uniform(-0.045, 0.045)) * min(total_len, 90.0) * ac_clef
+        res_pts[:, 0] += nx * (hp_bow * 4.0 * t * (1.0 - t))
+        res_pts[:, 1] += ny * (hp_bow * 4.0 * t * (1.0 - t))
     nib_factor = min_ratio + (1.0 - min_ratio) * np.abs(np.sin(theta - nib_angle))
     # Image y grows downward: sin(theta) > 0 on downstrokes, < 0 on upstrokes.
     down_bias = np.sin(theta)
@@ -1122,6 +1130,10 @@ def draw_calligraphic_polyline(
                 # Hand-drawn barline: firmer top attack tapering smoothly toward bottom lift-off
                 bar_taper = 1.0 + (0.15 * ct) * (1.0 - 2.0 * t) + (0.06 * ct) * np.sin(2.0 * math.pi * t)
                 widths = widths * np.clip(bar_taper, 0.68, 1.28)
+            elif kind in ("hairpin", "brace") and ac_clef > 1e-4:
+                # Historical-ONLY calligraphic swell on hairpins & system braces
+                hb_taper = 0.78 + (0.42 * ac_clef) * np.sin(math.pi * t)
+                widths = widths * np.clip(hb_taper, 0.65, 1.32)
     alphas = np.ones_like(t)
 
     # Optional ink-pool swell at endpoints (fountain pen / quill landing & lift).

@@ -139,7 +139,7 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
     assert 1.5 <= float(bach_res["system_slant_drift_deg"]) <= 3.1
     assert 0.55 <= float(bach_res["ledger_jitter_strength"]) <= 0.92
     assert float(bach_res["accidental_x_jitter_sp"]) >= 0.14
-    assert 0.80 <= float(bach_res["beam_curve_px"]) <= 2.25
+    assert 0.75 <= float(bach_res["beam_curve_px"]) <= 1.88
     assert float(bach_res.get("pencil_tooth_skip", 0.0) or 0.0) == 0.0
 
     # Modern pencil gets granular paper-tooth skip + subtle casual drift/beam bow, NEVER archival bleed

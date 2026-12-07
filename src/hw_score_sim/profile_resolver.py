@@ -2360,9 +2360,9 @@ def resolve_page_and_expressive_profile(
         axj_cur = float(resolved.get("accidental_x_jitter_sp", st.get("accidental_x_jitter_sp", 0.0)) or 0.0)
         if axj_cur < 0.14:
             resolved["accidental_x_jitter_sp"] = round(float(0.14 + 0.10 * _u01("r14_axj", name, raw_era)), 4)
-        # Round 15A (Historical-ONLY): organic hand-drawn beam bow/arc (stems attach cleanly via _beam_y)
+        # Round 15A/16 (Historical-ONLY): span-proportional organic hand-drawn beam bow/arc (<=1.85 px)
         if resolved.get("beam_curve_px") is None and st.get("beam_curve_px") is None:
-            resolved["beam_curve_px"] = round(float(0.80 + 1.40 * _u01("r15_bc", name, raw_era)), 4)
+            resolved["beam_curve_px"] = round(float(0.75 + 1.10 * _u01("r16_bc", name, raw_era)), 4)
         slj_cur = float(resolved.get("stem_len_jitter_frac", st.get("stem_len_jitter_frac", 0.05)))
         resolved["stem_len_jitter_frac"] = round(float(np.clip(max(slj_cur, 0.10 + 0.09 * _u01("r4_slj", name, raw_era)), 0.10, 0.24)), 4)
         resolved["phrase_arc_mod"] = round(float(np.clip(max(float(resolved.get("phrase_arc_mod", 0.12)), 0.15 + 0.14 * _u01("r4_parc", name, raw_era)), 0.14, 0.34)), 4)
