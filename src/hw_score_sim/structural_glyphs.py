@@ -1358,7 +1358,6 @@ def draw_accidental_variant(
     base_w = max(0.55, sp * float(local_style.get("acc_stroke_ratio", 0.145)) * cfg["w_mult"])
     # Round 35/40 (Wave 2 glyph_self_sim): per-accidental multi-stroke control-point & proportion perturbation
     _acc_jit_boost = 1.0
-    _a_rng = None
     if not bool(style.get("is_tablet_stylus", False)) and not bool(style.get("dense_archival", False)) and not bool(style.get("hairline_ink_mode")):
         _a_seed = (int(round(x * 16.0)) * 73856093 ^ int(round(y * 16.0)) * 19349663 ^ 0x35ACC1) & 0x7FFFFFFF
         _a_rng = np.random.default_rng(_a_seed)
@@ -1437,22 +1436,6 @@ def draw_accidental_variant(
                 r = max(0.8, sp * 0.09)
                 draw_filled_blob(canvas, bar[0, 0], bar[0, 1], r, r, 0.0, ink, local_style, hollow=False)
                 draw_filled_blob(canvas, bar[-1, 0], bar[-1, 1], r, r, 0.0, ink, local_style, hollow=False)
-        # Round 44 (Wave 6): subtle stroke-crossing ink-pool at 1-2 sharp bar intersections (non-tablet)
-        if _a_rng is not None:
-            _a_hist = float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4
-            if float(_a_rng.random()) < (0.58 if _a_hist else 0.38):
-                _saved_sc_ac = getattr(canvas, "_stroke_count", None)
-                for _ci in range(int(_a_rng.integers(1, 3))):
-                    _sx_c = -1.0 if float(_a_rng.random()) < 0.5 else 1.0
-                    _sy_c = -1.0 if float(_a_rng.random()) < 0.5 else 1.0
-                    _cpt = _transform_pts(
-                        np.array([[_sx_c * dx_v, _sy_c * dy_h]], dtype=np.float64),
-                        x, y, sp, _a_rng, sx=sx, sy=sy, slant_deg=slant, jitter_sp=0.02,
-                    )[0]
-                    _cr = max(0.85, sp * float(_a_rng.uniform(0.11, 0.16)))
-                    draw_filled_blob(canvas, float(_cpt[0]), float(_cpt[1]), _cr, _cr * 0.88, float(_a_rng.uniform(-25.0, 25.0)), ink, local_style, hollow=False)
-                if _saved_sc_ac is not None:
-                    canvas._stroke_count = _saved_sc_ac
         return
 
     if kind == "flat":
