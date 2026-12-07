@@ -3488,6 +3488,16 @@ def render_score_handwritten(
                 # Clef at start of system or on clef change
                 if (rel_m == 0 or meas.clef_change) and not omit_cont_header_here:
                     clef_x = cursor_x + sp * (clef_adv_sp * 0.36)
+                    clef_style_ev = style
+                    if (
+                        not clean_paper
+                        and not is_tablet_stylus
+                        and not bool(style.get("dense_archival", False))
+                        and not bool(style.get("hairline_ink_mode"))
+                    ):
+                        _cl_pr = float(np.clip(1.0 + 0.08 * math.sin(cur_active_sys_idx * 1.35 + (int(seed) % 17) * 0.41), 0.90, 1.12))
+                        clef_style_ev = dict(style)
+                        clef_style_ev["stroke_scale"] = float(style.get("stroke_scale", 1.0)) * _cl_pr
                     _draw_clef_with_octave(
                         canvas=canvas,
                         glyph_mod=glyph_variants,
@@ -3496,7 +3506,7 @@ def render_score_handwritten(
                         cy=y_mid(clef_x),
                         sp=sp,
                         ink_rgb=ink_rgb,
-                        style=style,
+                        style=clef_style_ev,
                         np_rng=np_rng,
                     )
                     cursor_x += sp * clef_adv_sp
@@ -3706,6 +3716,40 @@ def render_score_handwritten(
                         ev_xs, beat_to_x = _compute_beat_x_map(
                             layout_quirks, cursor_x, bx1 - sp * 0.5, sp, meas.events, extra_beats, bar_style_here, np_rng
                         )
+                    # Round 52: Monotonic, collision-free human micro-timing note-spacing jitter (±0.14*sp)
+                    # Breaks rigid pixel-grid rhythm in 512x128 strips while strictly preserving monotonic order
+                    # and safe clearance (>= 0.85*sp) from neighbors & barlines (0.0 on tablet/clean/dense/hairline).
+                    if (
+                        len(ev_xs) >= 2
+                        and not clean_paper
+                        and not is_tablet_stylus
+                        and not bool(style.get("dense_archival", False))
+                        and not bool(style.get("hairline_ink_mode"))
+                    ):
+                        _mt_seed = (
+                            int(seed) * 2654435761
+                            ^ (cur_active_sys_idx * 73856093)
+                            ^ (m_idx * 19349663)
+                            ^ 0x521107
+                        ) & 0x7FFFFFFF
+                        _mt_rng = np.random.default_rng(_mt_seed)
+                        ev_xs = list(ev_xs)
+                        _n_ev_m = len(ev_xs)
+                        for _i_mt in range(_n_ev_m):
+                            _cur_x = float(ev_xs[_i_mt])
+                            _lo_x = (
+                                float(ev_xs[_i_mt - 1]) + max(0.85 * sp, 0.35 * (_cur_x - float(ev_xs[_i_mt - 1])))
+                                if _i_mt > 0
+                                else (float(cursor_x) + 0.35 * sp)
+                            )
+                            _hi_x = (
+                                float(ev_xs[_i_mt + 1]) - max(0.85 * sp, 0.35 * (float(ev_xs[_i_mt + 1]) - _cur_x))
+                                if _i_mt + 1 < _n_ev_m
+                                else (float(bx1) - 0.55 * sp)
+                            )
+                            if _lo_x < _hi_x:
+                                _cand_x = _cur_x + float(_mt_rng.uniform(-0.14, 0.14)) * sp
+                                ev_xs[_i_mt] = float(np.clip(_cand_x, _lo_x, _hi_x))
                     measure_beat_to_x[m_idx] = beat_to_x
 
                     # Mid-measure clef / key / time changes
@@ -3848,6 +3892,10 @@ def render_score_handwritten(
                                 ry += -sp * 1.1 if (ev.voice % 2 == 1) else sp * 1.1
                             elif str(ev.duration_kind).strip().lower() in ("whole", "1", "semibreve"):
                                 ry -= sp
+                            rest_style_ev = style
+                            if abs(ev_pressure - 1.0) > 1e-4:
+                                rest_style_ev = dict(style)
+                                rest_style_ev["stroke_scale"] = float(style.get("stroke_scale", 1.0)) * ev_pressure
                             glyph_variants.draw_rest(
                                 canvas=canvas,
                                 rest_type=ev.duration_kind,
@@ -3855,7 +3903,7 @@ def render_score_handwritten(
                                 cy=ry,
                                 sp=rest_sp,
                                 color_rgb=ev_ink_rgb,
-                                style=style,
+                                style=rest_style_ev,
                                 rng=np_rng,
                             )
                             if ev.dots > 0:
@@ -3865,8 +3913,8 @@ def render_score_handwritten(
                                         ex + rest_sp * (0.85 + d_i * 0.42),
                                         ry - rest_sp * 0.35,
                                         rest_sp,
-                                        ink_rgb,
-                                        style,
+                                        ev_ink_rgb,
+                                        rest_style_ev,
                                         np_rng,
                                     )
                             for art in ev.articulations:
@@ -4098,6 +4146,10 @@ def render_score_handwritten(
                             if ev.dots > 0 and not ev.is_grace:
                                 dot_y = ny - (sp * 0.28 if st_step % 2 == 0 else 0.0)
                                 dot_base_x = max(ex, hx) + sp * 0.95
+                                dot_style_ev = ev_style
+                                if abs(ev_pressure - 1.0) > 1e-4:
+                                    dot_style_ev = dict(ev_style)
+                                    dot_style_ev["stroke_scale"] = float(ev_style.get("stroke_scale", 1.0)) * ev_pressure
                                 for d_i in range(ev.dots):
                                     dx = dot_base_x + d_i * sp * 0.45
                                     expressive_glyphs.draw_augmentation_dot_variant(
@@ -4105,8 +4157,8 @@ def render_score_handwritten(
                                         cx=dx,
                                         cy=dot_y,
                                         sp=sp,
-                                        color_rgb=ink_rgb,
-                                        style=ev_style,
+                                        color_rgb=ev_ink_rgb,
+                                        style=dot_style_ev,
                                         rng=np_rng,
                                     )
 
@@ -4119,6 +4171,10 @@ def render_score_handwritten(
                                 base_offset_sp=acc_off_sp,
                                 courtesies=[item[3] for item in pending_accs],
                             )
+                            acc_style_ev = ev_style
+                            if abs(ev_pressure - 1.0) > 1e-4:
+                                acc_style_ev = dict(ev_style)
+                                acc_style_ev["stroke_scale"] = float(ev_style.get("stroke_scale", 1.0)) * ev_pressure
                             for (_st_step, acc_ny, acc_kind, is_court), acc_cx in zip(pending_accs, acc_xs):
                                 ax_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp), -0.36, 0.36)) * eff_sp if acc_jit_sp > 0.0 else 0.0
                                 ay_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp * 0.42), -0.14, 0.14)) * eff_sp if acc_jit_sp > 0.0 else 0.0
@@ -4130,8 +4186,8 @@ def render_score_handwritten(
                                     cx=acc_cx + ax_j,
                                     cy=acc_ny + ay_j,
                                     sp=eff_sp,
-                                    ink_rgb=ink_rgb,
-                                    style=ev_style,
+                                    ink_rgb=ev_ink_rgb,
+                                    style=acc_style_ev,
                                     np_rng=np_rng,
                                     courtesy=is_court,
                                 )
