@@ -1731,6 +1731,23 @@ def _draw_single_bar_stroke(
 ) -> None:
     yt = y_top - cfg["over_top_sp"] * sp
     yb = y_bot + cfg["over_bot_sp"] * sp
+    # Round 49 (Zero-Blotch Biomechanics Wave 3): freehand barline micro-overshoot, lean & subtle bow
+    # on all non-tablet styles (including modern pre-printed manuscript paper; 0.0 on tablet/dense/hairline)
+    _bl_rng = None
+    if (
+        not bool(local_style.get("is_tablet_stylus", False))
+        and not bool(local_style.get("dense_archival", False))
+        and not bool(local_style.get("hairline_ink_mode"))
+    ):
+        _bl_seed = (
+            int(round(bx * 16.0)) * 73856093
+            ^ int(round(y_top * 16.0)) * 19349663
+            ^ int(round(y_bot * 16.0)) * 83492791
+            ^ 0x49BA11
+        ) & 0x7FFFFFFF
+        _bl_rng = np.random.default_rng(_bl_seed)
+        yt -= sp * float(_bl_rng.uniform(0.08, 0.24))
+        yb += sp * float(_bl_rng.uniform(0.08, 0.26))
     if yb <= yt + 2.0:
         ym = 0.5 * (y_top + y_bot)
         yt, yb = ym - sp * 0.6, ym + sp * 0.6
@@ -1741,6 +1758,7 @@ def _draw_single_bar_stroke(
         float(cfg["slant_deg"])
         + 0.45 * float(local_style.get("_page_stem_slant_bias", 0.0))
         + bar_jitter
+        + (float(_bl_rng.uniform(-2.2, 2.2)) if _bl_rng is not None else 0.0)
     )
     shear = math.tan(math.radians(float(np.clip(bar_slant, -28.0, 28.0))))
 
@@ -1749,11 +1767,13 @@ def _draw_single_bar_stroke(
     ys = yt + t * h
     # Clamp total horizontal barline drift so tall multi-staff system barlines (5-24 staves)
     # under strong backslant/italic styles never turn into giant diagonal slashes across staves!
-    dx_span = float(np.clip(h * shear, -1.35 * sp, 1.35 * sp))
+    dx_span = float(np.clip(h * shear, -1.15 * sp, 1.15 * sp))
     xs = bx + (0.5 - t) * dx_span
 
     if abs(cfg["bow_sp"]) > 1e-4:
         xs = xs + cfg["bow_sp"] * sp * (4.0 * t * (1.0 - t))
+    elif _bl_rng is not None:
+        xs = xs + float(_bl_rng.uniform(-0.15, 0.15)) * sp * (4.0 * t * (1.0 - t))
     if abs(cfg["s_wave_sp"]) > 1e-4:
         xs = xs + cfg["s_wave_sp"] * sp * np.sin(2.0 * math.pi * t)
 

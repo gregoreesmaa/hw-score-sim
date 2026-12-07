@@ -3058,6 +3058,7 @@ def render_score_handwritten(
         )
     sys0_part_header: Dict[int, Tuple[str, int]] = {}
     active_sys_idx = 0
+    n_active_systems = max(1, sum(1 for _s in systems if not _s.is_blank_prerule))
 
     for sys_lay in systems:
         sys_gt_staves: List[Dict[str, Any]] = []
@@ -3939,6 +3940,11 @@ def render_score_handwritten(
                             chord_style["_beam_grp_len"] = int(_bp_n)
                         chord_style["_meas_pos_u"] = float(ev_idx) / float(max(1, len(meas.events) - 1))
                         chord_style["_chord_n_heads"] = int(n_heads)
+                        chord_style["_page_sys_frac"] = (
+                            float(cur_active_sys_idx) / float(max(1, n_active_systems - 1))
+                            if n_active_systems > 1
+                            else 0.0
+                        )
 
                         # Ensure adjacent seconds in a chord always get crisp horizontal separation
                         # even when head_x_nudges_sp was not pre-populated by the parser.

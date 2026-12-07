@@ -1138,6 +1138,12 @@ def draw_notehead(
             rx_mult *= float(_nh_rng.uniform(0.91, 1.09))
             ry_mult *= float(_nh_rng.uniform(0.90, 1.10))
             stroke_mult *= float(_nh_rng.uniform(0.92, 1.08))
+        # Round 49: subtle top-to-bottom page hand-fatigue / tempo-loosening drift (zero blotches!)
+        _sys_f = float(np.clip(style.get("_page_sys_frac", 0.0) or 0.0, 0.0, 1.0))
+        if _sys_f > 1e-4:
+            _r48_ang += _sys_f * float(_nh_rng.uniform(2.0, 4.8))
+            rx_mult *= float(_nh_rng.uniform(1.0 - 0.05 * _sys_f, 1.0 + 0.06 * _sys_f))
+            ry_mult *= float(_nh_rng.uniform(1.0 - 0.06 * _sys_f, 1.0 + 0.04 * _sys_f))
 
     if "notehead_angle_deg" in style:
         base_angle = float(style["notehead_angle_deg"]) + ang_jit + _r48_ang
@@ -1156,6 +1162,8 @@ def draw_notehead(
         is_whole = dk == "whole"
         w_boost = 1.12 if is_whole else 1.0
         open_prob = float(style.get("hollow_open_prob", 0.30 if is_whole else 0.38))
+        if _nh_organic:
+            open_prob = min(0.72, open_prob + 0.14 * float(np.clip(style.get("_page_sys_frac", 0.0) or 0.0, 0.0, 1.0)))
         gap = float(rng.uniform(0.05, 0.16)) if rng.random() < open_prob else 0.0
 
         if arch == "hollow_diamond":
