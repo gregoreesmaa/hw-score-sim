@@ -2172,10 +2172,48 @@ def draw_stem_and_flag(
             stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.90, 1.12)))
             local_style["taper_start"] = float(_st_rng.uniform(0.08, 0.18))
             local_style["taper_end"] = float(_st_rng.uniform(0.16, 0.30))
+            _root_prob = 0.80
+            _root_len_rng = (0.55, 0.95)
+            _root_w_rng = (1.30, 1.60)
+            _root_lean_deg = 6.0
         else:
             stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.93, 1.08)))
             local_style["taper_start"] = float(_st_rng.uniform(0.02, 0.05))
             local_style["taper_end"] = float(_st_rng.uniform(0.03, 0.07))
+            _root_prob = 0.62
+            _root_len_rng = (0.45, 0.80)
+            _root_w_rng = (1.18, 1.44)
+            _root_lean_deg = 4.5
+
+        # Round 43 (Wave 5 glyph_self_sim): authentic calligraphic notehead-to-stem root ink-pool
+        # When the pen turns from notehead into vertical stem, ink pools slightly thicker over the first
+        # 0.45-0.95 sp and tapers smoothly back to stem width -> preserves L/P/d/b connectivity at 1400px!
+        if stem_arch not in ("hairline_needle", "detached_gap", "tapered_quill", "whip_taper") and float(_st_rng.random()) < _root_prob:
+            _r_len = min(L * 0.42, sp * float(_st_rng.uniform(*_root_len_rng)))
+            _frac = _r_len / max(L, 1e-3)
+            _r_lean = _r_len * math.tan(math.radians(float(_st_rng.uniform(-_root_lean_deg, _root_lean_deg))))
+            _rx0 = ax
+            _ry0 = ay + 0.06 * sp * head_dir
+            _rx1 = ax + (tip_x - ax) * _frac + _r_lean
+            _ry1 = ay + (tip_y - ay) * _frac
+            _rmid = np.array([
+                0.5 * (_rx0 + _rx1) + float(_st_rng.uniform(-0.04, 0.04)) * sp,
+                0.5 * (_ry0 + _ry1),
+            ], dtype=np.float64)
+            _root_pts = _eval_quad(np.array([_rx0, _ry0]), _rmid, np.array([_rx1, _ry1]), n=8)
+            _root_w = max(1.0, stem_w * float(_st_rng.uniform(*_root_w_rng)))
+            _root_st = dict(local_style)
+            _root_st["taper_start"] = 0.02
+            _root_st["taper_end"] = 0.06
+            draw_calligraphic_polyline(
+                canvas,
+                _root_pts,
+                color_rgb,
+                _root_w,
+                _root_st,
+                kind="stem_root",
+                width_profile=lambda t_arr: 1.0 - 0.50 * t_arr,
+            )
 
     # ------------------------------------------------------------------
     # 18 Stem Archetypes
