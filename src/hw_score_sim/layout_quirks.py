@@ -1144,7 +1144,7 @@ def build_curved_staff_y(
 
     # Smooth quadratic arch + damped cubic S-wave hand-drawn curve (damped S-wave prevents fake cross-system slope swings)
     arch = float(rng.uniform(-curve_px, curve_px)) if curve_px > 0.0 else 0.0
-    scurve = float(rng.uniform(-0.28 * curve_px, 0.28 * curve_px)) if curve_px > 0.0 else 0.0
+    scurve = float(rng.uniform(-0.14 * curve_px, 0.14 * curve_px)) if curve_px > 0.0 else 0.0
 
     y1 = y0 + dy_slope / 3.0 + arch + scurve
     y2 = y0 + 2.0 * dy_slope / 3.0 + arch - scurve

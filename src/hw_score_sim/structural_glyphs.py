@@ -1908,6 +1908,14 @@ def draw_barline_variant(
 
     thin_w = max(0.60, sp * float(local_style.get("barline_width_ratio", 0.145)) * cfg["w_mult"])
     thick_w = max(1.30, sp * float(local_style.get("barline_thick_ratio", 0.42)) * cfg["thick_mult"])
+    # Round 55: delicate vertical barline stroke balance (0.89x thin, 0.92x thick; legibility floor >= 1.15px)
+    if (
+        not bool(local_style.get("is_tablet_stylus", False))
+        and not bool(local_style.get("dense_archival", False))
+        and not bool(local_style.get("hairline_ink_mode"))
+    ):
+        thin_w = max(1.15 if sp >= 10.0 else 0.60, thin_w * 0.89)
+        thick_w = max(1.30, thick_w * 0.92)
     gap = sp * cfg["gap_sp"]
     dot_off = sp * cfg["dot_offset_sp"]
 

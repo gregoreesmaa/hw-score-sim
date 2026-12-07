@@ -1442,6 +1442,37 @@ def _draw_non_text_rehearsal_marks(
                         measure_index=sys_lay.measure_start + b_pick,
                     )
 
+    # Guarantee at least 1 non-text graphical rehearsal mark when density >= 0.45 (e.g., modern_rehearsal_annotated)
+    if density >= 0.45 and not any(m.get("layer") == "rehearsal_graphics" for m in marks_out):
+        for sys_lay in active_systems:
+            if not sys_lay.staves or not sys_lay.bar_x_bounds:
+                continue
+            top_st = sys_lay.staves[0]
+            sp = float(top_st.sp)
+            bx0, bx1 = sys_lay.bar_x_bounds[-1]
+            mx = bx0 + 0.5 * (bx1 - bx0)
+            my = float(top_st.y_center) - 4.05 * sp
+            b_style, b_rgb = _tool_style(style, "grease_pencil_red")
+            b_lw = max(1.3, sp * 0.16)
+            bbox = (mx - 0.75 * sp, my - 0.75 * sp, mx + 0.75 * sp, my + 0.55 * sp)
+            if guard.is_safe(*bbox):
+                _draw_oval_loop(canvas, mx, my, sp * 0.70, sp * 0.48, b_lw, b_rgb, b_style, rng)
+                guard.reserve(*bbox)
+                _log_mark(
+                    marks_out,
+                    layer="rehearsal_graphics",
+                    persona="non_text_rehearsal",
+                    kind="rehearsal_circle",
+                    substyle="grease_pencil_red",
+                    bbox_xyxy=bbox,
+                    tool="grease_pencil_red",
+                    color_rgb=b_rgb,
+                    text=None,
+                    system_index=sys_lay.system_index,
+                    measure_index=sys_lay.measure_start + len(sys_lay.bar_x_bounds) - 1,
+                )
+                break
+
 
 def _draw_gt_safe_scribe_micro_marks(
     canvas: StrokeCanvas,

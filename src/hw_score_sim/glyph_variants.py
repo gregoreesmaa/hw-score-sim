@@ -2218,20 +2218,21 @@ def draw_stem_and_flag(
             _tilt_r48 = math.radians(float(_st_rng.uniform(-3.6, 3.6)))
             tip_x = tip_x - (tip_y - ay) * math.tan(_tilt_r48)
         if float(style.get("archival_clef_calligraphy", 0.0) or 0.0) > 1e-4:
-            stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.90, 1.12)))
+            # Round 55: delicate vertical stem balance (0.90x, legibility floor >= 1.15px when sp >= 9)
+            stem_w = max(1.15 if sp >= 9.0 else 0.75, stem_w * 0.90 * float(_st_rng.uniform(0.90, 1.12)))
             local_style["taper_start"] = float(_st_rng.uniform(0.08, 0.18))
             local_style["taper_end"] = float(_st_rng.uniform(0.16, 0.30))
             _root_prob = 0.80
             _root_len_rng = (0.55, 0.95)
-            _root_w_rng = (1.30, 1.60)
+            _root_w_rng = (1.22, 1.50)
             _root_lean_deg = 6.0
         else:
-            stem_w = max(0.75, stem_w * float(_st_rng.uniform(0.93, 1.08)))
+            stem_w = max(1.15 if sp >= 9.0 else 0.75, stem_w * 0.90 * float(_st_rng.uniform(0.93, 1.08)))
             local_style["taper_start"] = float(_st_rng.uniform(0.02, 0.05))
             local_style["taper_end"] = float(_st_rng.uniform(0.03, 0.07))
             _root_prob = 0.62
             _root_len_rng = (0.45, 0.80)
-            _root_w_rng = (1.18, 1.44)
+            _root_w_rng = (1.12, 1.36)
             _root_lean_deg = 4.5
 
         # Round 43 (Wave 5 glyph_self_sim): authentic calligraphic notehead-to-stem root ink-pool

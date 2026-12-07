@@ -640,16 +640,17 @@ def layout_score_pages(
                 bx += bw
 
             # Shared system-level baseline tilt & bow applied across all staves in this system
+            # Round 55: parallel inter-system slope cohesion (tighten per-system residual slope & alternating bow)
             if explicit_sys_slope is not None:
                 sys_slope_deg = float(np.clip(explicit_sys_slope, -1.5, 1.5))
             else:
-                res_lim = float(np.clip(slope_cfg_abs * 0.09, 0.02, 0.08)) if slope_cfg_abs > 1e-4 else 0.0
+                res_lim = float(np.clip(slope_cfg_abs * 0.04, 0.01, 0.04)) if slope_cfg_abs > 1e-4 else 0.0
                 sys_slope_deg = float(np.clip(page_slope_deg + (rng.uniform(-res_lim, res_lim) if res_lim > 1e-4 else 0.0), -1.5, 1.5))
             if explicit_sys_bow is not None:
                 sys_bow_px = float(np.clip(explicit_sys_bow, -9.0, 9.0))
             else:
-                bow_lim = float(np.clip(bow_cfg_abs * 1.4, 1.5, 9.0))
-                sys_bow_px = float(np.clip(rng.uniform(-bow_lim, bow_lim), -9.0, 9.0))
+                bow_lim = float(np.clip(bow_cfg_abs * 0.55, 0.6, 3.2))
+                sys_bow_px = float(np.clip(rng.uniform(-bow_lim, bow_lim), -3.2, 3.2))
 
             sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
             if hide_empty_staves and active_sys_count >= 1 and len(parts) >= 2:
