@@ -380,8 +380,13 @@ def draw_slur_variant(
     base_w = max(0.9, sp * (0.14 if is_tie else 0.16))
     lst = _st(style, taper_start=0.25, taper_end=0.25)
 
-    p0 = np.array([x0 + float(rng.normal(0.0, 0.02 * sp)), y0 + float(rng.normal(0.0, 0.02 * sp))], dtype=np.float64)
-    p3 = np.array([x1 + float(rng.normal(0.0, 0.02 * sp)), y1 + float(rng.normal(0.0, 0.02 * sp))], dtype=np.float64)
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    ep_y_jit_0 = float(rng.uniform(-0.10, 0.10)) * sp * ac_clef if ac_clef > 1e-4 else 0.0
+    ep_y_jit_3 = float(rng.uniform(-0.10, 0.10)) * sp * ac_clef if ac_clef > 1e-4 else 0.0
+
+    p0 = np.array([x0 + float(rng.normal(0.0, 0.02 * sp)), y0 + float(rng.normal(0.0, 0.02 * sp)) + ep_y_jit_0], dtype=np.float64)
+    p3 = np.array([x1 + float(rng.normal(0.0, 0.02 * sp)), y1 + float(rng.normal(0.0, 0.02 * sp)) + ep_y_jit_3], dtype=np.float64)
     n_pts = max(14, min(48, int(span / 5.5)))
 
     if arch == "angular_bracket_tie":
@@ -406,14 +411,31 @@ def draw_slur_variant(
         h *= 0.48
         lst = _st(lst, taper_start=0.10, taper_end=0.10)
 
+    # Round 19A/19B: Era-conditioned calligraphic off-center slur/tie apex
+    # Historical (ac_clef > 0): t_peak in [0.38, 0.62]; Modern non-tablet (m_jit > 0): [0.43, 0.57]; Tablet: exact 0.50.
+    t_peak = 0.50
     t1, t2 = 0.28, 0.72
+    h1, h2 = h, h
     if arch == "asymmetric_swoop_left":
         t1, t2 = 0.14, 0.48
+        t_peak = 0.34
     elif arch == "asymmetric_swoop_right":
         t1, t2 = 0.52, 0.86
+        t_peak = 0.66
+    else:
+        if ac_clef > 1e-4:
+            t_peak = float(rng.uniform(0.38, 0.62))
+        elif m_jit > 1e-4:
+            t_peak = float(rng.uniform(0.43, 0.57))
+        if abs(t_peak - 0.50) > 1e-5:
+            delta_tp = t_peak - 0.50
+            t1 = float(np.clip(0.28 + 0.85 * delta_tp, 0.14, 0.44))
+            t2 = float(np.clip(0.72 + 0.85 * delta_tp, 0.56, 0.86))
+            h1 = h * (1.0 - 0.55 * delta_tp)
+            h2 = h * (1.0 + 0.55 * delta_tp)
 
-    p1 = np.array([x0 + dx * t1, y0 + dy * t1 + arch_dir * h], dtype=np.float64)
-    p2 = np.array([x0 + dx * t2, y0 + dy * t2 + arch_dir * h], dtype=np.float64)
+    p1 = np.array([x0 + dx * t1, y0 + dy * t1 + arch_dir * h1], dtype=np.float64)
+    p2 = np.array([x0 + dx * t2, y0 + dy * t2 + arch_dir * h2], dtype=np.float64)
     curve = _eval_cubic(p0, p1, p2, p3, n=n_pts)
 
     if arch == "dashed_editorial_slur":
@@ -427,10 +449,11 @@ def draw_slur_variant(
 
     w_mult = 1.45 if arch == "heavy_broad_nib_crescent" else (0.78 if arch == "high_romantic_dome" else 1.0)
     slur_wp: Optional[Callable[[np.ndarray], np.ndarray]] = None
+    _tp_shift = 0.50 - t_peak
     if arch == "heavy_broad_nib_crescent" and span > sp * 1.3:
-        slur_wp = lambda t_arr: 0.55 + 1.45 * np.sin(math.pi * t_arr)
+        slur_wp = lambda t_arr, sh=_tp_shift: 0.55 + 1.45 * np.sin(math.pi * np.clip(t_arr + sh * 4.0 * t_arr * (1.0 - t_arr), 0.0, 1.0))
     elif arch in ("classic_tapered_arc", "high_romantic_dome") and span > sp * 1.3:
-        slur_wp = lambda t_arr: 0.65 + 0.85 * np.sin(math.pi * t_arr)
+        slur_wp = lambda t_arr, sh=_tp_shift: 0.65 + 0.85 * np.sin(math.pi * np.clip(t_arr + sh * 4.0 * t_arr * (1.0 - t_arr), 0.0, 1.0))
     draw_calligraphic_polyline(
         canvas, curve, color_rgb, base_w * w_mult, lst, kind="slur", width_profile=slur_wp
     )

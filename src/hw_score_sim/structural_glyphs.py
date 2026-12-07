@@ -1773,6 +1773,7 @@ def _draw_repeat_dots_arch(
 ) -> None:
     ym = 0.5 * (y_top + y_bot)
     r = max(0.85, sp * cfg["dot_r_sp"])
+    ac_clef = float(np.clip(local_style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
     for sign in (-1.0, 1.0):
         px = dx + float(rng.normal(0.0, 0.025 * sp))
         py = ym + sign * 0.5 * sp + float(rng.normal(0.0, 0.025 * sp))
@@ -1782,6 +1783,15 @@ def _draw_repeat_dots_arch(
                 [px + sp * 0.22, py - sp * 0.20],
             ], dtype=np.float64)
             draw_calligraphic_polyline(canvas, slash, ink, max(1.0, sp * 0.15), local_style, kind="barline")
+        elif ac_clef > 1e-4:
+            # Round 19A (Historical-ONLY): oblique quill-tip teardrop repeat dots
+            aspect = 1.0 + ac_clef * float(rng.uniform(0.15, 0.50))
+            s_a = math.sqrt(aspect)
+            nib_deg = float(local_style.get("nib_angle_deg", -38.0))
+            draw_filled_blob(
+                canvas, px, py, r * s_a, r / s_a,
+                nib_deg + float(rng.uniform(-12.0, 12.0)), ink, local_style, hollow=False,
+            )
         else:
             draw_filled_blob(
                 canvas, px, py, r, r * float(rng.uniform(0.90, 1.10)),
@@ -1817,26 +1827,41 @@ def draw_barline_variant(
     gap = sp * cfg["gap_sp"]
     dot_off = sp * cfg["dot_offset_sp"]
 
+    # Round 19A (Historical-ONLY): subtle hand-drawn spacing, width & per-bar tilt micro-variation
+    # on multi-bar (double / final / repeat) barlines so paired bars aren't laser-parallel.
+    ac_clef = float(np.clip(local_style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    if ac_clef > 1e-4 and kind != "single":
+        gap = gap * (1.0 + float(rng.uniform(-0.18, 0.18)) * ac_clef)
+        thin_w = max(0.60, thin_w * (1.0 + float(rng.uniform(-0.12, 0.12)) * ac_clef))
+        thick_w = max(1.30, thick_w * (1.0 + float(rng.uniform(-0.12, 0.12)) * ac_clef))
+
+    def _bar_cfg() -> dict:
+        if ac_clef > 1e-4 and kind != "single":
+            c_i = dict(cfg)
+            c_i["slant_deg"] = float(cfg.get("slant_deg", 0.0)) + float(rng.uniform(-1.8, 1.8)) * ac_clef
+            return c_i
+        return cfg
+
     if kind == "single":
         _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
     elif kind == "double":
-        _draw_single_bar_stroke(canvas, x - 0.5 * gap, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
-        _draw_single_bar_stroke(canvas, x + 0.5 * gap, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
+        _draw_single_bar_stroke(canvas, x - 0.5 * gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+        _draw_single_bar_stroke(canvas, x + 0.5 * gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
     elif kind == "final":
-        _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
-        _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, cfg, rng)
+        _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+        _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, _bar_cfg(), rng)
     elif kind == "repeat_start":
-        _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, cfg, rng)
-        _draw_single_bar_stroke(canvas, x + gap, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
+        _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, _bar_cfg(), rng)
+        _draw_single_bar_stroke(canvas, x + gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
         _draw_repeat_dots_arch(canvas, x + gap + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
     elif kind == "repeat_end":
-        _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
-        _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, cfg, rng)
+        _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+        _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, _bar_cfg(), rng)
         _draw_repeat_dots_arch(canvas, x - gap - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
     elif kind == "repeat_both":
-        _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
-        _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, cfg, rng)
-        _draw_single_bar_stroke(canvas, x + gap, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
+        _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+        _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, _bar_cfg(), rng)
+        _draw_single_bar_stroke(canvas, x + gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
         _draw_repeat_dots_arch(canvas, x - gap - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
         _draw_repeat_dots_arch(canvas, x + gap + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
     else:

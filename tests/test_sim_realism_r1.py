@@ -200,13 +200,29 @@ def test_round10_era_isolated_calligraphy_and_modern_implement_physics() -> None
         assert not np.array_equal(ca.buf, cc.buf), f"{k} did not respond to archival_clef_calligraphy"
 
     # Round 18A/18B: quill teardrop dots (historical) vs subtle oval (modern) vs pure circle (tablet)
-    from hw_score_sim.expressive_glyphs import _quill_dot_params
+    from hw_score_sim.expressive_glyphs import _quill_dot_params, draw_slur_variant
+    from hw_score_sim.structural_glyphs import draw_barline_variant
     rx_h, ry_h, ang_h = _quill_dot_params(2.0, {"archival_clef_calligraphy": 0.85}, np.random.default_rng(8))
     assert rx_h / ry_h >= 1.12 and abs(ang_h) > 5.0
     rx_m, ry_m, _ = _quill_dot_params(2.0, {"glyph_tilt_jitter_deg": 3.0}, np.random.default_rng(8))
     assert 1.05 <= rx_m / ry_m <= 1.25
     rx_t, ry_t, ang_t = _quill_dot_params(2.0, {}, np.random.default_rng(8))
     assert rx_t == 2.0 and ry_t == 2.0 and ang_t == 0.0
+
+    # Round 19A/19B: asymmetric slur/tie apex & hand-drawn repeat barline deterministic response
+    cs1 = StrokeCanvas(220, 90, (0.96, 0.95, 0.93), rng=np.random.default_rng(9))
+    cs2 = StrokeCanvas(220, 90, (0.96, 0.95, 0.93), rng=np.random.default_rng(9))
+    cs0 = StrokeCanvas(220, 90, (0.96, 0.95, 0.93), rng=np.random.default_rng(9))
+    draw_slur_variant(cs1, 20.0, 55.0, 200.0, 55.0, -1, 14.0, (0.08, 0.06, 0.04), {"archival_clef_calligraphy": 0.85}, np.random.default_rng(9), archetype="classic_tapered_arc")
+    draw_slur_variant(cs2, 20.0, 55.0, 200.0, 55.0, -1, 14.0, (0.08, 0.06, 0.04), {"archival_clef_calligraphy": 0.85}, np.random.default_rng(9), archetype="classic_tapered_arc")
+    draw_slur_variant(cs0, 20.0, 55.0, 200.0, 55.0, -1, 14.0, (0.08, 0.06, 0.04), {}, np.random.default_rng(9), archetype="classic_tapered_arc")
+    assert np.array_equal(cs1.buf, cs2.buf) and not np.array_equal(cs1.buf, cs0.buf)
+
+    cb1 = StrokeCanvas(120, 120, (0.96, 0.95, 0.93), rng=np.random.default_rng(10))
+    cb0 = StrokeCanvas(120, 120, (0.96, 0.95, 0.93), rng=np.random.default_rng(10))
+    draw_barline_variant(cb1, 60.0, 20.0, 96.0, 14.0, "repeat_end", "crisp_vertical", {"archival_clef_calligraphy": 0.85}, np.random.default_rng(10))
+    draw_barline_variant(cb0, 60.0, 20.0, 96.0, 14.0, "repeat_end", "crisp_vertical", {}, np.random.default_rng(10))
+    assert not np.array_equal(cb1.buf, cb0.buf)
 
 
 def test_paper_macro_illum_and_bright_white_preserved() -> None:
