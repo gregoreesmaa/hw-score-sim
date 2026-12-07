@@ -1360,6 +1360,36 @@ def draw_calligraphic_polyline(
         stroke_angle_rad=stroke_angle_rad,
     )
 
+    # Round 25A (Historical-ONLY): tiny oblique (~40-45 deg) quill-nib entry/exit ticks on stem & barline terminals
+    qth = float(np.clip(style.get("quill_terminal_hook", 0.0) or 0.0, 0.0, 1.0))
+    if qth > 1e-4 and kind in ("stem", "barline") and total_len > 10.0 and len(res_pts) >= 3:
+        hook_prob = 0.45 + 0.35 * qth
+        s_t = np.linspace(0.0, 1.0, 5, dtype=np.float64)
+        for end_idx, sgn in ((0, -1.0), (-1, 1.0)):
+            if float(rng.random()) < hook_prob:
+                h_len = float(rng.uniform(1.5, 3.0)) * (0.65 + 0.35 * qth)
+                h_ang = nib_angle + float(rng.uniform(-0.18, 0.18))
+                hx = float(res_pts[end_idx, 0]) + sgn * s_t * h_len * math.cos(h_ang)
+                hy = float(res_pts[end_idx, 1]) + sgn * s_t * h_len * math.sin(h_ang)
+                hr = np.maximum(0.26, bw * (0.42 - 0.24 * s_t))
+                ha = 0.85 - 0.45 * s_t
+                _stamp_discs_to_canvas(
+                    canvas,
+                    hx,
+                    hy,
+                    hr,
+                    ha,
+                    ink_rgb,
+                    stroke_opacity,
+                    grain_strength,
+                    ink_feather=ink_feather,
+                    edge_crispness=edge_crispness,
+                    ink_mass=ink_mass,
+                    ink_granulation=ink_granulation,
+                    ink_shoulder=ink_shoulder,
+                    ink_pooling=ink_pooling,
+                )
+
 
 def draw_staff_line(
     canvas: StrokeCanvas,

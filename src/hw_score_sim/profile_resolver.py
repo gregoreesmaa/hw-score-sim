@@ -2281,13 +2281,16 @@ def resolve_page_and_expressive_profile(
         op_cur = float(resolved.get("stroke_opacity", st.get("stroke_opacity", 0.96)))
         resolved["stroke_opacity"] = round(float(max(op_cur, 0.96)), 4)
 
-        # Balanced nib edge acutance (0.22-0.44 prevents DINOv2 ringing) + tight capillary feathering (0.04-0.11)
+        # Round 25A (Historical-ONLY): calibrated nib-edge contrast (0.32-0.52 lifts grad_mag_q75 without
+        # DINOv2 ringing) + tighter capillary feathering (0.04-0.10) + subtle oblique quill terminal hooks.
         ec_cur = float(resolved.get("edge_crispness", st.get("edge_crispness", 0.0)))
-        resolved["edge_crispness"] = round(float(np.clip(ec_cur if 0.22 <= ec_cur <= 0.44 else (0.22 + 0.22 * _u01("r7_ec", name, raw_era)), 0.22, 0.44)), 4)
-        feath_floor = 0.06 if impl in ("quill", "fountain_pen", "felt_tip") else 0.04
+        resolved["edge_crispness"] = round(float(np.clip(ec_cur if 0.32 <= ec_cur <= 0.52 else (0.32 + 0.20 * _u01("r25_ec", name, raw_era)), 0.32, 0.52)), 4)
+        feath_floor = 0.05 if impl in ("quill", "fountain_pen", "felt_tip") else 0.04
         feath_cur = float(resolved.get("ink_feather", st.get("ink_feather", 0.0)))
         if feath_cur <= 0.55:
-            resolved["ink_feather"] = round(float(np.clip(max(feath_cur, feath_floor), 0.04, 0.11)), 4)
+            resolved["ink_feather"] = round(float(np.clip(max(feath_cur, feath_floor), 0.04, 0.10)), 4)
+        if resolved.get("quill_terminal_hook") is None and st.get("quill_terminal_hook") is None:
+            resolved["quill_terminal_hook"] = round(float(0.45 + 0.35 * _u01("r25_qth", name, raw_era)), 4)
 
         # Round 8/10A structural polish (Historical-ONLY): gentler dry-rastrum micro-gap [0.22, 0.36]
         # + broad-nib calligraphic taper + broad-nib clef/accidental quill calligraphy.
