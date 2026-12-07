@@ -1600,13 +1600,22 @@ def _draw_latin_ttf_word(
     eff_slant = float(np.clip(slant_deg * 0.55 + np_rng.normal(0.0, 1.8), -20.0, 22.0))
     wob_px = min(float(style.get("wobble_px", 0.7)), size_px * 0.055) * ss
     warped_hi = unicode_text._warp_glyph_mask(mask_hi, eff_slant, max(0.35, wob_px), np_rng)
-    out_w = max(2, warped_hi.shape[1] // ss)
-    out_h = max(2, warped_hi.shape[0] // ss)
+    # Round 21A/21B: Era-conditioned subtle word-baseline hand-tilt (0.0 on tablet_stylus)
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    word_tilt_deg = 0.0
+    if ac_clef > 1e-4:
+        word_tilt_deg = float(np_rng.uniform(-4.0, 4.0)) * ac_clef
+    elif m_jit > 1e-4:
+        word_tilt_deg = float(np_rng.uniform(-2.5, 2.5)) * min(1.0, m_jit / 3.0)
+    pil_hi = Image.fromarray(np.clip(warped_hi * 255.0, 0, 255).astype(np.uint8), mode="L")
+    if abs(word_tilt_deg) > 0.15:
+        pil_hi = pil_hi.rotate(word_tilt_deg, resample=Image.Resampling.BILINEAR, expand=True, fillcolor=0)
+    out_w = max(2, pil_hi.width // ss)
+    out_h = max(2, pil_hi.height // ss)
     mask_lo = (
         np.asarray(
-            Image.fromarray(np.clip(warped_hi * 255.0, 0, 255).astype(np.uint8), mode="L").resize(
-                (out_w, out_h), Image.Resampling.BILINEAR
-            ),
+            pil_hi.resize((out_w, out_h), Image.Resampling.BILINEAR),
             dtype=np.float32,
         )
         / 255.0
@@ -1617,8 +1626,8 @@ def _draw_latin_ttf_word(
     except Exception:
         ascent = int(px_sz * 0.80)
     glyph_top_hi = bbox[1] - pad
-    warp_pad_y_lo = (warped_hi.shape[0] - mask_hi.shape[0]) * 0.5 / ss
-    warp_pad_x_lo = (warped_hi.shape[1] - mask_hi.shape[1]) * 0.5 / ss
+    warp_pad_y_lo = (pil_hi.height - mask_hi.shape[0]) * 0.5 / ss
+    warp_pad_x_lo = (pil_hi.width - mask_hi.shape[1]) * 0.5 / ss
     y_off = int(round(y_baseline - (ascent - glyph_top_hi) / ss - warp_pad_y_lo))
     x_off = int(round(x + (bbox[0] - pad) / ss - warp_pad_x_lo))
     unicode_text._composite_warped_mask(canvas, mask_lo, x_off, y_off, ink_rgb, style, np_rng)
@@ -1932,6 +1941,12 @@ def _draw_harmony_symbol(
     if not text:
         return x
     # Keep case sensitivity for chord quality (e.g. 'Cm7' vs 'CM7', 'Bb', 'm7b5')
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    if ac_clef > 1e-4:
+        y_baseline = y_baseline + float(np_rng.uniform(-0.08, 0.08)) * sp * ac_clef
+    elif m_jit > 1e-4:
+        y_baseline = y_baseline + float(np_rng.uniform(-0.05, 0.05)) * sp
     return _draw_handwritten_text(
         canvas,
         stroke_mod,
@@ -1968,6 +1983,16 @@ def _draw_rehearsal_mark(
         u = float(np_rng.random())
         enc = "none" if u < 0.50 else ("rectangle" if u < 0.85 else "circle")
 
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+    m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+    reh_tilt_rad = 0.0
+    if ac_clef > 1e-4:
+        y_baseline = y_baseline + float(np_rng.uniform(-0.09, 0.09)) * sp * ac_clef
+        reh_tilt_rad = math.radians(float(np_rng.uniform(-4.0, 4.0)) * ac_clef)
+    elif m_jit > 1e-4:
+        y_baseline = y_baseline + float(np_rng.uniform(-0.04, 0.04)) * sp
+        reh_tilt_rad = math.radians(float(np_rng.uniform(-2.5, 2.5)) * min(1.0, m_jit / 3.0))
+
     sz = sp * 1.18
     tx0 = x - sp * 0.15
     tx1 = _draw_handwritten_text(
@@ -1990,6 +2015,14 @@ def _draw_rehearsal_mark(
     ry = sz * 0.72 + sp * 0.20
     frame_w = max(0.95, sp * 0.12)
 
+    def _rot_frame(pts: np.ndarray) -> np.ndarray:
+        if abs(reh_tilt_rad) < 1e-5:
+            return pts
+        c_r, s_r = math.cos(reh_tilt_rad), math.sin(reh_tilt_rad)
+        dx_f = pts[:, 0] - cx
+        dy_f = pts[:, 1] - cy
+        return np.column_stack((cx + dx_f * c_r - dy_f * s_r, cy + dx_f * s_r + dy_f * c_r))
+
     if enc in ("rectangle", "square"):
         if enc == "square":
             r_sq = max(rx, ry)
@@ -2004,7 +2037,7 @@ def _draw_rehearsal_mark(
             ],
             dtype=np.float64,
         ) + np_rng.normal(0.0, sp * 0.04, size=(5, 2))
-        stroke_mod.draw_calligraphic_polyline(canvas, box, ink_rgb, frame_w, style, kind="annotation")
+        stroke_mod.draw_calligraphic_polyline(canvas, _rot_frame(box), ink_rgb, frame_w, style, kind="annotation")
     elif enc in ("circle", "oval"):
         if enc == "circle":
             r_c = max(rx, ry) * 1.05
@@ -2016,7 +2049,7 @@ def _draw_rehearsal_mark(
                 cy + ry * np.sin(angs) + np_rng.normal(0.0, sp * 0.03, size=angs.size),
             ]
         )
-        stroke_mod.draw_calligraphic_polyline(canvas, ring, ink_rgb, frame_w, style, kind="annotation")
+        stroke_mod.draw_calligraphic_polyline(canvas, _rot_frame(ring), ink_rgb, frame_w, style, kind="annotation")
 
 
 def _draw_figured_bass(
@@ -2034,19 +2067,22 @@ def _draw_figured_bass(
     """Render stacked handwritten figured bass numerals (<fb>) with optional slash & extender."""
     if not figures and not extend:
         return
+    ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
     sz = sp * 0.88
     row_step = sp * 1.12
     w_line = max(0.85, sp * 0.10)
     last_x = x
     for idx, raw_fig in enumerate(figures):
-        ry = y_top_row + idx * row_step
+        fb_dy = float(np_rng.uniform(-0.09, 0.09)) * sp * ac_clef if ac_clef > 1e-4 else 0.0
+        fb_dx = float(np_rng.uniform(-0.06, 0.06)) * sp * ac_clef if ac_clef > 1e-4 else 0.0
+        ry = y_top_row + idx * row_step + fb_dy
         has_slash = raw_fig.endswith("/")
         txt = raw_fig[:-1] if has_slash else raw_fig
         end_x = _draw_handwritten_text(
             canvas,
             stroke_mod,
             txt,
-            x - sp * 0.22,
+            x - sp * 0.22 + fb_dx,
             ry,
             sz,
             ink_rgb,
@@ -2058,14 +2094,15 @@ def _draw_figured_bass(
         )
         if has_slash:
             slash = np.array(
-                [[x - sp * 0.18, ry + sp * 0.12], [end_x + sp * 0.14, ry - sz * 0.92]],
+                [[x - sp * 0.18 + fb_dx, ry + sp * 0.12], [end_x + sp * 0.14, ry - sz * 0.92]],
                 dtype=np.float64,
             )
             stroke_mod.draw_calligraphic_polyline(canvas, slash, ink_rgb, w_line, style, kind="text")
         last_x = max(last_x, end_x)
     if extend:
         ext_y = y_top_row + max(0, len(figures) - 1) * row_step - sp * 0.10
-        ext_pts = np.array([[last_x + sp * 0.12, ext_y], [last_x + sp * 2.10, ext_y]], dtype=np.float64)
+        ext_tilt = float(np_rng.uniform(-0.08, 0.08)) * sp * ac_clef if ac_clef > 1e-4 else 0.0
+        ext_pts = np.array([[last_x + sp * 0.12, ext_y], [last_x + sp * 2.10, ext_y + ext_tilt]], dtype=np.float64)
         stroke_mod.draw_calligraphic_polyline(canvas, ext_pts, ink_rgb, w_line, style, kind="text")
 
 
@@ -4214,8 +4251,15 @@ def render_score_handwritten(
                             if ev.articulations:
                                 lowest_music_y = max(lowest_music_y, cur_y_below + sp * 0.35)
                             ly_base_y = max(yc + sp * 4.25, lowest_music_y + sp * 1.15)
+                            _ac_ly = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+                            _mj_ly = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
                             for verse_num, syll_txt in ev.lyrics:
-                                ly_y = ly_base_y + (verse_num - 1) * sp * 1.35
+                                _ly_dy = (
+                                    float(np_rng.uniform(-0.09, 0.09)) * sp * _ac_ly
+                                    if _ac_ly > 1e-4
+                                    else (float(np_rng.uniform(-0.04, 0.04)) * sp if _mj_ly > 1e-4 else 0.0)
+                                )
+                                ly_y = ly_base_y + (verse_num - 1) * sp * 1.35 + _ly_dy
                                 _draw_handwritten_text(
                                     canvas,
                                     stroke_engine,

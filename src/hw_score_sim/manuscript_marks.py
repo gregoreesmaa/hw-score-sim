@@ -1524,8 +1524,16 @@ def apply_post_notation_manuscript_marks(
                 if float(rng.random()) > mnum_prob:
                     continue
                 mnum = str(sys_lay.measure_start + b_idx + 1)
-                mx = bx0 + sp * 0.15
-                my = float(top_st.y_center) - 3.35 * sp
+                _ac_mn = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+                _mj_mn = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+                _mn_dx = float(rng.uniform(-0.06, 0.06)) * sp * _ac_mn if _ac_mn > 1e-4 else 0.0
+                _mn_dy = (
+                    float(rng.uniform(-0.09, 0.09)) * sp * _ac_mn
+                    if _ac_mn > 1e-4
+                    else (float(rng.uniform(-0.04, 0.04)) * sp if _mj_mn > 1e-4 else 0.0)
+                )
+                mx = bx0 + sp * 0.15 + _mn_dx
+                my = float(top_st.y_center) - 3.35 * sp + _mn_dy
                 est_w = max(sp * 0.85, len(mnum) * sp * 0.65)
                 bbox = (mx - 0.25 * sp, my - 1.05 * sp, mx + est_w + 0.25 * sp, my + 0.25 * sp)
                 if not guard.is_safe(*bbox):
