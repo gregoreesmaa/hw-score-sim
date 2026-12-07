@@ -2292,9 +2292,9 @@ def resolve_page_and_expressive_profile(
         if resolved.get("quill_terminal_hook") is None and st.get("quill_terminal_hook") is None:
             resolved["quill_terminal_hook"] = round(float(0.20 + 0.22 * _u01("r26_qth", name, raw_era)), 4)
         if resolved.get("archival_micro_grain") is None and st.get("archival_micro_grain") is None:
-            resolved["archival_micro_grain"] = round(float(0.055 + 0.027 * _u01("r29_amg", name, raw_era)), 4)
+            resolved["archival_micro_grain"] = round(float(0.062 + 0.028 * _u01("r30_amg", name, raw_era)), 4)
         if resolved.get("archival_ink_contrast_stretch") is None and st.get("archival_ink_contrast_stretch") is None:
-            resolved["archival_ink_contrast_stretch"] = round(float(0.18 + 0.16 * _u01("r29_ics", name, raw_era)), 4)
+            resolved["archival_ink_contrast_stretch"] = round(float(0.28 + 0.18 * _u01("r30_ics", name, raw_era)), 4)
 
         # Round 8/10A structural polish (Historical-ONLY): gentler dry-rastrum micro-gap [0.22, 0.36]
         # + broad-nib calligraphic taper + broad-nib clef/accidental quill calligraphy.
