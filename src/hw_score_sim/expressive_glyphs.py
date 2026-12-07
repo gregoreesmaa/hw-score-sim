@@ -1001,6 +1001,14 @@ def draw_articulation_variant(
         _mc_r = float(_ar_rng.uniform(0.88, 1.14)) if _ar_rng is not None else 1.0
         pts = np.array([[cx - hw * _mc_l, cy - s * hh * 0.5], [cx, cy + s * hh * 0.62], [cx + hw * _mc_r, cy - s * hh * 0.5]], dtype=np.float64)
         draw_calligraphic_polyline(canvas, _rot_about(pts, cx, cy, art_tilt), color_rgb, w * 1.25, style, kind="articulation")
+    elif art in ("soft-accent", "soft_accent"):
+        # Soft accent (<>): small horizontal diamond / opposing chevrons
+        hw = sp * 0.58 * _ar_sx
+        hh = sp * 0.30 * _ar_sy
+        left_ch = np.array([[cx - sp * 0.08, cy - hh], [cx - hw, cy], [cx - sp * 0.08, cy + hh]], dtype=np.float64)
+        right_ch = np.array([[cx + sp * 0.08, cy - hh], [cx + hw, cy], [cx + sp * 0.08, cy + hh]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, _rot_about(left_ch, cx, cy, art_tilt), color_rgb, w * 1.08, style, kind="articulation")
+        draw_calligraphic_polyline(canvas, _rot_about(right_ch, cx, cy, art_tilt), color_rgb, w * 1.08, style, kind="articulation")
     elif art == "fermata":
         hw, hh = sp * 0.96 * _ar_sx, sp * 0.80 * _ar_sy
         asym = float(rng.uniform(-0.12, 0.12)) * ac_clef if ac_clef > 1e-4 else 0.0
@@ -1277,6 +1285,7 @@ def draw_arpeggio_variant(
     canvas: StrokeCanvas, x: float, y_top: float, y_bot: float, sp: float,
     color_rgb: RGBLike, style: dict, rng: np.random.Generator,
     archetype: Optional[str] = None,
+    direction: Optional[str] = None,
 ) -> None:
     arch = archetype or resolve_expressive_archetype(style, "arpeggio_archetype")
     ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
@@ -1289,7 +1298,18 @@ def draw_arpeggio_variant(
         if ac_clef > 1e-4
         else (math.radians(float(rng.uniform(-3.5, 3.5)) * min(1.0, m_jit / 3.0)) if m_jit > 1e-4 else 0.0)
     )
-    if arch == "bracket_non_arp_roll":
+    if direction == "non":
+        # Non-arpeggiate square vertical bracket '[' beside chord
+        hook = sp * 0.34
+        pts = np.array([
+            [x + hook, y_top],
+            [x, y_top],
+            [x, y_bot],
+            [x + hook, y_bot],
+        ], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, _rot_about(pts, x, ym, arp_tilt), color_rgb, w * 1.15, style, kind="articulation")
+        return
+    if direction is None and arch == "bracket_non_arp_roll":
         pts = _eval_quad(np.array([x + sp * 0.22, y_top]), np.array([x - sp * 0.35, ym]), np.array([x + sp * 0.22, y_bot]), 16)
         draw_calligraphic_polyline(canvas, _rot_about(pts, x, ym, arp_tilt), color_rgb, w * 1.1, style, kind="articulation")
         return
@@ -1319,12 +1339,12 @@ def draw_arpeggio_variant(
     arp_pts = _rot_about(np.column_stack((xs, ys)), x, ym, arp_tilt)
     draw_calligraphic_polyline(canvas, arp_pts, color_rgb, w, style, kind="articulation")
 
-    if arch == "up_arrow_arpeggio":
-        aw = sp * 0.28
-        draw_calligraphic_polyline(canvas, np.array([[x - aw, y_top + aw * 1.2], [x, y_top - aw * 0.2], [x + aw, y_top + aw * 1.2]], dtype=np.float64), color_rgb, w, style, kind="articulation")
-    elif arch == "down_arrow_arpeggio":
-        aw = sp * 0.28
-        draw_calligraphic_polyline(canvas, np.array([[x - aw, y_bot - aw * 1.2], [x, y_bot + aw * 0.2], [x + aw, y_bot - aw * 1.2]], dtype=np.float64), color_rgb, w, style, kind="articulation")
+    if direction == "up" or (direction is None and arch == "up_arrow_arpeggio"):
+        aw = sp * 0.32
+        draw_calligraphic_polyline(canvas, np.array([[x - aw, y_top + aw * 1.1], [x, y_top - aw * 0.35], [x + aw, y_top + aw * 1.1]], dtype=np.float64), color_rgb, w * 1.1, style, kind="articulation")
+    elif direction == "down" or (direction is None and arch == "down_arrow_arpeggio"):
+        aw = sp * 0.32
+        draw_calligraphic_polyline(canvas, np.array([[x - aw, y_bot - aw * 1.1], [x, y_bot + aw * 0.35], [x + aw, y_bot - aw * 1.1]], dtype=np.float64), color_rgb, w * 1.1, style, kind="articulation")
 
 
 def draw_courtesy_brackets_variant(
@@ -1413,6 +1433,56 @@ def draw_brace_variant(
     if arch == "ornate_double_swash":
         draw_calligraphic_polyline(canvas, up[4:-4] - [sp * 0.14, 0.0], color_rgb, w * 0.9, style, kind="brace")
         draw_calligraphic_polyline(canvas, lo[4:-4] - [sp * 0.14, 0.0], color_rgb, w * 0.9, style, kind="brace")
+
+
+def draw_bracket_variant(
+    canvas: StrokeCanvas, x: float, y_top: float, y_bot: float, sp: float,
+    color_rgb: RGBLike, style: dict, rng: np.random.Generator,
+) -> None:
+    """Draw an orchestral part-group square bracket with top and bottom curved serif wings."""
+    draw_brace_variant(canvas, x, y_top, y_bot, sp, color_rgb, style, rng, archetype="straight_square_bracket")
+
+
+def draw_navigation_glyph(
+    canvas: StrokeCanvas, kind: str, cx: float, cy: float, sp: float,
+    color_rgb: RGBLike, style: dict, rng: np.random.Generator,
+) -> None:
+    """Draw a handwritten Segno (S + diagonal slash + 2 dots) or Coda (oval + crosshair)."""
+    w = max(1.0, sp * 0.14)
+    k = str(kind).strip().lower()
+    if k == "segno":
+        # Stylized S-curve
+        s_ctrl = np.array([
+            [0.42, -0.82],
+            [0.10, -1.05],
+            [-0.42, -0.78],
+            [-0.36, -0.22],
+            [0.36, 0.22],
+            [0.42, 0.78],
+            [-0.10, 1.05],
+            [-0.42, 0.82],
+        ], dtype=np.float64)
+        s_pts = _xform(_eval_catmull_rom(s_ctrl, 6), cx, cy, sp, rng, style, extra_slant=6.0)
+        draw_calligraphic_polyline(canvas, s_pts, color_rgb, w * 1.25, style, kind="articulation")
+        # Diagonal slash from bottom-left to top-right
+        sl_pts = _xform(np.array([[-0.64, 0.88], [0.64, -0.88]], dtype=np.float64), cx, cy, sp, rng, style)
+        draw_calligraphic_polyline(canvas, sl_pts, color_rgb, w * 0.95, style, kind="articulation")
+        # Two flanking dots
+        r = max(1.4, sp * 0.16)
+        for dx_d, dy_d in ((-0.58, -0.10), (0.58, 0.10)):
+            pt = _xform(np.array([[dx_d, dy_d]], dtype=np.float64), cx, cy, sp, rng, style)[0]
+            draw_filled_blob(canvas, float(pt[0]), float(pt[1]), r, r, 0.0, color_rgb, style)
+    elif k == "coda":
+        # Tall oval loop
+        th = np.linspace(0.0, 2.0 * math.pi, 25)
+        oval = np.column_stack((0.52 * np.cos(th), 0.78 * np.sin(th)))
+        oval_pts = _xform(oval, cx, cy, sp, rng, style)
+        draw_calligraphic_polyline(canvas, oval_pts, color_rgb, w * 1.15, style, kind="articulation")
+        # Vertical & horizontal crosshairs extending beyond oval
+        v_pts = _xform(np.array([[0.0, -1.16], [0.0, 1.16]], dtype=np.float64), cx, cy, sp, rng, style)
+        h_pts = _xform(np.array([[-0.88, 0.0], [0.88, 0.0]], dtype=np.float64), cx, cy, sp, rng, style)
+        draw_calligraphic_polyline(canvas, v_pts, color_rgb, w * 1.05, style, kind="articulation")
+        draw_calligraphic_polyline(canvas, h_pts, color_rgb, w * 1.05, style, kind="articulation")
 
 
 def draw_volta_variant(

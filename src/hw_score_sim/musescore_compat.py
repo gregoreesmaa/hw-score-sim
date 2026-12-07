@@ -37,22 +37,32 @@ DURATION_BEATS: Dict[str, float] = {
     "16th": 0.25,
     "32nd": 0.125,
     "64th": 0.0625,
+    "128th": 0.03125,
 }
 
 # Diatonic step of bottom staff line (step 0) relative to C0 = 0
 # (C0=0, D0=1, ..., C4=28, E4=30, G4=32, B4=34, F5=38)
 CLEF_BOTTOM_DIATONIC: Dict[str, int] = {
+    "G-1": 32,      # G4 on line 1 (French violin clef)
     "G-2": 30,      # E4 on line 1 (G4 on line 2)
     "G-2-8vb": 23,  # E3 on line 1 (treble 8vb)
     "G-2-8va": 37,  # E5 on line 1 (treble 8va)
+    "G-3": 28,      # C4 on line 1 (G4 on line 3)
+    "G-4": 26,      # A3 on line 1 (G4 on line 4)
+    "G-5": 24,      # F3 on line 1 (G4 on line 5)
+    "F-1": 24,      # F3 on line 1
+    "F-2": 22,      # D3 on line 1 (F3 on line 2)
+    "F-3": 20,      # B2 on line 1 (F3 on line 3, baritone F clef)
     "F-4": 18,      # G2 on line 1 (F3 on line 4)
     "F-4-8vb": 11,  # G1 on line 1 (bass 8vb)
     "F-4-8va": 25,  # G3 on line 1 (bass 8va)
-    "F-3": 20,      # B2 on line 1 (F3 on line 3, baritone F clef)
+    "F-5": 16,      # E2 on line 1 (F3 on line 5, sub-bass clef)
     "C-1": 28,      # C4 on line 1 (soprano clef)
     "C-2": 26,      # A3 on line 1 (C4 on line 2, mezzo-soprano clef)
     "C-3": 24,      # F3 on line 1 (C4 on line 3, alto clef)
+    "C-3-8vb": 17,  # F2 on line 1 (alto 8vb)
     "C-4": 22,      # D3 on line 1 (C4 on line 4, tenor clef)
+    "C-5": 20,      # B2 on line 1 (C4 on line 5, baritone C clef)
     "percussion-1": 30,  # Neutral percussion clef (uses treble display-step convention)
     "percussion-2": 30,
     "percussion-3": 30,
@@ -60,6 +70,7 @@ CLEF_BOTTOM_DIATONIC: Dict[str, int] = {
     "percussion-5": 30,
     "P-2": 30,
     "clef-p-2": 30,
+    "T-2": 30,
     "T-4": 30,
     "T-5": 30,
     "T-6": 30,
@@ -80,23 +91,39 @@ NATURAL_SEMITONES: Tuple[int, ...] = (0, 2, 4, 5, 7, 9, 11)
 
 # Key signature staff steps (relative to bottom line = 0)
 SHARP_STEPS_BY_CLEF: Dict[str, Tuple[int, ...]] = {
+    "G-1": (6, 3, 7, 4, 1, 5, 2),
     "G-2": (8, 5, 9, 6, 3, 7, 4),  # F5 C5 G5 D5 A4 E5 B4
-    "F-4": (6, 3, 7, 4, 1, 5, 2),  # F3 C3 G3 D3 A2 E3 B2
+    "G-3": (3, 7, 4, 8, 5, 2, 6),
+    "G-4": (5, 2, 6, 3, 7, 4, 1),
+    "G-5": (7, 4, 8, 5, 2, 6, 3),
+    "F-1": (7, 4, 8, 5, 2, 6, 3),
+    "F-2": (2, 6, 3, 7, 4, 8, 5),
     "F-3": (4, 1, 5, 2, 6, 3, 7),  # F3 C3 G3 D3 A3 E3 B3
+    "F-4": (6, 3, 7, 4, 1, 5, 2),  # F3 C3 G3 D3 A2 E3 B2
+    "F-5": (8, 5, 9, 6, 3, 7, 4),
     "C-1": (3, 7, 4, 8, 5, 2, 6),  # F4 C5 G4 D5 A4 E4 B4
     "C-2": (5, 2, 6, 3, 7, 4, 1),  # F4 C4 G4 D4 A4 E4 B3
     "C-3": (7, 4, 8, 5, 2, 6, 3),
     "C-4": (2, 6, 3, 7, 4, 8, 5),
+    "C-5": (4, 1, 5, 2, 6, 3, 7),
 }
 
 FLAT_STEPS_BY_CLEF: Dict[str, Tuple[int, ...]] = {
+    "G-1": (2, 5, 1, 4, 0, 3, -1),
     "G-2": (4, 7, 3, 6, 2, 5, 1),  # B4 E5 A4 D5 G4 C5 F4
-    "F-4": (2, 5, 1, 4, 0, 3, -1),  # B2 E3 A2 D3 G2 C3 F2
+    "G-3": (6, 2, 5, 1, 4, 0, 3),
+    "G-4": (8, 4, 7, 3, 6, 2, 5),
+    "G-5": (3, 6, 2, 5, 1, 4, 0),
+    "F-1": (3, 6, 2, 5, 1, 4, 0),
+    "F-2": (5, 8, 4, 7, 3, 6, 2),
     "F-3": (7, 3, 6, 2, 5, 1, 4),  # B3 E3 A3 D3 G3 C3 F3
+    "F-4": (2, 5, 1, 4, 0, 3, -1),  # B2 E3 A2 D3 G2 C3 F2
+    "F-5": (4, 7, 3, 6, 2, 5, 1),
     "C-1": (6, 2, 5, 1, 4, 0, 3),  # B4 E4 A4 D4 G4 C4 F4
     "C-2": (8, 4, 7, 3, 6, 2, 5),  # B4 E4 A4 D4 G4 C4 F4
     "C-3": (3, 6, 2, 5, 1, 4, 0),
     "C-4": (5, 8, 4, 7, 3, 6, 2),
+    "C-5": (7, 3, 6, 2, 5, 1, 4),
 }
 
 
@@ -142,6 +169,8 @@ class NoteEvent:
     bends: List[Optional[Tuple[float, bool, bool]]] = field(default_factory=list)
     is_cue: bool = False
     sticking: Optional[str] = None
+    fingerings: List[str] = field(default_factory=list)
+    lyric_extends: List[Tuple[int, str]] = field(default_factory=list)  # (verse_index, 'start'|'stop'|'continue')
 
     @property
     def beats(self) -> float:
@@ -331,6 +360,53 @@ class TieSlurSpan:
 
 
 @dataclass
+class NavigationEvent:
+    """Dedicated navigation symbol (Segno / Coda) at a beat offset."""
+
+    beat_offset: float
+    kind: str  # 'segno' or 'coda'
+    placement: str = "above"
+
+
+@dataclass
+class TremoloSpan:
+    """Two-note alternating tremolo connecting two consecutive NoteEvents."""
+
+    start_measure: int
+    start_event_idx: int
+    end_measure: int
+    end_event_idx: int
+    marks: int = 3
+    voice: int = 1
+
+
+@dataclass
+class TrillLineSpan:
+    """Horizontal wavy trill extension line (<wavy-line>) across beats/measures."""
+
+    start_measure: int
+    start_beat: float
+    end_measure: int
+    end_beat: float
+    placement: str = "above"
+
+
+@dataclass
+class GlissandoSpan:
+    """Glissando or slide connecting two NoteEvents."""
+
+    start_measure: int
+    start_event_idx: int
+    start_step: int
+    end_measure: int
+    end_event_idx: int
+    end_step: int
+    line_type: str = "wavy"  # 'wavy' or 'solid'
+    text: str = ""
+    voice: int = 1
+
+
+@dataclass
 class MeasureData:
     """One measure within a single staff."""
 
@@ -352,7 +428,8 @@ class MeasureData:
     harmonies: List[HarmonyEvent] = field(default_factory=list)
     rehearsals: List[RehearsalEvent] = field(default_factory=list)
     figured_bass: List[FiguredBassEvent] = field(default_factory=list)
-    measure_repeat: int = 0  # 0 = none, 1 = 1-bar ditto (%), 2 = 2-bar ditto (//)
+    navigations: List[NavigationEvent] = field(default_factory=list)
+    measure_repeat: int = 0  # 0 = none, 1 = 1-bar ditto (%), 2 = 2-bar ditto (//), 4 = 4-bar ditto
     volta: Optional[VoltaBracket] = None
     voices_present: List[int] = field(default_factory=lambda: [1])
     staff_lines: int = 5  # 1..6 lines (e.g. 1-line snare, 2-4 line percussion/bass, 5-line standard, 6-line TAB)
@@ -368,11 +445,16 @@ class PartData:
     staff_index: int
     measures: List[MeasureData] = field(default_factory=list)
     brace_group: Optional[int] = None
+    bracket_group: Optional[int] = None
+    barline_group: Optional[int] = None
     hairpins: List[HairpinSpan] = field(default_factory=list)
     ottavas: List[OttavaSpan] = field(default_factory=list)
     pedals: List[PedalSpan] = field(default_factory=list)
     slurs: List[TieSlurSpan] = field(default_factory=list)
     ties: List[TieSlurSpan] = field(default_factory=list)
+    tremolo_spans: List[TremoloSpan] = field(default_factory=list)
+    trill_lines: List[TrillLineSpan] = field(default_factory=list)
+    glissandos: List[GlissandoSpan] = field(default_factory=list)
     staff_lines: int = 5
 
 
@@ -421,8 +503,8 @@ def _normalize_duration_kind(raw: Optional[str]) -> str:
         return "quarter"
     k = raw.strip().lower()
     mapping = {
-        "breve": "whole",
-        "long": "whole",
+        "breve": "breve",
+        "long": "breve",
         "whole": "whole",
         "half": "half",
         "quarter": "quarter",
@@ -431,8 +513,8 @@ def _normalize_duration_kind(raw: Optional[str]) -> str:
         "16th": "16th",
         "sixteenth": "16th",
         "32nd": "32nd",
-        "64th": "32nd",
-        "128th": "32nd",
+        "64th": "64th",
+        "128th": "128th",
         "measure": "whole",
     }
     return mapping.get(k, "quarter")
@@ -452,6 +534,11 @@ def _normalize_accidental(raw: Optional[str]) -> Optional[str]:
         "flat_flat": "double_flat",
         "sharp2": "double_sharp",
         "flat2": "double_flat",
+        "quarter_sharp": "quarter_sharp",
+        "quarter_flat": "quarter_flat",
+        "three_quarters_sharp": "three_quarters_sharp",
+        "three_quarters_flat": "three_quarters_flat",
+        "slash_quarter_sharp": "quarter_sharp",
         "accidentalsharp": "sharp",
         "accidentalflat": "flat",
         "accidentalnatural": "natural",
@@ -459,6 +546,10 @@ def _normalize_accidental(raw: Optional[str]) -> Optional[str]:
         "accidentaldoubleflat": "double_flat",
         "accidentalsharp2": "double_sharp",
         "accidentalflat2": "double_flat",
+        "accidentalquartertonesharpstein": "quarter_sharp",
+        "accidentalquartertoneflatstein": "quarter_flat",
+        "accidentalthreequartertonessharpstein": "three_quarters_sharp",
+        "accidentalthreequartertonesflatstein": "three_quarters_flat",
     }
     return mapping.get(k)
 
@@ -537,7 +628,7 @@ def _assign_auto_beams(events: List[ScoreEvent], time_sig: Tuple[int, int]) -> N
     else:
         group_beats = 1.0
 
-    beamable = {"eighth", "16th", "32nd"}
+    beamable = {"eighth", "16th", "32nd", "64th", "128th"}
     existing_ids = [
         e.beam_group
         for e in events
@@ -725,6 +816,8 @@ def _mxml_clef_code(clef_el: ET.Element, staff_lines: int = 5) -> str:
     sign = (clef_el.findtext("sign") or "G").strip().upper()
     line_txt = (clef_el.findtext("line") or "").strip()
     if sign == "TAB":
+        if line_txt == "2":
+            return "T-2"
         return f"T-{max(4, min(6, int(staff_lines)))}"
     if sign in ("PERCUSSION", "PERC", "P"):
         try:
@@ -742,12 +835,11 @@ def _mxml_clef_code(clef_el: ET.Element, staff_lines: int = 5) -> str:
     base = f"{sign}-{line}"
     if base not in CLEF_BOTTOM_DIATONIC:
         if sign == "F":
-            base = "F-3" if line == 3 else "F-4"
+            base = f"F-{max(1, min(5, line))}"
         elif sign == "C":
-            if line in (1, 2, 3, 4):
-                base = f"C-{line}"
-            else:
-                base = "C-3"
+            base = f"C-{max(1, min(5, line))}"
+        elif sign == "G":
+            base = f"G-{max(1, min(5, line))}"
         else:
             base = "G-2"
     oct_txt = clef_el.findtext("clef-octave-change")
@@ -777,28 +869,48 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
     if work_title and work_title.strip():
         title = work_title.strip()
 
-    # Parse part-list for names and brace groups
+    # Parse part-list for names and brace/bracket/barline groups
     part_names: Dict[str, str] = {}
     part_brace_group: Dict[str, int] = {}
+    part_bracket_group: Dict[str, int] = {}
+    part_barline_group: Dict[str, int] = {}
     part_list = root.find("part-list")
     if part_list is not None:
         active_brace: Optional[int] = None
+        active_bracket: Optional[int] = None
+        active_barline_grp: Optional[int] = None
         brace_counter = 0
+        bracket_counter = 0
+        barline_grp_counter = 0
         for child in part_list:
             if child.tag == "part-group":
                 ptype = child.attrib.get("type", "")
                 sym = (child.findtext("group-symbol") or "").strip().lower()
-                if ptype == "start" and sym == "brace":
-                    active_brace = brace_counter
-                    brace_counter += 1
+                gbar = (child.findtext("group-barline") or "").strip().lower()
+                if ptype == "start":
+                    if sym == "brace":
+                        active_brace = brace_counter
+                        brace_counter += 1
+                    elif sym in ("bracket", "square"):
+                        active_bracket = bracket_counter
+                        bracket_counter += 1
+                    if gbar in ("yes", "mensurstrich"):
+                        active_barline_grp = barline_grp_counter
+                        barline_grp_counter += 1
                 elif ptype == "stop":
                     active_brace = None
+                    active_bracket = None
+                    active_barline_grp = None
             elif child.tag == "score-part":
                 pid = child.attrib.get("id", "")
                 pname = (child.findtext("part-name") or pid or "Part").strip()
                 part_names[pid] = pname
                 if active_brace is not None:
                     part_brace_group[pid] = active_brace
+                if active_bracket is not None:
+                    part_bracket_group[pid] = active_bracket
+                if active_barline_grp is not None:
+                    part_barline_group[pid] = active_barline_grp
 
     xml_parts = root.findall("part")
     # Heuristic brace if 2 single-staff piano parts lack explicit part-group
@@ -825,6 +937,8 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                     pass
 
         p_brace = part_brace_group.get(pid)
+        p_bracket = part_bracket_group.get(pid)
+        p_barline_grp = part_barline_group.get(pid)
         if n_staves >= 2 and p_brace is None:
             p_brace = next_brace_id
             next_brace_id += 1
@@ -841,9 +955,15 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
         staff_hairpins: Dict[int, List[HairpinSpan]] = {s: [] for s in range(1, n_staves + 1)}
         staff_ottavas: Dict[int, List[OttavaSpan]] = {s: [] for s in range(1, n_staves + 1)}
         staff_pedals: Dict[int, List[PedalSpan]] = {s: [] for s in range(1, n_staves + 1)}
+        staff_tremolo_spans: Dict[int, List[TremoloSpan]] = {s: [] for s in range(1, n_staves + 1)}
+        staff_trill_lines: Dict[int, List[TrillLineSpan]] = {s: [] for s in range(1, n_staves + 1)}
+        staff_glissandos: Dict[int, List[GlissandoSpan]] = {s: [] for s in range(1, n_staves + 1)}
         open_hairpins: Dict[Tuple[int, int], Tuple[str, int, float, str]] = {}  # (staff, num) -> (kind, m_idx, beat, placement)
         open_ottavas: Dict[Tuple[int, int], Tuple[str, int, int, float, str]] = {}  # (staff, num) -> (kind, size, m_idx, beat, placement)
         open_pedals: Dict[int, Tuple[str, int, float, bool, bool]] = {}  # staff -> (kind, m_idx, beat, line, sign)
+        open_tremolos: Dict[Tuple[int, int], Tuple[int, int, int]] = {}  # (staff, voice) -> (m_idx, ev_idx, marks)
+        open_trill_lines: Dict[Tuple[int, int], Tuple[int, float, str]] = {}  # (staff, num) -> (m_idx, beat, placement)
+        open_glissandos: Dict[Tuple[int, int], Tuple[int, int, int, str, str, int]] = {}  # (staff, num) -> (m_idx, ev_idx, step, line_type, text, voice)
         open_volta: Dict[int, VoltaBracket] = {}
         active_measure_repeat: Dict[int, int] = {s: 0 for s in range(1, n_staves + 1)}
         active_slash: Dict[int, bool] = {s: False for s in range(1, n_staves + 1)}
@@ -870,8 +990,10 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
             harmonies: Dict[int, List[HarmonyEvent]] = {s: [] for s in range(1, n_staves + 1)}
             rehearsals: Dict[int, List[RehearsalEvent]] = {s: [] for s in range(1, n_staves + 1)}
             figured_bass: Dict[int, List[FiguredBassEvent]] = {s: [] for s in range(1, n_staves + 1)}
+            navigations: Dict[int, List[NavigationEvent]] = {s: [] for s in range(1, n_staves + 1)}
             measure_repeat = {s: active_measure_repeat[s] for s in range(1, n_staves + 1)}
             measure_transpose: Dict[int, Optional[Tuple[int, int, int]]] = {s: None for s in range(1, n_staves + 1)}
+            measure_inst_change: Dict[int, Optional[str]] = {s: None for s in range(1, n_staves + 1)}
             events_by_staff: Dict[int, List[ScoreEvent]] = {s: [] for s in range(1, n_staves + 1)}
             multi_bar_rest = {s: 0 for s in range(1, n_staves + 1)}
             right_barline = "single"
@@ -1185,6 +1307,15 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                         sign=osign,
                                     )
                                 )
+                        # Segno / Coda navigation symbols (<segno/>, <coda/>)
+                        if dt.find("segno") is not None:
+                            navigations[d_staff].append(
+                                NavigationEvent(beat_offset=beat_cursor, kind="segno", placement=words_placement)
+                            )
+                        if dt.find("coda") is not None:
+                            navigations[d_staff].append(
+                                NavigationEvent(beat_offset=beat_cursor, kind="coda", placement=words_placement)
+                            )
                         # Rehearsal mark (<rehearsal>)
                         for reh_el in dt.findall("rehearsal"):
                             reh_txt = (reh_el.text or "").strip()
@@ -1221,6 +1352,28 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                 tempos[d_staff].append(
                                     TempoEvent(beat_offset=beat_cursor, text=f"{sym} = {pm}", placement=words_placement)
                                 )
+                    snd_el = child.find("sound")
+                    if snd_el is not None:
+                        ic_el = snd_el.find("instrument-change")
+                        if ic_el is not None:
+                            ic_lbl = (
+                                (ic_el.findtext("instrument-sound") or "").strip().split(".")[-1]
+                                or (ic_el.attrib.get("id") or "").strip()
+                                or "Inst."
+                            )
+                            if ic_lbl:
+                                measure_inst_change[d_staff] = f"to {ic_lbl.replace('-', ' ').title()}"
+
+                elif tag == "sound":
+                    ic_el = child.find("instrument-change")
+                    if ic_el is not None:
+                        ic_lbl = (
+                            (ic_el.findtext("instrument-sound") or "").strip().split(".")[-1]
+                            or (ic_el.attrib.get("id") or "").strip()
+                            or "Inst."
+                        )
+                        if ic_lbl:
+                            measure_inst_change[1] = f"to {ic_lbl.replace('-', ' ').title()}"
 
                 elif tag == "harmony":
                     h_staff_txt = child.findtext("staff")
@@ -1620,16 +1773,21 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             elif tel.attrib.get("type") == "stop":
                                 t_stop = True
 
-                    # Slurs, Articulations, Technical (TAB/sticking/bowing), Ornaments, Fermata
+                    # Slurs, Articulations, Technical (TAB/sticking/bowing/fingering), Ornaments, Fermata
                     s_starts: List[int] = []
                     s_stops: List[int] = []
                     arts_n: List[str] = []
+                    fingerings_n: List[str] = []
                     note_string: Optional[int] = None
                     note_fret: Optional[int] = None
                     hopo_starts_n: List[Tuple[int, str]] = []
                     hopo_stops_n: List[int] = []
                     note_bend: Optional[Tuple[float, bool, bool]] = None
                     note_sticking: Optional[str] = None
+                    trem_2n_start: Optional[int] = None
+                    trem_2n_stop: bool = False
+                    gliss_starts_n: List[Tuple[int, str, str]] = []
+                    gliss_stops_n: List[int] = []
                     if notations is not None:
                         for sl_el in notations.findall("slur"):
                             snum = int(sl_el.attrib.get("number", "1") or "1")
@@ -1651,6 +1809,8 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                     arts_n.append("staccatissimo")
                                 elif ac.tag == "strong-accent":
                                     arts_n.append("marcato")
+                                elif ac.tag == "soft-accent":
+                                    arts_n.append("soft-accent")
                                 elif ac.tag == "detached-legato":
                                     arts_n.append("detached-legato")
                                 elif ac.tag == "breath-mark":
@@ -1667,6 +1827,10 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                 elif tc.tag == "harmonic":
                                     if "harmonic" not in arts_n:
                                         arts_n.append("harmonic")
+                                elif tc.tag == "fingering" and tc.text:
+                                    ft = tc.text.strip()
+                                    if ft:
+                                        fingerings_n.append(ft)
                                 elif tc.tag == "string" and tc.text:
                                     try:
                                         note_string = int(tc.text.strip())
@@ -1712,20 +1876,68 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                 arts_n.append("turn")
                             if orn_el.find("inverted-turn") is not None:
                                 arts_n.append("inverted_turn")
+                            for wl_el in orn_el.findall("wavy-line"):
+                                wl_type = (wl_el.attrib.get("type") or "").strip().lower()
+                                try:
+                                    wl_num = int(wl_el.attrib.get("number", "1") or "1")
+                                except ValueError:
+                                    wl_num = 1
+                                if wl_type == "start":
+                                    open_trill_lines[(s, wl_num)] = (m_idx, beat_cursor, wl_el.attrib.get("placement", "above"))
+                                elif wl_type == "stop" and (s, wl_num) in open_trill_lines:
+                                    sm_wl, sb_wl, pl_wl = open_trill_lines.pop((s, wl_num))
+                                    staff_trill_lines[s].append(
+                                        TrillLineSpan(
+                                            start_measure=sm_wl,
+                                            start_beat=sb_wl,
+                                            end_measure=m_idx,
+                                            end_beat=beat_cursor + dur_beats,
+                                            placement=pl_wl,
+                                        )
+                                    )
                             trem_el = orn_el.find("tremolo")
                             if trem_el is not None:
+                                t_type = (trem_el.attrib.get("type") or "single").strip().lower()
                                 t_marks = (trem_el.text or "").strip()
-                                if t_marks in ("1", "2", "3", "4"):
-                                    arts_n.append(f"tremolo-{t_marks}")
+                                n_tmarks = int(t_marks) if t_marks in ("1", "2", "3", "4") else 3
+                                if t_type == "start":
+                                    trem_2n_start = n_tmarks
+                                elif t_type == "stop":
+                                    trem_2n_stop = True
                                 else:
-                                    arts_n.append("tremolo")
+                                    if t_marks in ("1", "2", "3", "4"):
+                                        arts_n.append(f"tremolo-{t_marks}")
+                                    else:
+                                        arts_n.append("tremolo")
+                        for gl_el in list(notations.findall("glissando")) + list(notations.findall("slide")):
+                            gl_type = (gl_el.attrib.get("type") or "").strip().lower()
+                            try:
+                                gl_num = int(gl_el.attrib.get("number", "1") or "1")
+                            except ValueError:
+                                gl_num = 1
+                            if gl_type == "start":
+                                gl_lt = (gl_el.attrib.get("line-type") or ("wavy" if gl_el.tag == "glissando" else "solid")).strip().lower()
+                                gl_txt = (gl_el.text or "").strip()
+                                gliss_starts_n.append((gl_num, gl_lt, gl_txt))
+                            elif gl_type == "stop":
+                                gliss_stops_n.append(gl_num)
                         if notations.find("fermata") is not None:
                             arts_n.append("fermata")
-                        if notations.find("arpeggiate") is not None:
-                            arts_n.append("arpeggiate")
+                        arp_el = notations.find("arpeggiate")
+                        if arp_el is not None:
+                            arp_dir = (arp_el.attrib.get("direction") or "").strip().lower()
+                            if arp_dir == "up":
+                                arts_n.append("arpeggiate_up")
+                            elif arp_dir == "down":
+                                arts_n.append("arpeggiate_down")
+                            else:
+                                arts_n.append("arpeggiate")
+                        if notations.find("non-arpeggiate") is not None:
+                            arts_n.append("non_arpeggiate")
 
-                    # Lyrics
+                    # Lyrics (including melisma <extend/>)
                     lyrics_list: List[Tuple[int, str]] = []
+                    lyric_extends_list: List[Tuple[int, str]] = []
                     for lyr_el in child.findall("lyric"):
                         l_num_raw = lyr_el.attrib.get("number", "1")
                         try:
@@ -1738,6 +1950,10 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             if syll in ("begin", "middle"):
                                 l_txt = l_txt + "-"
                             lyrics_list.append((l_num, l_txt))
+                        ext_el = lyr_el.find("extend")
+                        if ext_el is not None:
+                            ext_t = (ext_el.attrib.get("type") or "start").strip().lower()
+                            lyric_extends_list.append((l_num, ext_t))
 
                     # Stem direction override
                     stem_txt = (child.findtext("stem") or "").strip().lower()
@@ -1863,8 +2079,43 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         bends=[note_bend],
                         is_cue=is_cue,
                         sticking=note_sticking,
+                        fingerings=fingerings_n,
+                        lyric_extends=lyric_extends_list,
                     )
+                    ev_idx_here = len(events_by_staff[s])
                     events_by_staff[s].append(ev_n)
+                    if trem_2n_start is not None:
+                        open_tremolos[(s, voice)] = (m_idx, ev_idx_here, trem_2n_start)
+                    if trem_2n_stop and (s, voice) in open_tremolos:
+                        sm_tr, sei_tr, mk_tr = open_tremolos.pop((s, voice))
+                        staff_tremolo_spans[s].append(
+                            TremoloSpan(
+                                start_measure=sm_tr,
+                                start_event_idx=sei_tr,
+                                end_measure=m_idx,
+                                end_event_idx=ev_idx_here,
+                                marks=mk_tr,
+                                voice=voice,
+                            )
+                        )
+                    for gl_num, gl_lt, gl_txt in gliss_starts_n:
+                        open_glissandos[(s, gl_num)] = (m_idx, ev_idx_here, st_step, gl_lt, gl_txt, voice)
+                    for gl_num in gliss_stops_n:
+                        if (s, gl_num) in open_glissandos:
+                            sm_g, sei_g, ss_g, lt_g, txt_g, v_g = open_glissandos.pop((s, gl_num))
+                            staff_glissandos[s].append(
+                                GlissandoSpan(
+                                    start_measure=sm_g,
+                                    start_event_idx=sei_g,
+                                    start_step=ss_g,
+                                    end_measure=m_idx,
+                                    end_event_idx=ev_idx_here,
+                                    end_step=st_step,
+                                    line_type=lt_g,
+                                    text=txt_g,
+                                    voice=v_g,
+                                )
+                            )
                     if not is_grace:
                         last_note[(s, voice)] = ev_n
                         beat_cursor += dur_beats
@@ -1902,10 +2153,12 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                     harmonies=harmonies[s],
                     rehearsals=rehearsals[s],
                     figured_bass=figured_bass[s],
+                    navigations=navigations[s],
                     measure_repeat=measure_repeat[s],
                     volta=volta_for_measure[s] or open_volta.get(s),
                     staff_lines=active_staff_lines[s],
                     transpose=measure_transpose[s],
+                    inst_change=measure_inst_change[s],
                 )
                 resolve_polyphony_and_collisions(md)
                 staff_measures[s].append(md)
@@ -1940,9 +2193,14 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                 staff_index=len(parsed_parts),
                 measures=staff_measures[s],
                 brace_group=p_brace,
+                bracket_group=p_bracket,
+                barline_group=p_barline_grp,
                 hairpins=staff_hairpins[s],
                 ottavas=staff_ottavas[s],
                 pedals=staff_pedals[s],
+                tremolo_spans=staff_tremolo_spans[s],
+                trill_lines=staff_trill_lines[s],
+                glissandos=staff_glissandos[s],
                 staff_lines=active_staff_lines[s],
             )
             _resolve_part_ties_and_slurs(pd)

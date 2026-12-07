@@ -1112,6 +1112,11 @@ _PAUSE_KIND_ALIASES: Dict[str, str] = {
     "32": "32nd",
     "demisemiquaver": "32nd",
     "32nd": "32nd",
+    "64": "64th",
+    "hemidemisemiquaver": "64th",
+    "64th": "64th",
+    "128": "128th",
+    "128th": "128th",
     "fermata": "fermata",
     "pause": "fermata",
     "hold": "fermata",
@@ -1169,8 +1174,8 @@ def draw_pause_variant(
         _draw_quarter_rest_variant(canvas, arch, cx, cy, sp, color_rgb, style, rng)
         return arch
 
-    if pk in ("eighth", "16th", "32nd"):
-        n_hooks = {"eighth": 1, "16th": 2, "32nd": 3}[pk]
+    if pk in ("eighth", "16th", "32nd", "64th", "128th"):
+        n_hooks = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}[pk]
         if archetype is None:
             arch = FLAGGED_REST_ARCHETYPES[int(rng.integers(0, len(FLAGGED_REST_ARCHETYPES)))]
         else:

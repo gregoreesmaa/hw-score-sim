@@ -319,6 +319,14 @@ def _normalize_acc_kind(acc_kind: str) -> str:
         return "double_sharp"
     if raw in ("bb", "double_flat", "doubleflat", "eses"):
         return "double_flat"
+    if raw in ("q#", "quarter_sharp", "quartersharp", "half_sharp"):
+        return "quarter_sharp"
+    if raw in ("qb", "quarter_flat", "quarterflat", "half_flat"):
+        return "quarter_flat"
+    if raw in ("3q#", "three_quarters_sharp", "sesquisharp"):
+        return "three_quarters_sharp"
+    if raw in ("3qb", "three_quarters_flat", "sesquiflat"):
+        return "three_quarters_flat"
     return "sharp"
 
 
@@ -1099,9 +1107,9 @@ def _draw_tab_clef_arch(
     jit = float(cfg.get("jitter", 0.04))
     smooth = bool(cfg.get("smooth", True))
 
-    lines_clamped = max(4, min(6, int(n_lines)))
+    lines_clamped = max(2, min(6, int(n_lines)))
     # Total staff height is (lines_clamped - 1) * sp; fill ~86% vertically with stacked T, A, B.
-    half_span = 0.5 * (lines_clamped - 1) * 0.86
+    half_span = max(0.82, 0.5 * (lines_clamped - 1) * 0.86)
     y_t = -half_span * 0.68
     y_a = 0.0
     y_b = half_span * 0.68
@@ -1392,6 +1400,48 @@ def draw_accidental_variant(
         dx = sp * 0.34 * sx
         draw_accidental_variant(canvas, x - dx, y, sp * 0.96, "flat", arch, style, rng, color_rgb=ink)
         draw_accidental_variant(canvas, x + dx * 0.72, y, sp * 0.96, "flat", arch, style, rng, color_rgb=ink)
+        return
+
+    if kind == "quarter_sharp":
+        # Stein-Zimmermann half-sharp: single vertical stem + 2 slanted crossbars
+        v1 = _xform(np.array([[0.0, -1.24], [0.0, 1.24]], dtype=np.float64))
+        h1 = _xform(np.array([[-0.46, -0.18], [0.46, -0.44]], dtype=np.float64))
+        h2 = _xform(np.array([[-0.46, 0.44], [0.46, 0.18]], dtype=np.float64))
+        _emit_acc_stroke(canvas, v1, ink, base_w * 0.96, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, h1, ink, base_w * 1.42, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, h2, ink, base_w * 1.42, local_style, cfg, sp, rng)
+        return
+
+    if kind == "three_quarters_sharp":
+        # Stein-Zimmermann sesquisharp: 3 parallel vertical stems + 2 slanted crossbars
+        for vx in (-0.38, 0.0, 0.38):
+            v = _xform(np.array([[vx, -1.24], [vx, 1.24]], dtype=np.float64))
+            _emit_acc_stroke(canvas, v, ink, base_w * 0.90, local_style, cfg, sp, rng)
+        h1 = _xform(np.array([[-0.66, -0.16], [0.66, -0.48]], dtype=np.float64))
+        h2 = _xform(np.array([[-0.66, 0.48], [0.66, 0.16]], dtype=np.float64))
+        _emit_acc_stroke(canvas, h1, ink, base_w * 1.42, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, h2, ink, base_w * 1.42, local_style, cfg, sp, rng)
+        return
+
+    if kind == "quarter_flat":
+        # Stein-Zimmermann half-flat: reversed (mirrored) flat 'd'-belly on left of stem
+        stem = _xform(np.array([[0.18, -1.68], [0.18, 0.62]], dtype=np.float64))
+        belly = _eval_cubic(
+            np.array([0.18, -0.14]),
+            np.array([-0.52, -0.46]),
+            np.array([-0.58, 0.38]),
+            np.array([0.18, 0.62]),
+            n=16,
+        )
+        _emit_acc_stroke(canvas, stem, ink, base_w * 0.96, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, _xform(belly), ink, base_w * 1.24, local_style, cfg, sp, rng)
+        return
+
+    if kind == "three_quarters_flat":
+        # Stein-Zimmermann sesquiflat: reversed flat (d) + standard flat (b)
+        dx = sp * 0.32 * sx
+        draw_accidental_variant(canvas, x - dx, y, sp * 0.96, "quarter_flat", arch, style, rng, color_rgb=ink)
+        draw_accidental_variant(canvas, x + dx * 0.78, y, sp * 0.96, "flat", arch, style, rng, color_rgb=ink)
         return
 
     if kind == "sharp":

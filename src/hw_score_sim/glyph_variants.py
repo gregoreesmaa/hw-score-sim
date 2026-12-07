@@ -516,6 +516,8 @@ def draw_rest(
     """
     rt = str(rest_type).strip().lower()
     alias_map = {
+        "breve": "breve",
+        "double-whole": "breve",
         "1": "whole",
         "semibreve": "whole",
         "2": "half",
@@ -528,8 +530,22 @@ def draw_rest(
         "semiquaver": "16th",
         "32": "32nd",
         "demisemiquaver": "32nd",
+        "64": "64th",
+        "hemidemisemiquaver": "64th",
+        "128": "128th",
     }
     rt = alias_map.get(rt, rt)
+
+    if rt == "breve":
+        # Breve (double-whole) rest: solid vertical ink bar filling the full staff space
+        w_b = sp * float(rng.uniform(0.46, 0.58))
+        pts = np.array([[cx, cy - 0.50 * sp], [cx, cy + 0.50 * sp]], dtype=np.float64)
+        local_style = dict(style)
+        local_style["taper_start"] = 0.02
+        local_style["taper_end"] = 0.02
+        local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.85)
+        draw_calligraphic_polyline(canvas, pts, color_rgb, w_b, local_style, kind="beam")
+        return
 
     if rt in ("whole", "half"):
         bar_arch = style.get("bar_rest_archetype")
@@ -597,7 +613,7 @@ def draw_rest(
         _draw_quarter_rest_archetype(canvas, arch, cx, cy, sp, color_rgb, style, rng)
         return
 
-    if rt in ("eighth", "16th", "32nd"):
+    if rt in ("eighth", "16th", "32nd", "64th", "128th"):
         flagged_arch = style.get("flagged_rest_archetype")
         if flagged_arch in FLAGGED_REST_ARCHETYPES:
             draw_pause_variant(canvas, rt, cx, cy, sp, color_rgb, style, rng, archetype=str(flagged_arch))
@@ -608,7 +624,7 @@ def draw_rest(
             picked = pool[int(rng.integers(0, len(pool)))]
             draw_pause_variant(canvas, rt, cx, cy, sp, color_rgb, style, rng, archetype=picked)
             return
-        n_hooks = {"eighth": 1, "16th": 2, "32nd": 3}[rt]
+        n_hooks = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}[rt]
         _draw_flagged_rest(canvas, n_hooks, cx, cy, sp, color_rgb, style, rng)
         return
 
@@ -866,12 +882,25 @@ def draw_notehead(
     """
     raw_dk = str(duration_kind).strip().lower()
     dk = raw_dk
-    if dk in ("quarter", "eighth", "16th", "32nd", "black", "solid"):
+    is_breve = dk in ("breve", "double-whole", "double_whole")
+    if dk in ("quarter", "eighth", "16th", "32nd", "64th", "128th", "black", "solid"):
         dk = "filled"
     elif dk in ("minim", "2"):
         dk = "half"
-    elif dk in ("semibreve", "1"):
+    elif dk in ("semibreve", "1", "breve", "double-whole", "double_whole"):
         dk = "whole"
+
+    if is_breve and not str(notehead_shape or style.get("notehead_shape") or "").strip():
+        # Breve (double-whole): draw hollow whole notehead flanked by double vertical side-bars (|| o ||)
+        draw_notehead(canvas, "whole", cx, cy, sp, color_rgb, style, rng, notehead_shape=None)
+        bar_w = max(0.9, sp * 0.14)
+        bar_hh = sp * 0.62
+        for side in (-1.0, 1.0):
+            for bx_off in (0.76, 0.96):
+                bx = cx + side * sp * bx_off
+                pts = np.array([[bx, cy - bar_hh], [bx, cy + bar_hh]], dtype=np.float64)
+                draw_calligraphic_polyline(canvas, pts, color_rgb, bar_w, style, kind="stem")
+        return
 
     nh_shape_norm = str(notehead_shape or style.get("notehead_shape") or "").strip().lower()
     if nh_shape_norm in ("x", "nh-x", "cross", "circle-x", "nh-circle-x", "circled-x"):
@@ -2476,9 +2505,12 @@ def draw_stem_and_flag(
     else:
         flag_spacing = sp * float(rng.uniform(0.60, 0.74))
 
+    if n_flags >= 4:
+        flag_spacing = min(flag_spacing, max(sp * 0.36, (L * 0.82) / max(1, n_flags)))
+
     for i in range(n_flags):
         # Anchor each flag cleanly onto the actual stem polyline (so slanted/bowed stems stay attached)
-        frac = min(0.75, (i * flag_spacing) / max(sp * 1.2, L))
+        frac = min(0.86 if n_flags >= 4 else 0.75, (i * flag_spacing) / max(sp * 1.2, L))
         anchor = _sample_point_along_stem(stem_pts, frac)
         fx = float(anchor[0]) + float(rng.normal(0.0, 0.025 * sp))
         fy = float(anchor[1]) + float(rng.normal(0.0, 0.025 * sp))
