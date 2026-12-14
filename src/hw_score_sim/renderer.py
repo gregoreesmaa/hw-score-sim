@@ -1692,6 +1692,8 @@ def _draw_handwritten_text(
     bold: bool = False,
     preserve_case: bool = False,
     sp: Optional[float] = None,
+    prose_boxes: Optional[List[Dict[str, Any]]] = None,
+    prose_class: str = "expression_text",
 ) -> float:
     """Render handwritten text in matching active pen ink, slant, baseline drift, and cursive/handwritten physics."""
     if not text:
@@ -1745,12 +1747,29 @@ def _draw_handwritten_text(
     local_style["tremor_px"] = min(float(style.get("tremor_px", 0.2)), size_px * 0.03)
     use_stroke_only = bool(style.get("use_stroke_font_only", False))
 
+    bbox_x0 = float("inf")
+    bbox_y0 = float("inf")
+    bbox_x1 = float("-inf")
+    bbox_y1 = float("-inf")
+
+    def _expand_bbox(x0_v: float, y0_v: float, x1_v: float, y1_v: float) -> None:
+        nonlocal bbox_x0, bbox_y0, bbox_x1, bbox_y1
+        if x0_v < bbox_x0:
+            bbox_x0 = x0_v
+        if y0_v < bbox_y0:
+            bbox_y0 = y0_v
+        if x1_v > bbox_x1:
+            bbox_x1 = x1_v
+        if y1_v > bbox_y1:
+            bbox_y1 = y1_v
+
     for run_script, run_text in unicode_text.segment_text_runs(nfc_text):
         if run_script != "latin":
             run_draw = run_text.upper() if (script_mode == "all_caps_copyist" and not preserve_case) else run_text
             word_dy = float(np_rng.uniform(-0.14, 0.14)) * ref_sp if len(run_draw.strip()) >= 2 else 0.0
             word_style = dict(local_style)
             word_style["stroke_opacity"] = float(np.clip(base_op * float(np_rng.uniform(0.90, 1.06)), 0.40, 1.0))
+            run_x0 = cursor
             cursor = unicode_text.draw_non_latin_run(
                 canvas,
                 stroke_mod,
@@ -1768,6 +1787,8 @@ def _draw_handwritten_text(
                 adv_mult=adv_mult,
                 stroke_w=w,
             )
+            if cursor > run_x0 and run_draw.strip():
+                _expand_bbox(run_x0, y_baseline + word_dy - size_px * 1.15, cursor, y_baseline + word_dy + size_px * 0.35)
             continue
 
         # Split Latin run into words and whitespace so each word gets natural baseline drift
@@ -1805,6 +1826,7 @@ def _draw_handwritten_text(
                     seed=word_style.get("font_seed"),
                 )
                 if resolved_ttf is not None:
+                    ttf_x0 = cursor
                     ttf_end = _draw_latin_ttf_word(
                         canvas,
                         tok_draw,
@@ -1821,6 +1843,12 @@ def _draw_handwritten_text(
                         adv_mult=adv_mult,
                     )
                     if ttf_end is not None:
+                        _expand_bbox(
+                            ttf_x0 - max(0.0, size_px * 0.15 * abs(shear)),
+                            y_baseline + word_dy - size_px * 1.15,
+                            ttf_end + max(0.0, size_px * 0.20 * abs(shear)),
+                            y_baseline + word_dy + size_px * 0.35,
+                        )
                         cursor = ttf_end
                         continue
 
@@ -1851,6 +1879,10 @@ def _draw_handwritten_text(
                         if first_pt is None:
                             first_pt = (pts_list[0][0], pts_list[0][1])
                         last_pt = (pts_list[-1][0], pts_list[-1][1])
+                        pad_hw = 0.5 * word_w
+                        xs_p = [pt[0] for pt in pts_list]
+                        ys_p = [pt[1] for pt in pts_list]
+                        _expand_bbox(min(xs_p) - pad_hw, min(ys_p) - pad_hw, max(xs_p) + pad_hw, max(ys_p) + pad_hw)
                     pts = np.asarray(pts_list, dtype=np.float64)
                     stroke_mod.draw_calligraphic_polyline(canvas, pts, active_ink, word_w, word_style, kind="text")
                 # Subtle hairline ligature join in 18c-19c cursive/Kurrent mode
@@ -1861,6 +1893,26 @@ def _draw_handwritten_text(
                         stroke_mod.draw_calligraphic_polyline(canvas, join_pts, active_ink, max(0.65, word_w * 0.55), word_style, kind="text")
                 prev_end = last_pt if key.isalpha() else None
                 cursor += adv + float(np_rng.normal(0.0, size_px * 0.02))
+
+    if prose_boxes is not None and nfc_text.strip() and math.isfinite(bbox_x0) and math.isfinite(bbox_x1):
+        cw = float(getattr(canvas, "width", 0.0) or 0.0)
+        ch_h = float(getattr(canvas, "height", 0.0) or 0.0)
+        bx0 = max(0.0, min(cw, bbox_x0)) if cw > 0.0 else bbox_x0
+        by0 = max(0.0, min(ch_h, bbox_y0)) if ch_h > 0.0 else bbox_y0
+        bx1 = max(0.0, min(cw, bbox_x1)) if cw > 0.0 else bbox_x1
+        by1 = max(0.0, min(ch_h, bbox_y1)) if ch_h > 0.0 else bbox_y1
+        if bx1 > bx0 and by1 > by0:
+            prose_boxes.append(
+                {
+                    "x0": round(float(bx0), 2),
+                    "y0": round(float(by0), 2),
+                    "x1": round(float(bx1), 2),
+                    "y1": round(float(by1), 2),
+                    "class_name": str(prose_class),
+                    "orientation_deg": round(float(math.degrees(math.atan(phrase_slope))), 2),
+                    "text": nfc_text.strip(),
+                }
+            )
     return cursor
 
 
@@ -1882,6 +1934,8 @@ def _draw_tempo_marking(
     np_rng: np.random.Generator,
     italic: bool = False,
     bold: bool = True,
+    prose_boxes: Optional[List[Dict[str, Any]]] = None,
+    prose_class: str = "tempo_marking",
 ) -> float:
     """Render tempo/metronome markings, replacing literal 'q = 150' with a drawn notehead+stem '= 150'."""
     if not text:
@@ -1889,12 +1943,15 @@ def _draw_tempo_marking(
     size_px = sp * 1.05
     cursor = x
     pos = 0
+    sub_boxes: Optional[List[Dict[str, Any]]] = [] if prose_boxes is not None else None
+    met_bounds: List[Tuple[float, float, float, float]] = []
     for m in _METRONOME_RE.finditer(text):
         prefix = text[pos : m.start()]
         if prefix:
             cursor = _draw_handwritten_text(
                 canvas, stroke_mod, prefix, cursor, y_baseline, size_px,
-                ink_rgb, style, np_rng, italic=italic, bold=bold,
+                ink_rgb, style, np_rng, italic=italic, bold=bold, sp=sp,
+                prose_boxes=sub_boxes, prose_class=prose_class,
             )
         ascii_sym, ascii_dot, uni_sym, uni_dot, bpm_str = m.groups()
         sym = ascii_sym or uni_sym or "q"
@@ -1948,10 +2005,12 @@ def _draw_tempo_marking(
                 style,
             )
             adv += sp_met * 0.45
+        met_bounds.append((nh_cx - sp_met * 0.70, nh_cy - sp_met * 2.90, cursor + adv, nh_cy + sp_met * 0.65))
         cursor += adv
         cursor = _draw_handwritten_text(
             canvas, stroke_mod, f" = {bpm_str}", cursor, y_baseline, size_px,
-            ink_rgb, style, np_rng, italic=italic, bold=bold,
+            ink_rgb, style, np_rng, italic=italic, bold=bold, sp=sp,
+            prose_boxes=sub_boxes, prose_class=prose_class,
         )
         pos = m.end()
 
@@ -1959,8 +2018,34 @@ def _draw_tempo_marking(
     if tail:
         cursor = _draw_handwritten_text(
             canvas, stroke_mod, tail, cursor, y_baseline, size_px,
-            ink_rgb, style, np_rng, italic=italic, bold=bold,
+            ink_rgb, style, np_rng, italic=italic, bold=bold, sp=sp,
+            prose_boxes=sub_boxes, prose_class=prose_class,
         )
+    if prose_boxes is not None and text.strip():
+        xs0 = [b["x0"] for b in (sub_boxes or ())] + [mb[0] for mb in met_bounds]
+        ys0 = [b["y0"] for b in (sub_boxes or ())] + [mb[1] for mb in met_bounds]
+        xs1 = [b["x1"] for b in (sub_boxes or ())] + [mb[2] for mb in met_bounds]
+        ys1 = [b["y1"] for b in (sub_boxes or ())] + [mb[3] for mb in met_bounds]
+        if xs0 and xs1:
+            cw = float(getattr(canvas, "width", 0.0) or 0.0)
+            ch_h = float(getattr(canvas, "height", 0.0) or 0.0)
+            bx0 = max(0.0, min(cw, min(xs0))) if cw > 0.0 else min(xs0)
+            by0 = max(0.0, min(ch_h, min(ys0))) if ch_h > 0.0 else min(ys0)
+            bx1 = max(0.0, min(cw, max(xs1))) if cw > 0.0 else max(xs1)
+            by1 = max(0.0, min(ch_h, max(ys1))) if ch_h > 0.0 else max(ys1)
+            if bx1 > bx0 and by1 > by0:
+                orient = float(sub_boxes[0]["orientation_deg"]) if sub_boxes else 0.0
+                prose_boxes.append(
+                    {
+                        "x0": round(float(bx0), 2),
+                        "y0": round(float(by0), 2),
+                        "x1": round(float(bx1), 2),
+                        "y1": round(float(by1), 2),
+                        "class_name": str(prose_class),
+                        "orientation_deg": round(orient, 2),
+                        "text": text.strip(),
+                    }
+                )
     return cursor
 
 
@@ -1974,6 +2059,7 @@ def _draw_harmony_symbol(
     ink_rgb: Any,
     style: Dict[str, Any],
     np_rng: np.random.Generator,
+    prose_boxes: Optional[List[Dict[str, Any]]] = None,
 ) -> float:
     """Render a handwritten chord symbol (<harm>) above the staff, preserving musical case."""
     if not text:
@@ -1999,6 +2085,9 @@ def _draw_harmony_symbol(
         italic=False,
         bold=True,
         preserve_case=True,
+        sp=sp,
+        prose_boxes=prose_boxes,
+        prose_class="chord_symbol",
     )
 
 
@@ -2013,6 +2102,7 @@ def _draw_rehearsal_mark(
     ink_rgb: Any,
     style: Dict[str, Any],
     np_rng: np.random.Generator,
+    prose_boxes: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Render a handwritten rehearsal mark (<reh>) with box, circle, or plain letter enclosure."""
     if not text:
@@ -2047,6 +2137,9 @@ def _draw_rehearsal_mark(
         np_rng,
         italic=False,
         bold=True,
+        sp=sp,
+        prose_boxes=prose_boxes,
+        prose_class="rehearsal_mark",
     )
     w_box = max(sp * 1.15, tx1 - tx0)
     cx = tx0 + 0.5 * w_box
@@ -2252,6 +2345,7 @@ def _draw_page_furniture(
     style: Dict[str, Any],
     np_rng: np.random.Generator,
     ink_rgb: Optional[Any] = None,
+    prose_boxes: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Draw optional top-margin title header, composer/folio metadata, and part labels."""
     mode = str(style.get("page_furniture_mode") or "none").strip().lower()
@@ -2271,35 +2365,35 @@ def _draw_page_furniture(
         sz = sp0 * 2.1
         est_w = len(t_up) * sz * 0.56
         tx = max(page_w * 0.08, 0.5 * (page_w - est_w))
-        end_x = _draw_handwritten_text(canvas, stroke_engine, t_up, tx, top_y, sz, ink_rgb, style, np_rng, bold=True, sp=sp0)
+        end_x = _draw_handwritten_text(canvas, stroke_engine, t_up, tx, top_y, sz, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
         _ul_bow = float(np_rng.uniform(-0.10, 0.10)) * sp0 if float(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0) > 1e-4 else 0.0
         stroke_engine.draw_calligraphic_polyline(
             canvas, np.array([[tx, top_y + sp0 * 0.45], [0.5 * (tx + end_x), top_y + sp0 * 0.42 + _ul_bow], [end_x, top_y + sp0 * 0.40]], dtype=np.float64),
             ink_rgb, max(1.8, sp0 * 0.22), style, kind="annotation",
         )
-        _draw_handwritten_text(canvas, stroke_engine, "MEDIUM SWING", page_w * 0.74, top_y + sp0 * 1.4, sp0 * 0.95, ink_rgb, style, np_rng, bold=True, sp=sp0)
+        _draw_handwritten_text(canvas, stroke_engine, "MEDIUM SWING", page_w * 0.74, top_y + sp0 * 1.4, sp0 * 0.95, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="tempo_marking")
     elif mode == "baroque_archival_folio":
         sz = sp0 * float(np_rng.uniform(1.45, 1.85))
         est_w = len(title) * sz * 0.52
         tx = max(page_w * 0.10, 0.5 * (page_w - est_w) + float(np_rng.uniform(-0.04, 0.04)) * page_w)
         ty = top_y + float(np_rng.uniform(-0.35, 0.35)) * sp0
-        _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True, sp=sp0)
+        _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
         fol_num = int(np_rng.integers(1, 36))
         fol_side = "r" if float(np_rng.random()) < 0.5 else "v"
-        _draw_handwritten_text(canvas, stroke_engine, f"fol. {fol_num}{fol_side}", page_w * float(np_rng.uniform(0.83, 0.89)), ty - sp0 * 0.2, sp0 * 0.95, ink_rgb, style, np_rng, italic=True, sp=sp0)
+        _draw_handwritten_text(canvas, stroke_engine, f"fol. {fol_num}{fol_side}", page_w * float(np_rng.uniform(0.83, 0.89)), ty - sp0 * 0.2, sp0 * 0.95, ink_rgb, style, np_rng, italic=True, sp=sp0, prose_boxes=prose_boxes, prose_class="page_number")
     elif mode == "orchestral_conductor_part":
-        _draw_handwritten_text(canvas, stroke_engine, "FULL SCORE", page_w * 0.08, top_y, sp0 * 1.4, ink_rgb, style, np_rng, bold=True, sp=sp0)
-        _draw_handwritten_text(canvas, stroke_engine, title, page_w * 0.36, top_y, sp0 * 1.5, ink_rgb, style, np_rng, bold=True, sp=sp0)
-        _draw_handwritten_text(canvas, stroke_engine, str(int(np_rng.integers(1, 24))), page_w * 0.90, top_y, sp0 * 1.2, ink_rgb, style, np_rng, bold=True, sp=sp0)
+        _draw_handwritten_text(canvas, stroke_engine, "FULL SCORE", page_w * 0.08, top_y, sp0 * 1.4, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="part_label")
+        _draw_handwritten_text(canvas, stroke_engine, title, page_w * 0.36, top_y, sp0 * 1.5, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
+        _draw_handwritten_text(canvas, stroke_engine, str(int(np_rng.integers(1, 24))), page_w * 0.90, top_y, sp0 * 1.2, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="page_number")
     elif mode == "student_homework_sheet":
-        _draw_handwritten_text(canvas, stroke_engine, "Ex. 4", page_w * 0.11, top_y, sp0 * 1.35, ink_rgb, style, np_rng, sp=sp0)
-        _draw_handwritten_text(canvas, stroke_engine, "10/14", page_w * 0.84, top_y, sp0 * 1.15, ink_rgb, style, np_rng, sp=sp0)
+        _draw_handwritten_text(canvas, stroke_engine, "Ex. 4", page_w * 0.11, top_y, sp0 * 1.35, ink_rgb, style, np_rng, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
+        _draw_handwritten_text(canvas, stroke_engine, "10/14", page_w * 0.84, top_y, sp0 * 1.15, ink_rgb, style, np_rng, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit")
     elif mode == "classical_fair_copy_header":
         sz = sp0 * float(np_rng.uniform(1.55, 1.95))
         est_w = len(title) * sz * 0.52
         tx = max(page_w * 0.09, 0.5 * (page_w - est_w) + float(np_rng.uniform(-0.04, 0.04)) * page_w)
         ty = top_y + float(np_rng.uniform(-0.35, 0.35)) * sp0
-        end_x = _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True, sp=sp0)
+        end_x = _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
         _ac_hd = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
         for dy in (0.35 * sp0, 0.58 * sp0):
             _hd_bow = float(np_rng.uniform(-0.14, 0.14)) * sp0 * _ac_hd if _ac_hd > 1e-4 else 0.0
@@ -2309,11 +2403,11 @@ def _draw_page_furniture(
                 ink_rgb, max(0.85, sp0 * 0.09), style, kind="annotation",
             )
         op_lbl = f"Op. {int(np_rng.integers(1, 88))}" if float(np_rng.random()) < 0.6 else f"No. {int(np_rng.integers(1, 24))}"
-        _draw_handwritten_text(canvas, stroke_engine, op_lbl, page_w * float(np_rng.uniform(0.81, 0.87)), ty + sp0 * 1.1, sp0 * 1.0, ink_rgb, style, np_rng, italic=True, sp=sp0)
+        _draw_handwritten_text(canvas, stroke_engine, op_lbl, page_w * float(np_rng.uniform(0.81, 0.87)), ty + sp0 * 1.1, sp0 * 1.0, ink_rgb, style, np_rng, italic=True, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit")
     elif mode == "minimal_running_folio":
         pg_num = int(np_rng.integers(1, 64))
         fx = float(np_rng.uniform(0.44, 0.52)) if float(np_rng.random()) < 0.65 else float(np_rng.uniform(0.84, 0.90))
-        _draw_handwritten_text(canvas, stroke_engine, f"- {pg_num} -", page_w * fx, top_y + float(np_rng.uniform(-0.3, 0.3)) * sp0, sp0 * 1.05, ink_rgb, style, np_rng, sp=sp0)
+        _draw_handwritten_text(canvas, stroke_engine, f"- {pg_num} -", page_w * fx, top_y + float(np_rng.uniform(-0.3, 0.3)) * sp0, sp0 * 1.05, ink_rgb, style, np_rng, sp=sp0, prose_boxes=prose_boxes, prose_class="page_number")
 
 
 # ---------------------------------------------------------------------------
@@ -2889,6 +2983,7 @@ def render_score_handwritten(
     bottom_blank_staves: Optional[int] = None,
     omit_continuation_clefs_keys: bool = False,
     allow_decorative_overlays: bool = False,
+    scanner_mtf_profile: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -3093,7 +3188,8 @@ def render_score_handwritten(
 
     # 3. Compute page systems & curved staff lines
     systems = layout_score_pages(score, page_w=page_w, page_h=page_h, style=style, rng=rng, max_parts=max_parts)
-    _draw_page_furniture(canvas, score, systems, style, np_rng, ink_rgb=ink_rgb)
+    prose_boxes: List[Dict[str, Any]] = []
+    _draw_page_furniture(canvas, score, systems, style, np_rng, ink_rgb=ink_rgb, prose_boxes=prose_boxes)
     gt_systems: List[Dict[str, Any]] = []
 
     # 18th/19th-century manuscript realism: optionally omit redundant opening clef & key signature
@@ -3290,6 +3386,10 @@ def render_score_handwritten(
                 "measure_end": sys_lay.measure_end,
                 "is_blank_prerule": sys_lay.is_blank_prerule,
                 "part_indices": sys_lay.part_indices if sys_lay.part_indices else [st.part_index for st in sys_lay.staves],
+                "bar_x_bounds": [
+                    [round(float(bx0_gt), 2), round(float(bx1_gt), 2)]
+                    for bx0_gt, bx1_gt in sys_lay.bar_x_bounds
+                ],
                 "staves": sys_gt_staves,
             }
         )
@@ -3430,6 +3530,8 @@ def render_score_handwritten(
                         _pn_rng,
                         italic=False,
                         sp=sp_pn,
+                        prose_boxes=prose_boxes,
+                        prose_class="part_label",
                     )
 
         # Precompute bounded per-staff barline stagger staff_bar_x[s_idx][rel_m]
@@ -3785,11 +3887,12 @@ def render_score_handwritten(
                         _draw_tempo_marking(
                             canvas, stroke_engine, glyph_variants, tmp.text, cx_rep - sp * 0.3, ty, sp,
                             ink_rgb, style, np_rng, italic=(tmp_pl == "below"), bold=(tmp_pl != "below"),
+                            prose_boxes=prose_boxes, prose_class="tempo_marking",
                         )
                     for harm in getattr(meas, "harmonies", []):
                         h_pl = getattr(harm, "placement", "above")
                         hy = float(y_fn_2(cx_rep, 2)) + sp * 3.35 if h_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 2.55
-                        _draw_harmony_symbol(canvas, stroke_engine, harm.text, cx_rep, hy, sp, ink_rgb, style, np_rng)
+                        _draw_harmony_symbol(canvas, stroke_engine, harm.text, cx_rep, hy, sp, ink_rgb, style, np_rng, prose_boxes=prose_boxes)
                         layer3_counts["harmonies"] += 1
                         if getattr(harm, "frame", None) is not None:
                             f_ybot = (hy + sp * 2.8) if h_pl == "below" else (hy - sp * 1.35)
@@ -4656,6 +4759,8 @@ def render_score_handwritten(
                                     np_rng,
                                     italic=False,
                                     sp=sp,
+                                    prose_boxes=prose_boxes,
+                                    prose_class="lyric_line",
                                 )
                                 _ly_verse_xy[verse_num] = (ex - sp * 0.45 + max(sp * 0.75, len(syll_txt) * sp * 0.48), ly_y)
                             # Lyric melisma extender line (<extend type="start|stop"/>)
@@ -4987,6 +5092,8 @@ def render_score_handwritten(
                             np_rng,
                             italic=(tmp_pl == "below"),
                             bold=(tmp_pl != "below"),
+                            prose_boxes=prose_boxes,
+                            prose_class="tempo_marking",
                         )
 
                     # Navigation Symbols (<segno/>, <coda/>)
@@ -5019,6 +5126,8 @@ def render_score_handwritten(
                             np_rng,
                             italic=True,
                             sp=sp,
+                            prose_boxes=prose_boxes,
+                            prose_class="part_label",
                         )
 
                     # Layer-3 Chord Symbols (<harm>) & optional Chord Frame (<frame>)
@@ -5026,7 +5135,7 @@ def render_score_handwritten(
                         hx = beat_to_x(harm.beat_offset)
                         h_pl = getattr(harm, "placement", "above")
                         hy = float(y_fn_2(hx, 2)) + sp * 3.35 if h_pl == "below" else float(y_fn_2(hx, -2)) - sp * 2.55
-                        _draw_harmony_symbol(canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng)
+                        _draw_harmony_symbol(canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng, prose_boxes=prose_boxes)
                         layer3_counts["harmonies"] += 1
                         if getattr(harm, "frame", None) is not None:
                             f_ybot = (hy + sp * 2.8) if h_pl == "below" else (hy - sp * 1.35)
@@ -5042,7 +5151,7 @@ def render_score_handwritten(
                         ry = float(y_fn_2(rx, 2)) + sp * 3.85 if r_pl == "below" else float(y_fn_2(rx, -2)) - sp * 2.65
                         _draw_rehearsal_mark(
                             canvas, stroke_engine, reh.text, getattr(reh, "enclosure", "rectangle"),
-                            rx, ry, sp, ink_rgb, style, np_rng,
+                            rx, ry, sp, ink_rgb, style, np_rng, prose_boxes=prose_boxes,
                         )
                         layer3_counts["rehearsals"] += 1
 
@@ -5092,6 +5201,9 @@ def render_score_handwritten(
                                 style,
                                 np_rng,
                                 italic=True,
+                                sp=sp,
+                                prose_boxes=prose_boxes,
+                                prose_class="expression_text",
                             )
                             layer3_counts["colla_parte"] += 1
 
@@ -5533,12 +5645,25 @@ def render_score_handwritten(
         )
 
     # 3b. Optional optical scanner MTF & reflectance-coupled ink-absorption micro-grain
+    eff_mtf_profile = str(
+        scanner_mtf_profile
+        or raw_style.get("scanner_mtf_profile")
+        or style.get("scanner_mtf_profile")
+        or "auto"
+    ).strip().lower()
     if not clean_paper and not is_tablet_stylus:
         mtf_rng = np.random.default_rng((int(seed) ^ 0x4D544631) & 0x7FFFFFFF)
         psf_cfg = style.get("optical_psf_sigma")
         is_hairline = bool(style.get("hairline_ink_mode"))
         if psf_cfg is not None:
             psf_sigma = float(psf_cfg)
+        elif eff_mtf_profile == "flatbed_archival_sharp":
+            # Crisp 300-600 DPI flatbed archival scanner MTF preserving 7px staff-space hairlines
+            psf_sigma = float(mtf_rng.uniform(0.22, 0.36))
+        elif eff_mtf_profile == "library_overhead":
+            psf_sigma = float(mtf_rng.uniform(0.42, 0.64))
+        elif eff_mtf_profile == "phone_soft":
+            psf_sigma = float(mtf_rng.uniform(0.68, 1.05))
         elif is_hairline:
             psf_sigma = float(mtf_rng.uniform(0.42, 0.70))
         else:
@@ -5546,6 +5671,12 @@ def render_score_handwritten(
         grain_cfg = style.get("optical_sensor_grain")
         if grain_cfg is not None:
             sensor_grain = float(grain_cfg)
+        elif eff_mtf_profile == "flatbed_archival_sharp":
+            sensor_grain = float(mtf_rng.uniform(0.0045, 0.0105))
+        elif eff_mtf_profile == "library_overhead":
+            sensor_grain = float(mtf_rng.uniform(0.0100, 0.0180))
+        elif eff_mtf_profile == "phone_soft":
+            sensor_grain = float(mtf_rng.uniform(0.0140, 0.0240))
         else:
             # Multi-scanner sensor grain distribution (clean flatbed / mid library / grainy archival)
             u_gmix = float(mtf_rng.random())
@@ -5572,6 +5703,8 @@ def render_score_handwritten(
         cb_cfg = style.get("optical_capillary_bleed")
         if cb_cfg is not None:
             cap_bleed = float(np.clip(cb_cfg, 0.0, 0.55))
+        elif eff_mtf_profile == "flatbed_archival_sharp":
+            cap_bleed = float(mtf_rng.uniform(0.04, 0.09))
         else:
             is_modern = str(style.get("era", "")) == "modern_20c_21c" or bool(style.get("modern_preset"))
             cap_bleed = float(mtf_rng.uniform(0.08, 0.16)) if is_modern else float(mtf_rng.uniform(0.10, 0.18))
@@ -5584,6 +5717,15 @@ def render_score_handwritten(
                 laid_wire_amp=laid_wire_amp,
                 capillary_bleed=cap_bleed,
             )
+        if eff_mtf_profile == "flatbed_archival_sharp" and canvas.buf.shape[0] >= 5 and canvas.buf.shape[1] >= 5:
+            # Gentle flatbed CCD edge-acutance restoration without halo ringing
+            sharp_amt = float(mtf_rng.uniform(0.14, 0.22))
+            blurred = canvas.buf.copy()
+            k_usm = np.array([0.12, 0.22, 0.32, 0.22, 0.12], dtype=np.float32)
+            _separable_conv_rgb_inplace(blurred, k_usm, k_usm)
+            canvas.buf += np.float32(sharp_amt) * (canvas.buf - blurred)
+            np.clip(canvas.buf, 0.0, 1.0, out=canvas.buf)
+            del blurred
 
     # Round 29 (Historical-ONLY): gentle dark-ink contrast stretch (deepens sub-paper ink & stroke edges
     # to lift grad_mag_q75 / gabor_s0_o2_mean / color_g_q10 while leaving paper luminance 100% untouched)
@@ -5681,6 +5823,7 @@ def render_score_handwritten(
         "archival_layout_profile": style.get("archival_layout_profile"),
         "hairline_ink_mode": style.get("hairline_ink_mode"),
         "scanner_border_mode": style.get("scanner_border_mode", "none"),
+        "scanner_mtf_profile": eff_mtf_profile,
         "n_blank_prerule_staves": sum(len(s.staves) for s in systems if s.is_blank_prerule),
         "verso_bleed_alpha": verso_bleed_val,
         "omit_cont_header_prob": float(eff_omit_cont_prob),
@@ -5689,6 +5832,7 @@ def render_score_handwritten(
         "l3_script_style": l3_script_style_val,
         "layer3_counts": layer3_counts,
         "style_metadata": style_metadata,
+        "prose_boxes": prose_boxes,
         "systems": gt_systems,
     }
     if manuscript_marks_log:
