@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 from PIL import Image
 
-from . import _substrate_cal, expressive_glyphs, glyph_variants, layout_quirks, manuscript_marks, profile_resolver, stroke_engine, styles
+from . import _substrate_cal, catalog, expressive_glyphs, glyph_variants, layout_quirks, manuscript_marks, profile_resolver, stroke_engine, styles
 from .musescore_compat import (
     NoteEvent,
     ParsedScore,
@@ -2959,6 +2959,152 @@ def _apply_optical_scanner_mtf(
         np.clip(buf, np.float32(0.0), np.float32(1.0), out=buf)
 
 
+VALID_SUBSTRATE_MODES: Tuple[str, ...] = ("standalone", "clean_for_degrade")
+
+
+def _detect_surface_mode(style: Dict[str, Any], is_tablet_stylus: bool) -> str:
+    """Detect handoff surface mode: 'paper', 'tablet_light', or 'tablet_dark'."""
+    if not is_tablet_stylus:
+        return "paper"
+    sub = str(style.get("substrate") or "").strip().lower()
+    if sub == "tablet_dark":
+        return "tablet_dark"
+    rgb = style.get("paper_rgb")
+    if isinstance(rgb, (list, tuple)) and len(rgb) >= 3:
+        try:
+            r, g, b = float(rgb[0]), float(rgb[1]), float(rgb[2])
+            if max(r, g, b) > 1.5:
+                r, g, b = r / 255.0, g / 255.0, b / 255.0
+            if (0.299 * r + 0.587 * g + 0.114 * b) < 0.35:
+                return "tablet_dark"
+        except (TypeError, ValueError):
+            pass
+    return "tablet_light"
+
+
+def _resolve_handoff_era(style: Dict[str, Any], eff_hist_era: bool, eff_hist_clean: bool) -> str:
+    """Resolve compact canonical era string ('18c', '19c', '20c_21c') for handoff_meta."""
+    for raw_val in (style.get("subera"), style.get("era_bucket"), style.get("era")):
+        if not raw_val:
+            continue
+        tok = str(raw_val).strip().lower()
+        if tok in ("historical_le18c", "<=18c", "18c", "renaissance", "baroque", "classical"):
+            return "18c"
+        if tok in (
+            "historical_19c",
+            "19c",
+            "romantic",
+            "early_romantic",
+            "late_romantic",
+            "late_romantic_impressionist",
+            "impressionist",
+            "classical_romantic",
+        ):
+            return "19c"
+        if tok in (
+            "modern_20c_21c",
+            "early_20c_1900_1959",
+            "contemporary_1960_2026",
+            "20c_21c",
+            "modern",
+            "modernist",
+            "mid_century",
+            "contemporary",
+        ):
+            return "20c_21c"
+    classified = catalog.classify_era(style)
+    if classified in ("renaissance", "baroque", "classical"):
+        return "18c"
+    if classified in ("romantic", "impressionist"):
+        return "19c"
+    if eff_hist_era or eff_hist_clean:
+        return "19c"
+    return "20c_21c"
+
+
+def _suggest_degrade_profile(
+    style: Dict[str, Any],
+    *,
+    surface_mode: str,
+    resolved_era: str,
+    eff_hist_era: bool,
+    eff_hist_clean: bool,
+    eff_dense_archival: bool,
+    eff_sepia_mode: Optional[str],
+    requested_mtf: str,
+) -> str:
+    """Suggest downstream `doc-photo-degrade` profile from era/style/surface metadata."""
+    if surface_mode in ("tablet_light", "tablet_dark"):
+        return "tablet-screen"
+    if requested_mtf == "library_overhead" or str(style.get("scanner_border_mode") or "none").strip().lower() == "asymmetric_dark":
+        return "library-overhead"
+    if requested_mtf == "phone_soft":
+        return "phone-photo"
+    if eff_dense_archival or eff_hist_era or eff_hist_clean or resolved_era == "18c" or eff_sepia_mode is not None:
+        return "archival-flatbed-scan"
+    if resolved_era == "19c":
+        if str(style.get("paper_binding_mode") or "none").strip().lower() == "book_gutter_shadow_left":
+            return "library-overhead"
+        return "archival-flatbed-scan"
+    impl = stroke_engine._infer_implement(style)
+    grid_mode = str(style.get("paper_background_grid") or "none").strip().lower()
+    if impl in ("ballpoint", "marker") or grid_mode in ("notebook_ruled", "yellow_legal_pad", "grid_quad"):
+        return "phone-photo"
+    return "sheet-music"
+
+
+def _compute_safe_content_bbox_and_margins(
+    systems: Sequence[SystemLayout],
+    prose_boxes: Sequence[Dict[str, Any]],
+    page_w: int,
+    page_h: int,
+) -> Tuple[List[float], Dict[str, float]]:
+    """Compute `[x0, y0, x1, y1]` enclosing all active systems + prose boxes and page margins."""
+    x0 = float("inf")
+    y0 = float("inf")
+    x1 = float("-inf")
+    y1 = float("-inf")
+
+    for sys_lay in systems:
+        if sys_lay.is_blank_prerule:
+            continue
+        for st_lay in sys_lay.staves:
+            sp = float(st_lay.sp)
+            x0 = min(x0, float(st_lay.x_left) - 2.0 * sp)
+            x1 = max(x1, float(st_lay.x_right) + 1.0 * sp)
+            y0 = min(y0, float(st_lay.y_center) - 3.5 * sp)
+            y1 = max(y1, float(st_lay.y_center) + 3.5 * sp)
+
+    for pb in prose_boxes:
+        try:
+            x0 = min(x0, float(pb["x0"]))
+            y0 = min(y0, float(pb["y0"]))
+            x1 = max(x1, float(pb["x1"]))
+            y1 = max(y1, float(pb["y1"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+
+    fw = float(page_w)
+    fh = float(page_h)
+    if not (math.isfinite(x0) and math.isfinite(y0) and math.isfinite(x1) and math.isfinite(y1)):
+        bbox = [0.0, 0.0, round(fw, 2), round(fh, 2)]
+        margins = {"left": 0.0, "right": 0.0, "top": 0.0, "bottom": 0.0}
+        return bbox, margins
+
+    bx0 = round(float(np.clip(x0, 0.0, fw)), 2)
+    by0 = round(float(np.clip(y0, 0.0, fh)), 2)
+    bx1 = round(float(np.clip(x1, bx0, fw)), 2)
+    by1 = round(float(np.clip(y1, by0, fh)), 2)
+    bbox = [bx0, by0, bx1, by1]
+    margins = {
+        "left": round(max(0.0, bx0), 2),
+        "right": round(max(0.0, fw - bx1), 2),
+        "top": round(max(0.0, by0), 2),
+        "bottom": round(max(0.0, fh - by1), 2),
+    }
+    return bbox, margins
+
+
 def render_score_handwritten(
     score_path: Union[str, Path],
     style_name: Union[str, Dict[str, Any]],
@@ -2984,6 +3130,7 @@ def render_score_handwritten(
     omit_continuation_clefs_keys: bool = False,
     allow_decorative_overlays: bool = False,
     scanner_mtf_profile: Optional[str] = None,
+    substrate_mode: str = "standalone",
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -2997,6 +3144,13 @@ def render_score_handwritten(
     enforces solid filled noteheads and high ink-to-staff contrast with lighter warm-brown rastrum
     staves, 1-3 unused pre-ruled staves, tighter 5-8 measures/system density, and archival paper.
     """
+    eff_substrate_mode = str(substrate_mode or "standalone").strip().lower()
+    if eff_substrate_mode not in VALID_SUBSTRATE_MODES:
+        raise ValueError(
+            f"substrate_mode must be one of {VALID_SUBSTRATE_MODES}, got {substrate_mode!r}"
+        )
+    is_clean_for_degrade = eff_substrate_mode == "clean_for_degrade"
+
     score = parse_score(score_path)
     raw_style = styles.get_style(style_name) if hasattr(styles, "get_style") else styles.SCRIBE_STYLES[style_name]
     display_style_name = style_name if isinstance(style_name, str) else str(raw_style.get("name", "custom_style"))
@@ -3119,17 +3273,30 @@ def render_score_handwritten(
 
     # 1 & 2. Manuscript paper background + StrokeCanvas initialization
     is_tablet_stylus = bool(style.get("is_tablet_stylus", False))
+    surface_mode = _detect_surface_mode(style, is_tablet_stylus=is_tablet_stylus)
     use_non_periodic_tile = bool(style.get("non_periodic_tile", True))
     if "font_seed" not in style or style.get("font_seed") is None:
         style["font_seed"] = int(seed)
-    if clean_paper or is_tablet_stylus:
+    if clean_paper or is_tablet_stylus or is_clean_for_degrade:
+        if clean_paper:
+            canvas_bg_rgb = (1.0, 1.0, 1.0)
+        elif is_clean_for_degrade:
+            canvas_bg_rgb = paper_rgb if surface_mode == "tablet_dark" else (1.0, 1.0, 1.0)
+        else:
+            canvas_bg_rgb = paper_rgb
         canvas = stroke_engine.StrokeCanvas(
             width=page_w,
             height=page_h,
-            bg_rgb=(1.0, 1.0, 1.0) if clean_paper else paper_rgb,
+            bg_rgb=canvas_bg_rgb,
             rng=np_rng,
             non_periodic_tile=use_non_periodic_tile,
         )
+        if is_clean_for_degrade and not clean_paper:
+            # Keep scribe/stationery pre-ruled music frames and quill ink-spatter specks
+            # in hw-score-sim while offloading paper aging/foxing/bindings/scanner-bed to doc-photo-degrade.
+            layout_quirks.apply_pre_ruled_music_frame(canvas.buf, style, ink_rgb)
+            if not is_tablet_stylus:
+                layout_quirks.apply_ink_spatter_specks(canvas.buf, style, ink_rgb, np_rng)
     else:
         paper_arr = layout_quirks.make_manuscript_paper(page_w, page_h, style, np_rng)
         if isinstance(paper_arr, Image.Image):
@@ -3150,8 +3317,8 @@ def render_score_handwritten(
         if canvas.buf is not paper_f32 and hasattr(canvas, "buf") and canvas.buf.shape == paper_f32.shape:
             canvas.buf[:] = paper_f32
 
-    # 2b. Pre-ink living-manuscript layers (mirrored verso bleed, fold crease, foxing clusters)
-    # Skipped on clean_paper AND digital tablet stylus pages (no physical paper foxing/folds/stains).
+    # 2b. Pre-ink living-manuscript layers (fold crease, foxing clusters)
+    # Skipped on clean_paper, clean_for_degrade, AND digital tablet stylus pages.
     manuscript_marks_log: List[Dict[str, Any]] = []
     layer3_counts: Dict[str, int] = {
         "harmonies": 0,
@@ -3164,7 +3331,7 @@ def render_score_handwritten(
         "right_staff_overhang": 0,
         "iron_gall_corrosion": 0,
     }
-    if not clean_paper and not is_tablet_stylus:
+    if not clean_paper and not is_tablet_stylus and not is_clean_for_degrade:
         manuscript_marks.apply_pre_ink_manuscript_layers(canvas, style, np_rng, manuscript_marks_log)
 
     # Hoist page-invariant ductus & beam parameters out of measure/note loops.
@@ -5618,6 +5785,7 @@ def render_score_handwritten(
         rng=np_rng,
         marks_out=manuscript_marks_log,
         clean_paper=clean_paper,
+        skip_paper_wear=is_clean_for_degrade,
         allow_non_gt_text=bool(style.get("allow_non_gt_text", False)),
     )
 
@@ -5639,19 +5807,20 @@ def render_score_handwritten(
         layout_quirks.draw_margin_annotations(canvas, style, np_rng, staff_ys=staff_ys, sp=avg_sp)
 
     # 3a2. Optional archival iron-gall corrosion halos & micro-pinholes (<=10% archival cap, §3.2)
-    if not clean_paper and not is_tablet_stylus:
+    if not clean_paper and not is_tablet_stylus and not is_clean_for_degrade:
         layer3_counts["iron_gall_corrosion"] = layout_quirks.apply_iron_gall_corrosion_pinholes(
             canvas, style, np_rng
         )
 
     # 3b. Optional optical scanner MTF & reflectance-coupled ink-absorption micro-grain
-    eff_mtf_profile = str(
+    requested_mtf_profile = str(
         scanner_mtf_profile
         or raw_style.get("scanner_mtf_profile")
         or style.get("scanner_mtf_profile")
         or "auto"
     ).strip().lower()
-    if not clean_paper and not is_tablet_stylus:
+    eff_mtf_profile = "none" if is_clean_for_degrade else requested_mtf_profile
+    if not clean_paper and not is_tablet_stylus and not is_clean_for_degrade and eff_mtf_profile != "none":
         mtf_rng = np.random.default_rng((int(seed) ^ 0x4D544631) & 0x7FFFFFFF)
         psf_cfg = style.get("optical_psf_sigma")
         is_hairline = bool(style.get("hairline_ink_mode"))
@@ -5806,6 +5975,30 @@ def render_score_handwritten(
     }
     style_metadata = {k: v for k, v in style_metadata.items() if v is not None}
 
+    resolved_handoff_era = _resolve_handoff_era(style, eff_hist_era=eff_hist_era, eff_hist_clean=eff_hist_clean)
+    suggested_profile = _suggest_degrade_profile(
+        style,
+        surface_mode=surface_mode,
+        resolved_era=resolved_handoff_era,
+        eff_hist_era=eff_hist_era,
+        eff_hist_clean=eff_hist_clean,
+        eff_dense_archival=eff_dense_archival,
+        eff_sepia_mode=eff_sepia_mode,
+        requested_mtf=requested_mtf_profile,
+    )
+    safe_content_bbox, margin_clearance_px = _compute_safe_content_bbox_and_margins(
+        systems, prose_boxes, page_w=page_w, page_h=page_h
+    )
+    handoff_meta: Dict[str, Any] = {
+        "substrate_mode": eff_substrate_mode,
+        "surface_mode": surface_mode,
+        "suggested_profile": suggested_profile,
+        "era": resolved_handoff_era,
+        "safe_content_bbox": safe_content_bbox,
+        "margin_clearance_px": margin_clearance_px,
+        "ink_defects_baked": True,
+    }
+
     gt_payload: Dict[str, Any] = {
         "score_title": score.title,
         "source_path": str(score_path),
@@ -5814,6 +6007,7 @@ def render_score_handwritten(
         "page_w": page_w,
         "page_h": page_h,
         "clean_paper": bool(clean_paper),
+        "substrate_mode": eff_substrate_mode,
         "historical_clean": bool(eff_hist_clean),
         "historical_era": bool(eff_hist_era),
         "era": str(style.get("era") or ""),
@@ -5832,6 +6026,7 @@ def render_score_handwritten(
         "l3_script_style": l3_script_style_val,
         "layer3_counts": layer3_counts,
         "style_metadata": style_metadata,
+        "handoff_meta": handoff_meta,
         "prose_boxes": prose_boxes,
         "systems": gt_systems,
     }

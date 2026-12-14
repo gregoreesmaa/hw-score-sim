@@ -105,6 +105,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Render pure handwritten ink on flat white paper, skipping paper aging/textures and wet-ink/wear accidents",
     )
     parser.add_argument(
+        "--substrate-mode",
+        choices=("standalone", "clean_for_degrade"),
+        default="standalone",
+        help="Substrate pipeline mode: 'standalone' (full paper + scanner MTF) or 'clean_for_degrade' (clean Beer-Lambert ink master with pen defects baked in for downstream doc-photo-degrade)",
+    )
+    parser.add_argument(
         "--historical-clean",
         action="store_true",
         help="Curated historical manuscript mode: quarantine broken/cartoonish styles & modern clutter, enforce solid noteheads, <=5 deg shear, warm pre-ruled rastrum staves, and 5-8 bars/system",
@@ -308,6 +314,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 ink_contrast_mode=ink_contrast_arg,
                 scanner_border_mode=border_mode_arg,
                 bottom_blank_staves=args.bottom_blank_staves,
+                substrate_mode=args.substrate_mode,
             )
         except KeyError:
             all_known = styles.list_styles()

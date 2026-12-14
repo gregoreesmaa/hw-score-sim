@@ -715,6 +715,7 @@ def render_sample(
     scanner_margin_frac: Optional[float] = None,
     omit_continuation_clefs_keys: bool = False,
     allow_decorative_overlays: bool = False,
+    substrate_mode: str = "standalone",
     tmp_dir: Optional[Union[str, Path]] = None,
     license_id: str = "CC0-1.0",
     capture: str = "clean",
@@ -790,6 +791,7 @@ def render_sample(
             scanner_margin_frac=scanner_margin_frac,
             omit_continuation_clefs_keys=bool(omit_continuation_clefs_keys),
             allow_decorative_overlays=bool(allow_decorative_overlays),
+            substrate_mode=str(substrate_mode),
         )
 
         # Load PIL image cleanly into memory before temp directory cleanup
@@ -931,6 +933,8 @@ def render_sample(
         meta["manuscript_marks"] = raw_gt["manuscript_marks"]
     if "manuscript_summary" in raw_gt:
         meta["manuscript_summary"] = raw_gt["manuscript_summary"]
+    if "handoff_meta" in raw_gt:
+        meta["handoff_meta"] = raw_gt["handoff_meta"]
     meta["hw_meta"] = build_hw_meta(meta, effective_style)
     meta["canonical_row"] = to_canonical_row(
         meta,

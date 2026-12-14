@@ -609,27 +609,7 @@ def make_manuscript_paper(
         img[:, :, 0] -= s_noise * 0.4
         img[:, :, 2] += s_noise * 0.8
 
-    border_mode = str(style.get("paper_border_mode") or "none").strip().lower()
-    if border_mode in ("single_rule_frame", "double_engraved_frame"):
-        bx0 = max(12, int(round(width * 0.032)))
-        bx1 = min(width - 12, int(round(width * 0.968)))
-        by0 = max(12, int(round(height * 0.028)))
-        by1 = min(height - 12, int(round(height * 0.972)))
-        frame_rgb = ink_rgb * np.float32(0.65) + np.float32(0.25)
-        img[by0 : by0 + 2, bx0:bx1, :] = img[by0 : by0 + 2, bx0:bx1, :] * 0.45 + frame_rgb * 0.55
-        img[by1 - 2 : by1, bx0:bx1, :] = img[by1 - 2 : by1, bx0:bx1, :] * 0.45 + frame_rgb * 0.55
-        img[by0:by1, bx0 : bx0 + 2, :] = img[by0:by1, bx0 : bx0 + 2, :] * 0.45 + frame_rgb * 0.55
-        img[by0:by1, bx1 - 2 : bx1, :] = img[by0:by1, bx1 - 2 : bx1, :] * 0.45 + frame_rgb * 0.55
-        if border_mode == "double_engraved_frame":
-            pad = 7
-            img[by0 + pad : by0 + pad + 1, bx0 + pad : bx1 - pad, :] = img[by0 + pad : by0 + pad + 1, bx0 + pad : bx1 - pad, :] * 0.55 + frame_rgb * 0.45
-            img[by1 - pad - 1 : by1 - pad, bx0 + pad : bx1 - pad, :] = img[by1 - pad - 1 : by1 - pad, bx0 + pad : bx1 - pad, :] * 0.55 + frame_rgb * 0.45
-            img[by0 + pad : by1 - pad, bx0 + pad : bx0 + pad + 1, :] = img[by0 + pad : by1 - pad, bx0 + pad : bx0 + pad + 1, :] * 0.55 + frame_rgb * 0.45
-            img[by0 + pad : by1 - pad, bx1 - pad - 1 : bx1 - pad, :] = img[by0 + pad : by1 - pad, bx1 - pad - 1 : bx1 - pad, :] * 0.55 + frame_rgb * 0.45
-    elif border_mode == "pre_ruled_header_box":
-        hy = max(24, int(round(height * 0.095)))
-        hx0, hx1 = int(width * 0.05), int(width * 0.95)
-        img[hy : hy + 2, hx0:hx1, :] = img[hy : hy + 2, hx0:hx1, :] * 0.65 + ink_rgb * 0.35
+    apply_pre_ruled_music_frame(img, style, ink_rgb)
 
     binding_mode = str(style.get("paper_binding_mode") or "none").strip().lower()
     if binding_mode in ("three_hole_punch", "two_hole_euro"):
@@ -872,28 +852,86 @@ def make_manuscript_paper(
             img += (cotton_tooth * np.float32(tooth_amp))[:, :, None]
 
     # 12. Optional subtle quill/pen-lift micro ink-spatter specks (1-2.5 px, <=0.015% area, GT-safe)
-    n_spatter = int(np.clip(style.get("ink_spatter_specks", 0) or 0, 0, 200))
-    if n_spatter > 0 and height >= 64 and width >= 64:
-        yy_s, xx_s = np.ogrid[:height, :width]
-        for _ in range(n_spatter):
-            cy = float(rng.uniform(height * 0.04, height * 0.96))
-            cx = float(rng.uniform(width * 0.04, width * 0.96))
-            rad = float(rng.uniform(0.65, 1.85))
-            alpha_s = float(rng.uniform(0.32, 0.78))
-            y0 = max(0, int(cy - rad - 1.5))
-            y1 = min(height, int(cy + rad + 2.0))
-            x0 = max(0, int(cx - rad - 1.5))
-            x1 = min(width, int(cx + rad + 2.0))
-            if y1 <= y0 or x1 <= x0:
-                continue
-            d2 = (yy_s[y0:y1, :] - cy) ** 2 + (xx_s[:, x0:x1] - cx) ** 2
-            mask = np.clip(1.0 - d2 / (rad * rad + 1e-6), 0.0, 1.0).astype(np.float32) * np.float32(alpha_s)
-            img[y0:y1, x0:x1, :] = (
-                img[y0:y1, x0:x1, :] * (np.float32(1.0) - mask[:, :, None])
-                + ink_rgb[None, None, :] * mask[:, :, None]
-            )
+    apply_ink_spatter_specks(img, style, ink_rgb, rng)
 
     return np.clip(img, 0.0, 1.0).astype(np.float32, copy=False)
+
+
+def apply_pre_ruled_music_frame(
+    img: np.ndarray,
+    style: dict[str, Any],
+    ink_rgb: Sequence[float] | np.ndarray,
+) -> None:
+    """Draw pre-ruled music-paper border frames (`single_rule_frame`, `double_engraved_frame`, `pre_ruled_header_box`).
+
+    Operates in-place on a float32 `(H, W, 3)` buffer. Shared by both `make_manuscript_paper`
+    (`standalone`) and `clean_for_degrade` so scribe/stationery pre-ruled music frames stay in `hw-score-sim`.
+    """
+    border_mode = str(style.get("paper_border_mode") or "none").strip().lower()
+    if border_mode not in ("single_rule_frame", "double_engraved_frame", "pre_ruled_header_box"):
+        return
+    height, width = int(img.shape[0]), int(img.shape[1])
+    ink_arr = np.asarray(ink_rgb, dtype=np.float32).reshape(3)
+    if float(np.max(ink_arr)) > 1.0:
+        ink_arr = ink_arr / np.float32(255.0)
+    if border_mode in ("single_rule_frame", "double_engraved_frame"):
+        bx0 = max(12, int(round(width * 0.032)))
+        bx1 = min(width - 12, int(round(width * 0.968)))
+        by0 = max(12, int(round(height * 0.028)))
+        by1 = min(height - 12, int(round(height * 0.972)))
+        frame_rgb = ink_arr * np.float32(0.65) + np.float32(0.25)
+        img[by0 : by0 + 2, bx0:bx1, :] = img[by0 : by0 + 2, bx0:bx1, :] * 0.45 + frame_rgb * 0.55
+        img[by1 - 2 : by1, bx0:bx1, :] = img[by1 - 2 : by1, bx0:bx1, :] * 0.45 + frame_rgb * 0.55
+        img[by0:by1, bx0 : bx0 + 2, :] = img[by0:by1, bx0 : bx0 + 2, :] * 0.45 + frame_rgb * 0.55
+        img[by0:by1, bx1 - 2 : bx1, :] = img[by0:by1, bx1 - 2 : bx1, :] * 0.45 + frame_rgb * 0.55
+        if border_mode == "double_engraved_frame":
+            pad = 7
+            img[by0 + pad : by0 + pad + 1, bx0 + pad : bx1 - pad, :] = img[by0 + pad : by0 + pad + 1, bx0 + pad : bx1 - pad, :] * 0.55 + frame_rgb * 0.45
+            img[by1 - pad - 1 : by1 - pad, bx0 + pad : bx1 - pad, :] = img[by1 - pad - 1 : by1 - pad, bx0 + pad : bx1 - pad, :] * 0.55 + frame_rgb * 0.45
+            img[by0 + pad : by1 - pad, bx0 + pad : bx0 + pad + 1, :] = img[by0 + pad : by1 - pad, bx0 + pad : bx0 + pad + 1, :] * 0.55 + frame_rgb * 0.45
+            img[by0 + pad : by1 - pad, bx1 - pad - 1 : bx1 - pad, :] = img[by0 + pad : by1 - pad, bx1 - pad - 1 : bx1 - pad, :] * 0.55 + frame_rgb * 0.45
+    elif border_mode == "pre_ruled_header_box":
+        hy = max(24, int(round(height * 0.095)))
+        hx0, hx1 = int(width * 0.05), int(width * 0.95)
+        img[hy : hy + 2, hx0:hx1, :] = img[hy : hy + 2, hx0:hx1, :] * 0.65 + ink_arr * 0.35
+
+
+def apply_ink_spatter_specks(
+    img: np.ndarray,
+    style: dict[str, Any],
+    ink_rgb: Sequence[float] | np.ndarray,
+    rng: np.random.Generator,
+) -> None:
+    """Apply subtle quill/pen-lift micro ink-spatter specks in-place on a float32 `(H, W, 3)` buffer.
+
+    Shared by both `make_manuscript_paper` (`standalone`) and `clean_for_degrade` so scribe-time
+    pen/quill ink spatter stays 100% in `hw-score-sim`.
+    """
+    height, width = int(img.shape[0]), int(img.shape[1])
+    n_spatter = int(np.clip(style.get("ink_spatter_specks", 0) or 0, 0, 200))
+    if n_spatter <= 0 or height < 64 or width < 64:
+        return
+    ink_arr = np.asarray(ink_rgb, dtype=np.float32).reshape(3)
+    if float(np.max(ink_arr)) > 1.0:
+        ink_arr = ink_arr / np.float32(255.0)
+    yy_s, xx_s = np.ogrid[:height, :width]
+    for _ in range(n_spatter):
+        cy = float(rng.uniform(height * 0.04, height * 0.96))
+        cx = float(rng.uniform(width * 0.04, width * 0.96))
+        rad = float(rng.uniform(0.65, 1.85))
+        alpha_s = float(rng.uniform(0.32, 0.78))
+        y0 = max(0, int(cy - rad - 1.5))
+        y1 = min(height, int(cy + rad + 2.0))
+        x0 = max(0, int(cx - rad - 1.5))
+        x1 = min(width, int(cx + rad + 2.0))
+        if y1 <= y0 or x1 <= x0:
+            continue
+        d2 = (yy_s[y0:y1, :] - cy) ** 2 + (xx_s[:, x0:x1] - cx) ** 2
+        mask = np.clip(1.0 - d2 / (rad * rad + 1e-6), 0.0, 1.0).astype(np.float32) * np.float32(alpha_s)
+        img[y0:y1, x0:x1, :] = (
+            img[y0:y1, x0:x1, :] * (np.float32(1.0) - mask[:, :, None])
+            + ink_arr[None, None, :] * mask[:, :, None]
+        )
 
 
 def draw_margin_annotations(

@@ -335,60 +335,14 @@ def apply_pre_ink_manuscript_layers(
     rng: np.random.Generator,
     marks_out: List[Dict[str, Any]],
 ) -> None:
-    """Run BEFORE foreground staves/notes: mirrored verso notation bleed, fold crease, foxing clusters."""
+    """Run BEFORE foreground staves/notes: fold crease and foxing clusters.
+
+    (Mirrored verso bleed is handled exclusively in `layout_quirks.make_manuscript_paper`
+    for `standalone` mode or downstream in `doc-photo-degrade` for `clean_for_degrade`.)
+    """
     h, w = canvas.height, canvas.width
 
-    # 1. Structured mirrored verso notation bleed-through
-    verso_strength = float(np.clip(style.get("verso_bleed_strength", 0.0), 0.0, 1.0))
-    if verso_strength > 0.01:
-        sh, sw = max(64, h // 2), max(64, w // 2)
-        mask = np.zeros((sh, sw), dtype=np.float32)
-        n_staves = int(rng.integers(4, 8))
-        sp_v = max(3.5, sh / (n_staves * 13.5))
-        mx0, mx1 = int(sw * 0.07), int(sw * 0.93)
-
-        for s_i in range(n_staves):
-            yc = (s_i + 0.65) * (sh / (n_staves + 0.35)) + float(rng.uniform(-sp_v * 1.2, sp_v * 1.2))
-            for li in range(-2, 3):
-                yl = int(round(yc + li * sp_v))
-                if 1 <= yl < sh - 1:
-                    mask[yl, mx0:mx1] = np.maximum(mask[yl, mx0:mx1], 0.45)
-            n_bars = int(rng.integers(3, 6))
-            bar_xs = np.linspace(mx0, mx1, n_bars + 1)
-            for bx in bar_xs:
-                ix = int(np.clip(bx, 1, sw - 2))
-                y0, y1 = max(0, int(yc - 2 * sp_v)), min(sh, int(yc + 2 * sp_v) + 1)
-                mask[y0:y1, ix] = np.maximum(mask[y0:y1, ix], 0.55)
-            for _ in range(int(rng.integers(14, 28))):
-                nx = int(rng.integers(mx0 + 6, max(mx0 + 7, mx1 - 6)))
-                ny = int(np.clip(yc + rng.uniform(-2.6, 2.6) * sp_v, 4, sh - 5))
-                rx, ry = max(1, int(round(sp_v * 0.52))), max(1, int(round(sp_v * 0.36)))
-                mask[max(0, ny - ry):min(sh, ny + ry + 1), max(0, nx - rx):min(sw, nx + rx + 1)] = 0.85
-                stem_h = int(round(sp_v * 3.0))
-                if ny > yc:
-                    mask[max(0, ny - stem_h):ny, min(sw - 1, nx + rx)] = 0.72
-                else:
-                    mask[ny:min(sh, ny + stem_h), max(0, nx - rx)] = 0.72
-
-        mask = _soft_blur_2d(mask[:, ::-1], radius=2)
-        yi = np.linspace(0, sh - 1, h).astype(np.int32)
-        xi = np.linspace(0, sw - 1, w).astype(np.int32)
-        full_mask = mask[yi[:, None], xi[None, :]]
-        tooth = canvas.get_tooth_patch(0, 0, w, h)
-        if bool(style.get("historical_era", False)):
-            verso_cap = min(verso_strength, 0.28)
-            alpha = np.clip(full_mask * (0.65 + 0.55 * tooth) * verso_cap, 0.0, 0.28)
-        else:
-            alpha = np.clip(full_mask * (0.65 + 0.55 * tooth) * (verso_strength * 0.14), 0.0, 0.14)
-        base_ink = np.asarray(style.get("ink_rgb", (0.18, 0.14, 0.10)), dtype=np.float32)
-        verso_rgb = np.clip(base_ink * 0.65 + np.array([0.24, 0.20, 0.15], dtype=np.float32), 0.0, 1.0)
-        canvas.composite_patch(0, 0, w, h, alpha, verso_rgb)
-        _log_mark(
-            marks_out, layer="verso_wear", kind="mirrored_verso_bleed",
-            bbox_xyxy=(0.0, 0.0, float(w), float(h)), tool="verso_ink", color_rgb=verso_rgb,
-        )
-
-    # 2. Folded-sheet center crease
+    # 1. Folded-sheet center crease
     fold_prob = float(np.clip(style.get("fold_crease_prob", 0.0), 0.0, 1.0))
     if fold_prob > 0.0 and float(rng.random()) < fold_prob:
         horiz = bool(rng.random() < 0.72)
@@ -1556,6 +1510,7 @@ def apply_post_notation_manuscript_marks(
     marks_out: List[Dict[str, Any]],
     *,
     clean_paper: bool = False,
+    skip_paper_wear: bool = False,
     allow_non_gt_text: bool = False,
 ) -> Dict[str, Any]:
     """Apply all post-notation living-manuscript layers (100% OMR GT safe) and return summary."""
@@ -1744,10 +1699,11 @@ def apply_post_notation_manuscript_marks(
             hand = str(style.get("palm_smear_hand") or "random")
             apply_palm_smear(canvas, hand, style, rng, marks_out)
 
-        # Layer 7b: Dog-Ear Corner Fold & Page-Turn Thumb Wear
-        dog_ear_prob = float(np.clip(style.get("dog_ear_prob", 0.0), 0.0, 1.0))
-        if dog_ear_prob > 0.0 and float(rng.random()) < dog_ear_prob:
-            apply_dog_ear_and_thumb_wear(canvas, rng, marks_out)
+        # Layer 7b: Dog-Ear Corner Fold & Page-Turn Thumb Wear (post-writing paper wear; skipped in clean_for_degrade)
+        if not skip_paper_wear:
+            dog_ear_prob = float(np.clip(style.get("dog_ear_prob", 0.0), 0.0, 1.0))
+            if dog_ear_prob > 0.0 and float(rng.random()) < dog_ear_prob:
+                apply_dog_ear_and_thumb_wear(canvas, rng, marks_out)
 
         # Layer 7c: Non-GT White-out / Paste-over / Erased Ghosts (hard <=5% cap, §3.2)
         wo_prob = float(np.clip(style.get("whiteout_pasteover_prob", 0.0), 0.0, 0.05))
