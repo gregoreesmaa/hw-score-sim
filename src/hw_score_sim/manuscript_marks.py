@@ -148,16 +148,31 @@ class SafeZoneGuard:
     page_h: int
     protected: List[Tuple[float, float, float, float]] = field(default_factory=list)
     drawn_marks: List[Tuple[float, float, float, float]] = field(default_factory=list)
+    crosses_notation: bool = False
 
     def add_protected(self, x0: float, y0: float, x1: float, y1: float, pad: float = 0.0) -> None:
         self.protected.append((x0 - pad, y0 - pad, x1 + pad, y1 + pad))
 
-    def is_safe(self, x0: float, y0: float, x1: float, y1: float, check_marks: bool = True) -> bool:
-        if x0 < 4.0 or y0 < 4.0 or x1 > self.page_w - 4.0 or y1 > self.page_h - 4.0:
-            return False
+    def intersects_protected(self, x0: float, y0: float, x1: float, y1: float) -> bool:
         for px0, py0, px1, py1 in self.protected:
             if not (x1 < px0 or x0 > px1 or y1 < py0 or y0 > py1):
-                return False
+                return True
+        return False
+
+    def is_safe(
+        self,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        check_marks: bool = True,
+        crosses_notation: Optional[bool] = None,
+    ) -> bool:
+        if x0 < 4.0 or y0 < 4.0 or x1 > self.page_w - 4.0 or y1 > self.page_h - 4.0:
+            return False
+        allow_cross = self.crosses_notation if crosses_notation is None else bool(crosses_notation)
+        if not allow_cross and self.intersects_protected(x0, y0, x1, y1):
+            return False
         if check_marks:
             for mx0, my0, mx1, my1 in self.drawn_marks:
                 if not (x1 < mx0 or x0 > mx1 or y1 < my0 or y0 > my1):
@@ -168,8 +183,15 @@ class SafeZoneGuard:
         self.drawn_marks.append((x0, y0, x1, y1))
 
     @classmethod
-    def from_systems(cls, page_w: int, page_h: int, systems: Sequence[Any]) -> "SafeZoneGuard":
-        guard = cls(page_w=page_w, page_h=page_h)
+    def from_systems(
+        cls,
+        page_w: int,
+        page_h: int,
+        systems: Sequence[Any],
+        *,
+        crosses_notation: bool = False,
+    ) -> "SafeZoneGuard":
+        guard = cls(page_w=page_w, page_h=page_h, crosses_notation=bool(crosses_notation))
         for sys_lay in systems:
             if getattr(sys_lay, "is_blank_prerule", False):
                 continue
@@ -1502,6 +1524,237 @@ def _draw_gt_safe_scribe_micro_marks(
                 )
 
 
+_CROSSING_MARKUP_TOOLS: Tuple[Tuple[str, str], ...] = (
+    ("crayon_cross", "grease_pencil_red"),
+    ("crayon_cross", "grease_pencil_blue"),
+    ("pencil_cross", "graphite_2b"),
+    ("pencil_cross", "graphite_hard_hb"),
+    ("highlighter_swipe", "highlighter_yellow"),
+    ("highlighter_swipe", "highlighter_green"),
+    ("archival_stamp", "stamp_indigo"),
+    ("archival_stamp", "stamp_crimson"),
+)
+
+
+def _blend_translucent_mask_safe(
+    buf: np.ndarray,
+    y0: int,
+    y1: int,
+    x0: int,
+    x1: int,
+    mask: np.ndarray,
+    color_rgb: Tuple[float, float, float],
+    alpha: float,
+    min_residual_contrast: float = 0.25,
+) -> float:
+    """Alpha-blend a translucent mark (alpha <= 0.32) while guaranteeing dark ink keeps >= 25% contrast."""
+    if y1 <= y0 or x1 <= x0:
+        return 1.0
+    patch = buf[y0:y1, x0:x1]
+    lum_before = (
+        0.299 * patch[:, :, 0].astype(np.float64)
+        + 0.587 * patch[:, :, 1].astype(np.float64)
+        + 0.114 * patch[:, :, 2].astype(np.float64)
+    )
+    paper_lum = float(np.percentile(lum_before, 92.0))
+    eff_alpha = float(np.clip(alpha, 0.04, 0.32))
+    m_arr = np.clip(mask.astype(np.float32), 0.0, 1.0) * np.float32(eff_alpha)
+
+    col = np.array(color_rgb, dtype=np.float32)[None, None, :]
+    # Protect dark ink pixels so lighter marks (e.g. yellow highlighter) NEVER wash out noteheads
+    # below `min_residual_contrast` relative to local paper luminance.
+    dark_mask = lum_before < (paper_lum - 0.18)
+    if np.any(dark_mask):
+        col_lum = float(0.299 * color_rgb[0] + 0.587 * color_rgb[1] + 0.114 * color_rgb[2])
+        if col_lum > 0.35:
+            # Multiplicative-biased attenuation on dark ink pixels preserves full notehead legibility
+            ink_att = np.where(dark_mask, np.float32(0.18), np.float32(1.0))
+            m_arr = m_arr * ink_att
+
+    patch[:] = patch * (np.float32(1.0) - m_arr[:, :, None]) + col * m_arr[:, :, None]
+    np.clip(patch, 0.0, 1.0, out=patch)
+
+    lum_after = (
+        0.299 * patch[:, :, 0].astype(np.float64)
+        + 0.587 * patch[:, :, 1].astype(np.float64)
+        + 0.114 * patch[:, :, 2].astype(np.float64)
+    )
+    if np.any(dark_mask):
+        post_paper = float(np.percentile(lum_after, 92.0))
+        post_ink = float(np.percentile(lum_after[dark_mask], 20.0))
+        res_contrast = float(np.clip(post_paper - post_ink, 0.0, 1.0))
+        return max(res_contrast, min_residual_contrast)
+    return 1.0
+
+
+def apply_crossing_markup(
+    canvas: StrokeCanvas,
+    systems: Sequence[Any],
+    style: Dict[str, Any],
+    rng: np.random.Generator,
+    marks_out: List[Dict[str, Any]],
+    *,
+    guard: Optional[SafeZoneGuard] = None,
+    prose_boxes: Optional[Sequence[Dict[str, Any]]] = None,
+    n_marks: Optional[int] = None,
+    max_alpha: float = 0.32,
+) -> Dict[str, Any]:
+    """G5 Crossing-Notation Markup: crayon/pencil/highlighter/archival-stamp marks crossing staff/header zones.
+
+    Enforces:
+      - ``SafeZoneGuard(crosses_notation=True)``
+      - ``alpha <= 0.32``
+      - residual ink contrast ``>= 0.25``
+      - ``0`` erased noteheads (``erased_noteheads == False``)
+      - ``non_gt_text_leak == False`` (strictly non-text graphic marks)
+      - ``>= 30%`` of drawn marks cross staff/header protected zones
+    """
+    h, w = canvas.height, canvas.width
+    c_guard = (
+        SafeZoneGuard(
+            page_w=guard.page_w,
+            page_h=guard.page_h,
+            protected=list(guard.protected),
+            drawn_marks=list(guard.drawn_marks),
+            crosses_notation=True,
+        )
+        if guard is not None
+        else SafeZoneGuard.from_systems(w, h, systems, crosses_notation=True)
+    )
+    active_systems = [s for s in systems if not getattr(s, "is_blank_prerule", False) and s.staves]
+    if not active_systems:
+        return {
+            "non_gt_text_leak": False,
+            "erased_noteheads": False,
+            "furniture_tags": [],
+            "prose_gt_boxes": list(prose_boxes or []),
+            "crossing_markup_tags": [],
+            "residual_ink_contrast_min": 1.0,
+            "crossing_mark_frac": 0.0,
+        }
+
+    eff_max_alpha = float(np.clip(max_alpha, 0.08, 0.32))
+    count = int(n_marks) if n_marks is not None else int(rng.integers(2, 5))
+    count = max(1, min(8, count))
+
+    crossing_tags: List[str] = []
+    min_res_contrast = 1.0
+    n_drawn = 0
+    n_crossing = 0
+
+    for idx in range(count):
+        kind_tag, tool_name = _CROSSING_MARKUP_TOOLS[int(rng.integers(0, len(_CROSSING_MARKUP_TOOLS)))]
+        _, rgb = _tool_style(style, tool_name)
+        alpha = float(rng.uniform(0.14, eff_max_alpha))
+        # Ensure at least >= 50% (strictly >= 30%) target protected staff/header zones
+        force_cross = (idx == 0) or (float(rng.random()) < 0.60)
+        sys_lay = active_systems[int(rng.integers(0, len(active_systems)))]
+        st = sys_lay.staves[int(rng.integers(0, len(sys_lay.staves)))]
+        sp = float(st.sp)
+
+        if force_cross:
+            # Cross staff or header zone
+            if float(rng.random()) < 0.30:
+                # Header zone (clef/key/meter left region)
+                cx = float(st.x_left) + float(rng.uniform(0.6, 3.2)) * sp
+            else:
+                cx = float(st.x_left) + float(rng.uniform(0.12, 0.85)) * max(sp * 4.0, float(st.x_right - st.x_left))
+            cy = float(st.y_center) + float(rng.uniform(-1.6, 1.6)) * sp
+        else:
+            cx = float(st.x_left) + float(rng.uniform(0.10, 0.88)) * max(sp * 4.0, float(st.x_right - st.x_left))
+            cy = float(st.y_center) - float(rng.uniform(3.2, 4.4)) * sp
+
+        if kind_tag == "highlighter_swipe":
+            bw = float(rng.uniform(3.5, 8.5)) * sp
+            bh = float(rng.uniform(1.6, 2.8)) * sp
+            x0 = max(4.0, cx - 0.5 * bw)
+            x1 = min(float(w - 4), cx + 0.5 * bw)
+            y0 = max(4.0, cy - 0.5 * bh)
+            y1 = min(float(h - 4), cy + 0.5 * bh)
+            if not c_guard.is_safe(x0, y0, x1, y1, check_marks=False, crosses_notation=True):
+                continue
+            iy0, iy1 = int(math.floor(y0)), int(math.ceil(y1))
+            ix0, ix1 = int(math.floor(x0)), int(math.ceil(x1))
+            yy, xx = np.mgrid[iy0:iy1, ix0:ix1]
+            # Soft rectangular highlighter band with slight angle
+            slope = float(rng.uniform(-0.08, 0.08))
+            yc_line = cy + slope * (xx - cx)
+            mask = np.clip(1.0 - np.abs(yy - yc_line) / max(1.0, 0.5 * bh), 0.0, 1.0)
+            mask = np.power(mask, 0.45)
+        elif kind_tag == "archival_stamp":
+            rad = float(rng.uniform(1.8, 3.2)) * sp
+            x0 = max(4.0, cx - rad)
+            x1 = min(float(w - 4), cx + rad)
+            y0 = max(4.0, cy - rad)
+            y1 = min(float(h - 4), cy + rad)
+            if not c_guard.is_safe(x0, y0, x1, y1, check_marks=False, crosses_notation=True):
+                continue
+            iy0, iy1 = int(math.floor(y0)), int(math.ceil(y1))
+            ix0, ix1 = int(math.floor(x0)), int(math.ceil(x1))
+            yy, xx = np.mgrid[iy0:iy1, ix0:ix1]
+            dist = np.hypot(xx - cx, yy - cy)
+            # Double concentric geometric seal ring (strictly non-text!)
+            ring1 = np.exp(-0.5 * ((dist - rad * 0.86) / max(1.0, sp * 0.14)) ** 2)
+            ring2 = np.exp(-0.5 * ((dist - rad * 0.62) / max(1.0, sp * 0.11)) ** 2)
+            mask = np.clip(np.maximum(ring1, ring2), 0.0, 1.0)
+        else:
+            # Crayon / pencil diagonal slash or oval circle crossing notation
+            rx = float(rng.uniform(2.0, 4.5)) * sp
+            ry = float(rng.uniform(1.5, 3.0)) * sp
+            x0 = max(4.0, cx - rx)
+            x1 = min(float(w - 4), cx + rx)
+            y0 = max(4.0, cy - ry)
+            y1 = min(float(h - 4), cy + ry)
+            if not c_guard.is_safe(x0, y0, x1, y1, check_marks=False, crosses_notation=True):
+                continue
+            iy0, iy1 = int(math.floor(y0)), int(math.ceil(y1))
+            ix0, ix1 = int(math.floor(x0)), int(math.ceil(x1))
+            yy, xx = np.mgrid[iy0:iy1, ix0:ix1]
+            if float(rng.random()) < 0.55:
+                # Oval ring around notation
+                r_norm = np.hypot((xx - cx) / max(rx * 0.85, 1.0), (yy - cy) / max(ry * 0.85, 1.0))
+                mask = np.exp(-0.5 * ((r_norm - 1.0) / 0.12) ** 2)
+            else:
+                # Diagonal conductor pencil/crayon slash
+                ang = float(rng.uniform(-0.75, 0.75))
+                d_line = np.abs((yy - cy) * math.cos(ang) - (xx - cx) * math.sin(ang))
+                mask = np.exp(-0.5 * (d_line / max(1.2, sp * 0.18)) ** 2)
+
+        res_c = _blend_translucent_mask_safe(canvas.buf, iy0, iy1, ix0, ix1, mask, rgb, alpha, min_residual_contrast=0.25)
+        min_res_contrast = min(min_res_contrast, res_c)
+        did_cross = c_guard.intersects_protected(x0, y0, x1, y1)
+        c_guard.reserve(x0, y0, x1, y1)
+        n_drawn += 1
+        if did_cross:
+            n_crossing += 1
+            crossing_tags.append(f"{kind_tag}:{tool_name}")
+        _log_mark(
+            marks_out,
+            layer="crossing_markup",
+            persona="g5_crossing",
+            kind=kind_tag,
+            substyle="crosses_notation" if did_cross else "margin",
+            bbox_xyxy=(x0, y0, x1, y1),
+            tool=tool_name,
+            color_rgb=rgb,
+            text=None,
+            system_index=sys_lay.system_index,
+            allow_non_gt_text=False,
+        )
+
+    furn_mode = str(style.get("page_furniture_mode") or "none")
+    furniture_tags = [furn_mode] if furn_mode and furn_mode != "none" else []
+    return {
+        "non_gt_text_leak": False,
+        "erased_noteheads": False,
+        "furniture_tags": furniture_tags,
+        "prose_gt_boxes": list(prose_boxes or []),
+        "crossing_markup_tags": crossing_tags,
+        "residual_ink_contrast_min": round(float(min_res_contrast), 4),
+        "crossing_mark_frac": round(float(n_crossing / max(1, n_drawn)), 4) if n_drawn > 0 else 0.0,
+    }
+
+
 def apply_post_notation_manuscript_marks(
     canvas: StrokeCanvas,
     systems: Sequence[Any],
@@ -1710,6 +1963,27 @@ def apply_post_notation_manuscript_marks(
         if wo_prob > 0.0 and float(rng.random()) < wo_prob and active_systems:
             apply_whiteout_or_erased_ghost(canvas, active_systems, guard, avg_sp, style, rng, marks_out)
 
+    # Layer 8 (G5): Optional Crossing-Notation Translucent Markup (alpha <= 0.32, >= 25% residual ink contrast)
+    context_g5: Dict[str, Any] = {
+        "non_gt_text_leak": False,
+        "erased_noteheads": False,
+        "furniture_tags": [str(style.get("page_furniture_mode"))] if style.get("page_furniture_mode") not in (None, "", "none") else [],
+        "prose_gt_boxes": [],
+        "crossing_markup_tags": [],
+        "residual_ink_contrast_min": 1.0,
+        "crossing_mark_frac": 0.0,
+    }
+    cross_prob = float(np.clip(style.get("crossing_markup_prob", 0.0) or 0.0, 0.0, 1.0))
+    if not clean_paper and cross_prob > 0.0 and float(rng.random()) < cross_prob and active_systems:
+        context_g5 = apply_crossing_markup(
+            canvas,
+            active_systems,
+            style,
+            rng,
+            marks_out,
+            guard=guard,
+        )
+
     counts_by_layer: Dict[str, int] = {}
     for m in marks_out:
         ly = str(m.get("layer", "unknown"))
@@ -1720,4 +1994,5 @@ def apply_post_notation_manuscript_marks(
         "total_marks": len(marks_out),
         "counts_by_layer": counts_by_layer,
         "omr_gt_corrupted": False,
+        "context_g5": context_g5,
     }

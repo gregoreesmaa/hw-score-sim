@@ -1021,9 +1021,39 @@ def _compute_beat_x_map(
         beat_keys = [0]
     unique_beats = [k / 96.0 for k in beat_keys]
 
+    hw_spacing_mode = str(style.get("hw_spacing_mode") or style.get("spacing_mode") or "duration").strip().lower()
+    use_density_driven = hw_spacing_mode == "density_driven"
+
     fn = getattr(layout_mod, "compute_quirky_note_positions", None)
     beat_xs: Optional[List[float]] = None
-    if fn is not None and x_end > x_start + 2.0:
+    if use_density_driven:
+        # Density-driven (non-duration-proportional) horizontal spacing (arXiv:2610.28899):
+        # distributes distinct onsets by local event density rather than strict beat duration.
+        pad_l = min(sp * 0.8, (x_end - x_start) * 0.06)
+        pad_r = min(sp * 0.8, (x_end - x_start) * 0.06)
+        usable = max(8.0, (x_end - x_start) - pad_l - pad_r)
+        m_u = len(unique_beats)
+        if m_u == 1:
+            beat_xs = [x_start + pad_l + 0.25 * usable]
+        else:
+            # Weight each step by local symbol count (density) + mild organic jitter
+            counts_by_k: Dict[int, int] = {}
+            for ev in events:
+                if not (isinstance(ev, NoteEvent) and ev.is_grace):
+                    k_ev = int(round(ev.beat_offset * 96.0))
+                    counts_by_k[k_ev] = counts_by_k.get(k_ev, 0) + 1
+            weights = np.array(
+                [
+                    (1.0 + 0.35 * min(3, counts_by_k.get(beat_keys[idx_u], 1)))
+                    * float(np_rng.uniform(0.88, 1.14))
+                    for idx_u in range(m_u - 1)
+                ],
+                dtype=np.float64,
+            )
+            cum = np.concatenate(([0.0], np.cumsum(weights)))
+            cum /= max(float(cum[-1]), 1e-6)
+            beat_xs = [float(x_start + pad_l + c * usable) for c in cum]
+    elif fn is not None and x_end > x_start + 2.0:
         try:
             durs = [max(0.125, unique_beats[i + 1] - unique_beats[i]) for i in range(len(unique_beats) - 1)]
             durs.append(durs[-1] if durs else 1.0)
@@ -1051,6 +1081,27 @@ def _compute_beat_x_map(
             x_start + pad_l + ((b - b_min) / b_span if len(unique_beats) > 1 else 0.25) * usable
             for b in unique_beats
         ]
+
+    # G2 [P0-Renderer CI]: enforce strict monotonic beat_xs & min_onset_gap >= 0.90 * sp when room permits
+    if len(beat_xs) >= 2:
+        x_lo_b = x_start + sp * 0.35
+        x_hi_b = max(x_lo_b + 1.0, x_end - sp * 0.30)
+        min_gap_px = 0.90 * sp
+        avail_span = x_hi_b - x_lo_b
+        eff_gap = min_gap_px if (len(beat_xs) - 1) * min_gap_px <= avail_span else max(1e-3, avail_span / float(len(beat_xs) - 1))
+        beat_xs[0] = float(np.clip(beat_xs[0], x_lo_b, x_hi_b))
+        for i_b in range(1, len(beat_xs)):
+            if beat_xs[i_b] < beat_xs[i_b - 1] + eff_gap:
+                beat_xs[i_b] = beat_xs[i_b - 1] + eff_gap
+        if beat_xs[-1] > x_hi_b:
+            overflow = beat_xs[-1] - x_hi_b
+            beat_xs = [x - overflow for x in beat_xs]
+            if beat_xs[0] < x_lo_b:
+                # Re-spread linearly inside [x_lo_b, x_hi_b] with strict monotonicity
+                beat_xs = [
+                    float(x_lo_b + (i_b / float(len(beat_xs) - 1)) * avail_span)
+                    for i_b in range(len(beat_xs))
+                ]
 
     key_to_x = {k: x for k, x in zip(beat_keys, beat_xs)}
 
@@ -1092,23 +1143,43 @@ def _compute_beat_x_map(
     ev_xs: List[float] = []
     voices_set = {getattr(ev, "voice", 1) for ev in events}
     cv_slop = float(np.clip(styles.resolve_ductus_param(style, "cross_voice_x_slop_sp", 0.0), 0.0, 0.42)) if len(voices_set) >= 2 else 0.0
-    prev_x_by_voice: Dict[int, float] = {}
+    x_lo_ev = x_start + sp * 0.4
+    x_hi_ev = max(x_lo_ev + 1.0, x_end - sp * 0.3)
+    min_onset_gap_px = 0.90 * sp
+    voice_indices: Dict[int, List[int]] = {}
     for idx, ev in enumerate(events):
         base_x = beat_to_x(ev.beat_offset)
         if isinstance(ev, NoteEvent) and ev.is_grace:
             tot = grace_run_total.get(idx, 1)
             pos = grace_run_pos.get(idx, 0)
             gx = base_x - sp * (1.05 * (tot - pos))
-            ev_xs.append(max(x_start + sp * 0.4, gx))
+            ev_xs.append(max(x_lo_ev, gx))
         else:
             nudge = getattr(ev, "x_nudge_sp", 0.0) * sp
             v = int(getattr(ev, "voice", 1))
             slop = float(np.clip(np_rng.normal(0.0, cv_slop * sp), -0.42 * sp, 0.42 * sp)) if (cv_slop > 0.0 and v > 1) else 0.0
-            cand = min(x_end - sp * 0.3, max(x_start + sp * 0.4, base_x + nudge + slop))
-            if v in prev_x_by_voice and cand < prev_x_by_voice[v] + 0.65 * sp:
-                cand = min(x_end - sp * 0.3, prev_x_by_voice[v] + 0.65 * sp)
-            prev_x_by_voice[v] = cand
+            cand = min(x_hi_ev, max(x_lo_ev, base_x + nudge + slop))
+            voice_indices.setdefault(v, []).append(idx)
             ev_xs.append(cand)
+
+    # G2 [P0-Renderer CI]: enforce per-voice min_onset_gap >= 0.90 * sp and strict 0 onset inversions
+    for _v, idxs in voice_indices.items():
+        if len(idxs) < 2:
+            continue
+        avail = max(1e-3, x_hi_ev - x_lo_ev)
+        eff_gap = min_onset_gap_px if (len(idxs) - 1) * min_onset_gap_px <= avail else (avail / float(len(idxs) - 1))
+        for k_i in range(1, len(idxs)):
+            prev_i = idxs[k_i - 1]
+            cur_i = idxs[k_i]
+            if ev_xs[cur_i] < ev_xs[prev_i] + eff_gap:
+                ev_xs[cur_i] = ev_xs[prev_i] + eff_gap
+        if ev_xs[idxs[-1]] > x_hi_ev:
+            overflow = ev_xs[idxs[-1]] - x_hi_ev
+            for k_i in idxs:
+                ev_xs[k_i] -= overflow
+            if ev_xs[idxs[0]] < x_lo_ev:
+                for pos_i, k_i in enumerate(idxs):
+                    ev_xs[k_i] = float(x_lo_ev + (pos_i / float(len(idxs) - 1)) * avail)
 
     return ev_xs, beat_to_x
 
@@ -1182,7 +1253,8 @@ def _draw_ledger_lines(
     if max_s >= 10:
         ledger_steps.extend(range(10, max_s + 1, 2))
 
-    w_px = max(1.0, sp * 0.09 * float(style.get("stroke_scale", 1.0)))
+    ledger_w_scale = float(np.clip(style.get("ledger_weight_scale", 1.0) or 1.0, 0.45, 2.60))
+    w_px = max(0.55, sp * 0.09 * float(style.get("stroke_scale", 1.0)) * ledger_w_scale)
     for ls in ledger_steps:
         ly = y_center - (ls - 4) * (sp * 0.5)
         pts = np.asarray(
@@ -3446,6 +3518,37 @@ def render_score_handwritten(
     active_sys_idx = 0
     n_active_systems = max(1, sum(1 for _s in systems if not _s.is_blank_prerule))
 
+    # G2/G7/M10 page-level tracking & staff-vs-symbol contrast decoupling
+    staff_contrast_info = profile_resolver.resolve_staff_contrast_params(
+        style,
+        paper_rgb=paper_rgb,
+        ink_rgb=ink_rgb,
+        staff_ink_rgb=staff_ink_rgb,
+        rng=np_rng,
+    )
+    _spatial_gaps_sp: List[float] = []
+    _spatial_inversions: int = 0
+    _spatial_dx_dt: List[Tuple[float, float]] = []
+    _spatial_bar_ws: List[float] = []
+    _spatial_spacing_mode = str(style.get("hw_spacing_mode") or style.get("spacing_mode") or "duration").strip().lower()
+    _has_multi_staff = any(len(s.staves) >= 2 for s in systems if not s.is_blank_prerule)
+    _req_drift = style.get("cross_staff_beat_drift_sp")
+    if _req_drift is not None:
+        page_cross_staff_beat_drift_sp = float(np.clip(float(_req_drift), 0.0, 1.2))
+    elif _has_multi_staff and not clean_paper and not is_tablet_stylus:
+        _drift_rng = np.random.default_rng((int(seed) ^ 0xC5BD1F) & 0x7FFFFFFF)
+        if float(_drift_rng.random()) < 0.32:
+            page_cross_staff_beat_drift_sp = round(float(_drift_rng.uniform(0.4, 1.2)), 4)
+        else:
+            page_cross_staff_beat_drift_sp = 0.0
+    else:
+        page_cross_staff_beat_drift_sp = 0.0
+    _m10_distractors_drawn: List[str] = []
+    _prev_active_sys_bot_y: Optional[float] = None
+    _sys_divider_mode = str(style.get("system_divider_mode") or "none").strip().lower()
+    if _sys_divider_mode not in ("none", "left", "left_right"):
+        _sys_divider_mode = "none"
+
     for sys_lay in systems:
         sys_gt_staves: List[Dict[str, Any]] = []
         staff_curves: List[Tuple[Callable[[Any, int], Any], List[List[float]], float]] = []
@@ -3524,21 +3627,39 @@ def render_score_handwritten(
 
             min_staff_lw = float(style.get("staff_line_min_px", 1.0))
             max_staff_lw = style.get("staff_line_max_px")
-            staff_lw = max(min_staff_lw, sp_eff * staff_lw_ratio * stroke_scale)
+            staff_lw = max(min_staff_lw, sp_eff * staff_lw_ratio * stroke_scale * float(staff_contrast_info["staff_lw_mult"]))
             if max_staff_lw is not None:
                 staff_lw = min(staff_lw, float(max_staff_lw))
-            draw_staff_rgb = staff_ink_rgb
+            draw_staff_rgb = tuple(staff_contrast_info["staff_rgb"])
             if sys_lay.is_blank_prerule:
                 # Real pre-ruled manuscript paper uses the same rastrum ink across active & unused staves
                 _is_mod = str(style.get("name") or "").startswith("modern_") or bool(style.get("modern_preset"))
                 _bw = 0.82 if _is_mod else 0.94
                 draw_staff_rgb = tuple(
-                    round(float(_bw * staff_ink_rgb[c] + (1.0 - _bw) * paper_rgb[c]), 4)
+                    round(float(_bw * draw_staff_rgb[c] + (1.0 - _bw) * paper_rgb[c]), 4)
                     for c in range(3)
                 )
             n_staff_lines = max(1, min(6, int(getattr(st_lay, "staff_lines", 5) or 5)))
             line_offsets = _staff_line_offsets(n_staff_lines)
-            if use_rastrum:
+            if staff_contrast_info["staff_contrast_mode"] == "ghosted" and n_staff_lines == 5:
+                # Per-line ghosting variation while strictly preserving >= 3 L1-L5 lines >= 10% contrast
+                l_scales = staff_contrast_info["staff_line_contrast_scales"]
+                for idx_l, line_idx in enumerate(line_offsets):
+                    sc_l = float(l_scales[idx_l]) if idx_l < len(l_scales) else 1.0
+                    l_rgb = tuple(
+                        round(float(np.clip(paper_rgb[c] + sc_l * (draw_staff_rgb[c] - paper_rgb[c]), 0.0, 1.0)), 4)
+                        for c in range(3)
+                    )
+                    stroke_engine.draw_staff_line(
+                        canvas=canvas,
+                        x0=st_lay.x_left,
+                        x1=st_lay.x_right,
+                        y_fn=(lambda x, fn=y_fn_2, li=line_idx: fn(x, li)),
+                        color_rgb=l_rgb,
+                        base_width=staff_lw,
+                        style=style,
+                    )
+            elif use_rastrum:
                 stroke_engine.draw_rastrum_staff(
                     canvas=canvas,
                     x0=st_lay.x_left,
@@ -4182,8 +4303,14 @@ def render_score_handwritten(
                                 gi += 1
 
                         ev_xs = []
-                        prev_x_by_v: Dict[int, float] = {}
                         staff_beat_cache: Dict[int, float] = {}
+                        voice_idxs_m: Dict[int, List[int]] = {}
+                        # Coherent per-staff beat drift (0.4-1.2 sp on >=25% of multi-staff pages, G2)
+                        staff_drift_x = (
+                            float(np_rng.uniform(-page_cross_staff_beat_drift_sp, page_cross_staff_beat_drift_sp)) * sp
+                            if (s_idx >= 1 and page_cross_staff_beat_drift_sp > 1e-4)
+                            else 0.0
+                        )
                         for idx_e, ev_e in enumerate(meas.events):
                             base_x = shared_b2x(ev_e.beat_offset)
                             if isinstance(ev_e, NoteEvent) and ev_e.is_grace:
@@ -4199,14 +4326,31 @@ def render_score_handwritten(
                                         float(np.clip(np_rng.normal(0.0, cross_staff_slop_sp * 0.65 * sp), -cross_staff_slop_sp * sp, cross_staff_slop_sp * sp))
                                         if cross_staff_slop_sp > 1e-4
                                         else 0.0
-                                    )
+                                    ) + staff_drift_x
                                     staff_beat_cache[b_key] = slop_x
                                 nudge = getattr(ev_e, "x_nudge_sp", 0.0) * sp
                                 cand = float(np.clip(base_x + nudge + slop_x, x_lo_m, x_hi_m))
-                                if v in prev_x_by_v and cand < prev_x_by_v[v] + 0.65 * sp:
-                                    cand = min(x_hi_m, prev_x_by_v[v] + 0.65 * sp)
-                                prev_x_by_v[v] = cand
+                                voice_idxs_m.setdefault(v, []).append(idx_e)
                                 ev_xs.append(cand)
+
+                        # G2 [P0-Renderer CI]: enforce per-voice min_onset_gap >= 0.90 * sp and strict 0 inversions
+                        min_gap_m = 0.90 * sp
+                        avail_m = max(1e-3, x_hi_m - x_lo_m)
+                        for _v_m, idxs_v in voice_idxs_m.items():
+                            if len(idxs_v) < 2:
+                                continue
+                            eff_gap_m = min_gap_m if (len(idxs_v) - 1) * min_gap_m <= avail_m else (avail_m / float(len(idxs_v) - 1))
+                            for ki in range(1, len(idxs_v)):
+                                p_i, c_i = idxs_v[ki - 1], idxs_v[ki]
+                                if ev_xs[c_i] < ev_xs[p_i] + eff_gap_m:
+                                    ev_xs[c_i] = ev_xs[p_i] + eff_gap_m
+                            if ev_xs[idxs_v[-1]] > x_hi_m:
+                                ov_m = ev_xs[idxs_v[-1]] - x_hi_m
+                                for ki in idxs_v:
+                                    ev_xs[ki] -= ov_m
+                                if ev_xs[idxs_v[0]] < x_lo_m:
+                                    for pos_m, ki in enumerate(idxs_v):
+                                        ev_xs[ki] = float(x_lo_m + (pos_m / float(len(idxs_v) - 1)) * avail_m)
 
                         def _staff_b2x(
                             b: float,
@@ -4223,7 +4367,7 @@ def render_score_handwritten(
                         )
                     # Round 52: Monotonic, collision-free human micro-timing note-spacing jitter (±0.14*sp)
                     # Breaks rigid pixel-grid rhythm in 512x128 strips while strictly preserving monotonic order
-                    # and safe clearance (>= 0.85*sp) from neighbors & barlines (0.0 on tablet/clean/dense/hairline).
+                    # and safe clearance (>= 0.90*sp, G2 [P0]) from neighbors & barlines.
                     if (
                         len(ev_xs) >= 2
                         and not clean_paper
@@ -4243,18 +4387,36 @@ def render_score_handwritten(
                         for _i_mt in range(_n_ev_m):
                             _cur_x = float(ev_xs[_i_mt])
                             _lo_x = (
-                                float(ev_xs[_i_mt - 1]) + max(0.85 * sp, 0.35 * (_cur_x - float(ev_xs[_i_mt - 1])))
+                                float(ev_xs[_i_mt - 1]) + max(0.90 * sp, 0.35 * (_cur_x - float(ev_xs[_i_mt - 1])))
                                 if _i_mt > 0
                                 else (float(cursor_x) + 0.35 * sp)
                             )
                             _hi_x = (
-                                float(ev_xs[_i_mt + 1]) - max(0.85 * sp, 0.35 * (float(ev_xs[_i_mt + 1]) - _cur_x))
+                                float(ev_xs[_i_mt + 1]) - max(0.90 * sp, 0.35 * (float(ev_xs[_i_mt + 1]) - _cur_x))
                                 if _i_mt + 1 < _n_ev_m
                                 else (float(bx1) - 0.55 * sp)
                             )
                             if _lo_x < _hi_x:
                                 _cand_x = _cur_x + float(_mt_rng.uniform(-0.14, 0.14)) * sp
                                 ev_xs[_i_mt] = float(np.clip(_cand_x, _lo_x, _hi_x))
+                    # Record rendered G2 spatial metrics (per-voice consecutive non-grace onset gaps & dx/dt)
+                    _spatial_bar_ws.append(max(1.0, float(bx1 - bx0)))
+                    _last_v_x: Dict[int, Tuple[float, float]] = {}
+                    for _ev_sp, _ex_sp in zip(meas.events, ev_xs):
+                        if isinstance(_ev_sp, NoteEvent) and _ev_sp.is_grace:
+                            continue
+                        _v_sp = int(getattr(_ev_sp, "voice", 1))
+                        _bt_sp = float(getattr(_ev_sp, "beat_offset", 0.0))
+                        if _v_sp in _last_v_x:
+                            _px_sp, _pb_sp = _last_v_x[_v_sp]
+                            _dx_sp = (float(_ex_sp) - _px_sp) / max(sp, 1e-3)
+                            _dt_sp = _bt_sp - _pb_sp
+                            if _dt_sp > 1e-6:
+                                if _dx_sp < 0.0:
+                                    _spatial_inversions += 1
+                                _spatial_gaps_sp.append(_dx_sp)
+                                _spatial_dx_dt.append((_dx_sp, _dt_sp))
+                        _last_v_x[_v_sp] = (float(_ex_sp), _bt_sp)
                     measure_beat_to_x[m_idx] = beat_to_x
 
                     # Mid-measure clef / key / time changes
@@ -5096,9 +5258,21 @@ def render_score_handwritten(
                         )
                         beam_dx = -mean_dy * math.tan(math.radians(eff_beam_slant)) * 0.90
 
-                        for sx, fy, _, _, _ in grp_items:
+                        beam_levels = [
+                            {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}.get(it[4], 1) for it in grp_items
+                        ]
+                        n_beams = max(beam_levels)
+                        beam_step = glyph_variants.get_beam_spacing_sp(style) * sp
+                        use_french_beaming = glyph_variants.resolve_french_beaming(style)
+                        sub_beam_thin = glyph_variants.resolve_sub_beam_thinning(style)
+
+                        for idx_st_g, (sx, fy, _, _, _) in enumerate(grp_items):
                             t = float(np.clip((sx - x0) / dx_span, 0.0, 1.0))
                             by = _beam_y(t)
+                            # M1 French beaming: interior stems stop at innermost sub-beam instead of crossing to primary beam
+                            if use_french_beaming and n_beams >= 2 and 0 < idx_st_g < len(grp_items) - 1:
+                                inner_lv = max(1, beam_levels[idx_st_g])
+                                by = by + (inner_lv - 1) * beam_step * sdir
                             glyph_variants.draw_stem_and_flag(
                                 canvas=canvas,
                                 x=sx,
@@ -5115,12 +5289,8 @@ def render_score_handwritten(
                                 beam_tip_dx=beam_dx,
                             )
 
-                        beam_levels = [
-                            {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}.get(it[4], 1) for it in grp_items
-                        ]
-                        n_beams = max(beam_levels)
-                        beam_step = glyph_variants.get_beam_spacing_sp(style) * sp
                         beam_draw_style = dict(style)
+                        beam_draw_style["sub_beam_thinning"] = sub_beam_thin
                         if n_beams >= 4:
                             beam_step = min(beam_step, sp * 0.44)
                             beam_draw_style["beam_thickness_scale"] = (
@@ -5196,6 +5366,8 @@ def render_score_handwritten(
                                             tb = (bx_b - x0) / dx_span
                                             tilt_a = (ta - 0.5) * secondary_tilt_px * b_i
                                             tilt_b = (tb - 0.5) * secondary_tilt_px * b_i
+                                            sub_beam_style = dict(beam_draw_style)
+                                            sub_beam_style["_beam_level"] = b_i
                                             glyph_variants.draw_beam(
                                                 canvas=canvas,
                                                 x0=bx_a + sub_dx,
@@ -5204,8 +5376,9 @@ def render_score_handwritten(
                                                 y1=_beam_y(tb) + b_off + tilt_b,
                                                 sp=sp,
                                                 color_rgb=ink_rgb,
-                                                style=beam_draw_style,
+                                                style=sub_beam_style,
                                                 rng=np_rng,
+                                                beam_level=b_i,
                                             )
                                         continue
 
@@ -5247,6 +5420,8 @@ def render_score_handwritten(
                                             if run_end - run_start >= 2
                                             else None
                                         )
+                                        sub_beam_style = dict(beam_draw_style)
+                                        sub_beam_style["_beam_level"] = b_i
                                         _call_draw_beam(
                                             glyph_variants,
                                             canvas=canvas,
@@ -5256,7 +5431,7 @@ def render_score_handwritten(
                                             y1=_beam_y(tb) + off_b,
                                             sp=sp,
                                             color_rgb=ink_rgb,
-                                            style=beam_draw_style,
+                                            style=sub_beam_style,
                                             rng=np_rng,
                                             extra_sag_px=sub_sag,
                                             junction_ts=sub_jts,
@@ -5641,6 +5816,83 @@ def render_score_handwritten(
                 )
                 py = y_mid(0.5 * (px0 + px1)) + sp * 4.25 + _pd_dy0
                 ped_w = max(0.85, sp * 0.11)
+                ped_mode = str(style.get("pedal_style") or "").strip().lower()
+                if ped_mode in ("pure_bracket", "retake_notch", "dashed_bracket"):
+                    # M7 Pedal modes: pure bracket (└────┘), retake-notch (└─∧─┘), or dashed bracket (└ - - ┘)
+                    hk_h = sp * 0.65
+                    if p_starts_here:
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas,
+                            np.array([[px0, py - hk_h], [px0, py]], dtype=np.float64),
+                            ink_rgb,
+                            ped_w,
+                            style,
+                            kind="volta",
+                        )
+                    span_w_p = max(1.0, px1 - px0)
+                    if ped_mode == "retake_notch" and span_w_p >= sp * 2.2:
+                        n_notches = 1 if span_w_p < sp * 8.0 else 2
+                        notch_w = min(sp * 0.65, span_w_p * 0.14)
+                        notch_h = sp * 0.55
+                        pts_ped: List[List[float]] = [[px0, py]]
+                        for ni in range(n_notches):
+                            frac_n = (ni + 1) / float(n_notches + 1)
+                            nx_c = px0 + frac_n * span_w_p
+                            ny_c = py + frac_n * _pd_dy1 + 4.0 * frac_n * (1.0 - frac_n) * _pd_bow
+                            pts_ped.append([nx_c - 0.5 * notch_w, ny_c])
+                            pts_ped.append([nx_c, ny_c - notch_h])
+                            pts_ped.append([nx_c + 0.5 * notch_w, ny_c])
+                        pts_ped.append([px1, py + _pd_dy1])
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas,
+                            np.array(pts_ped, dtype=np.float64),
+                            ink_rgb,
+                            ped_w,
+                            style,
+                            kind="volta",
+                        )
+                    elif ped_mode == "dashed_bracket":
+                        dash_len = max(sp * 0.55, 4.0)
+                        gap_len = max(sp * 0.40, 3.0)
+                        cur_x_p = px0
+                        while cur_x_p < px1 - 1.0:
+                            seg_x1 = min(px1, cur_x_p + dash_len)
+                            t0_p = (cur_x_p - px0) / span_w_p
+                            t1_p = (seg_x1 - px0) / span_w_p
+                            y0_p = py + t0_p * _pd_dy1 + 4.0 * t0_p * (1.0 - t0_p) * _pd_bow
+                            y1_p = py + t1_p * _pd_dy1 + 4.0 * t1_p * (1.0 - t1_p) * _pd_bow
+                            stroke_engine.draw_calligraphic_polyline(
+                                canvas,
+                                np.array([[cur_x_p, y0_p], [seg_x1, y1_p]], dtype=np.float64),
+                                ink_rgb,
+                                ped_w,
+                                style,
+                                kind="volta",
+                            )
+                            cur_x_p = seg_x1 + gap_len
+                    else:
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas,
+                            np.array([
+                                [px0, py],
+                                [0.5 * (px0 + px1), py + 0.5 * _pd_dy1 + _pd_bow],
+                                [px1, py + _pd_dy1],
+                            ], dtype=np.float64),
+                            ink_rgb,
+                            ped_w,
+                            style,
+                            kind="volta",
+                        )
+                    if p_ends_here:
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas,
+                            np.array([[px1, py + _pd_dy1], [px1, py + _pd_dy1 - hk_h]], dtype=np.float64),
+                            ink_rgb,
+                            ped_w,
+                            style,
+                            kind="volta",
+                        )
+                    continue
                 line_x0 = px0
                 if getattr(ped, "sign", True) and p_starts_here:
                     ped_lbl = (
@@ -5820,6 +6072,84 @@ def render_score_handwritten(
                         stroke_engine.draw_calligraphic_polyline(
                             canvas, bar_pts, ink_rgb, bar_w, style, kind="barline"
                         )
+
+        # M10 System Dividers ('//') between consecutive active systems (L or L+R)
+        if not sys_lay.is_blank_prerule and sys_lay.staves:
+            cur_top_y = min(float(st.y_center) - 2.0 * float(st.sp) for st in sys_lay.staves)
+            cur_bot_y = max(float(st.y_center) + 2.0 * float(st.sp) for st in sys_lay.staves)
+            if _prev_active_sys_bot_y is not None and _sys_divider_mode in ("left", "left_right"):
+                sp_div = float(sys_lay.staves[0].sp)
+                div_y = 0.5 * (_prev_active_sys_bot_y + cur_top_y)
+                div_w = max(1.0, sp_div * 0.16 * stroke_scale)
+                sides = [float(sys_lay.x_left) - sp_div * 0.65]
+                if _sys_divider_mode == "left_right":
+                    sides.append(float(sys_lay.x_right) + sp_div * 0.25)
+                for div_x in sides:
+                    if 6.0 <= div_x <= float(page_w - 6):
+                        for sl_off in (-0.28 * sp_div, 0.28 * sp_div):
+                            pts_div = np.array(
+                                [
+                                    [div_x - 0.55 * sp_div, div_y + 0.50 * sp_div + sl_off],
+                                    [div_x + 0.55 * sp_div, div_y - 0.50 * sp_div + sl_off],
+                                ],
+                                dtype=np.float64,
+                            )
+                            stroke_engine.draw_calligraphic_polyline(
+                                canvas, pts_div, ink_rgb, div_w, style, kind="barline"
+                            )
+                layer3_counts["system_dividers"] = int(layer3_counts.get("system_dividers", 0)) + len(sides)
+            _prev_active_sys_bot_y = cur_bot_y
+
+    # M10 Non-Token Visual Distractors ('0', '①'-'⑤', 'p i m a', 'V.S.') — strictly 0 GT semantic token flip
+    _req_m10_dist = style.get("m10_distractors")
+    _m10_dist_prob = float(np.clip(style.get("m10_distractor_prob", 0.0) or 0.0, 0.0, 1.0))
+    _active_sys_list = [s for s in systems if not s.is_blank_prerule and s.staves]
+    _m10_kinds: List[str] = []
+    if isinstance(_req_m10_dist, (list, tuple)):
+        _m10_kinds = [str(k).strip().lower() for k in _req_m10_dist if str(k).strip()]
+    elif _m10_dist_prob > 0.0 and float(np_rng.random()) < _m10_dist_prob:
+        _all_d = ("open_string_0", "circled_string", "rh_fingering", "volti_subito")
+        _n_pick = int(np_rng.integers(1, 3))
+        _m10_kinds = [str(_all_d[int(i_d)]) for i_d in np_rng.choice(len(_all_d), size=_n_pick, replace=False)]
+
+    if _m10_kinds and _active_sys_list:
+        for _dk_m10 in _m10_kinds:
+            if _dk_m10 == "volti_subito":
+                _last_sys = _active_sys_list[-1]
+                _sp_vs = float(_last_sys.staves[-1].sp)
+                _vs_x = min(float(page_w) - _sp_vs * 4.0, float(_last_sys.x_right) - _sp_vs * 1.5)
+                _vs_y = min(float(page_h) - _sp_vs * 1.5, float(_last_sys.staves[-1].y_center) + _sp_vs * 4.5)
+                _draw_handwritten_text(
+                    canvas, stroke_engine, "V.S.", _vs_x, _vs_y, _sp_vs * 0.95, ink_rgb, style, np_rng, italic=True, sp=_sp_vs
+                )
+                _m10_distractors_drawn.append("volti_subito")
+            elif _dk_m10 in ("open_string_0", "circled_string", "rh_fingering"):
+                _pick_sys = _active_sys_list[int(np_rng.integers(0, len(_active_sys_list)))]
+                _pick_st = _pick_sys.staves[0]
+                _sp_d = float(_pick_st.sp)
+                _dx_d = float(_pick_st.x_left) + float(np_rng.uniform(0.20, 0.78)) * max(_sp_d * 4.0, float(_pick_st.x_right - _pick_st.x_left))
+                _dy_d = max(_sp_d * 1.6, float(_pick_st.y_center) - _sp_d * 3.15)
+                if _dk_m10 == "open_string_0":
+                    _draw_handwritten_text(
+                        canvas, stroke_engine, "0", _dx_d, _dy_d, _sp_d * 0.85, ink_rgb, style, np_rng, sp=_sp_d
+                    )
+                elif _dk_m10 == "circled_string":
+                    _digit_s = str(int(np_rng.integers(1, 6)))
+                    _draw_handwritten_text(
+                        canvas, stroke_engine, _digit_s, _dx_d - _sp_d * 0.25, _dy_d + _sp_d * 0.28, _sp_d * 0.78, ink_rgb, style, np_rng, sp=_sp_d
+                    )
+                    _phis_c = np.linspace(0.0, 2.0 * math.pi, 22)
+                    _r_c = _sp_d * 0.62
+                    _circ_pts = np.column_stack((_dx_d + _r_c * np.cos(_phis_c), _dy_d + _r_c * np.sin(_phis_c)))
+                    stroke_engine.draw_calligraphic_polyline(
+                        canvas, _circ_pts, ink_rgb, max(0.8, _sp_d * 0.09), style, kind="articulation"
+                    )
+                else:  # rh_fingering: p i m a
+                    _rh_tok = str(("p", "i", "m", "a")[int(np_rng.integers(0, 4))])
+                    _draw_handwritten_text(
+                        canvas, stroke_engine, _rh_tok, _dx_d, _dy_d, _sp_d * 0.85, ink_rgb, style, np_rng, italic=True, sp=_sp_d
+                    )
+                _m10_distractors_drawn.append(_dk_m10)
 
     # Post-notation living-manuscript overlays, corrections, chords, measure numbers, smears & wear
     # Dial back stray ink-blot splatter confetti on dense 18c fair-copy / archival pages.
@@ -6027,8 +6357,80 @@ def render_score_handwritten(
         "ink_dip_period": _clean_json_val(style.get("ink_dip_period")),
         "non_periodic_tile": bool(use_non_periodic_tile),
         "font_seed": int(style.get("font_seed", seed)),
+        "manifold_mode": style.get("manifold_mode"),
+        "archetype_id": style.get("archetype_id"),
+        "staff_contrast_mode": staff_contrast_info["staff_contrast_mode"],
+        "ledger_weight_scale": staff_contrast_info["ledger_weight_scale"],
+        "french_beaming": bool(glyph_variants.resolve_french_beaming(style)),
+        "sub_beam_thinning": round(float(glyph_variants.resolve_sub_beam_thinning(style)), 4),
+        "pedal_style": str(style.get("pedal_style") or "ped_line"),
+        "system_divider_mode": _sys_divider_mode,
+        "hw_spacing_mode": _spatial_spacing_mode,
     }
     style_metadata = {k: v for k, v in style_metadata.items() if v is not None}
+
+    # Build canonical spatial_v6, phys_v7, and context_g5 sub-dicts
+    if _spatial_gaps_sp:
+        _min_gap_sp = round(float(min(_spatial_gaps_sp)), 4)
+        _crowded_touching = bool(_min_gap_sp < 1.15)
+    else:
+        _min_gap_sp = 1.5
+        _crowded_touching = False
+    if len(_spatial_bar_ws) >= 2:
+        _bw_arr = np.asarray(_spatial_bar_ws, dtype=np.float64)
+        _bar_w_cv = round(float(np.std(_bw_arr) / max(float(np.mean(_bw_arr)), 1e-6)), 4)
+    else:
+        _bar_w_cv = 0.0
+    if len(_spatial_dx_dt) >= 3:
+        _dx_arr = np.asarray([p[0] for p in _spatial_dx_dt], dtype=np.float64)
+        _dt_arr = np.asarray([p[1] for p in _spatial_dx_dt], dtype=np.float64)
+        if float(np.std(_dx_arr)) > 1e-6 and float(np.std(_dt_arr)) > 1e-6:
+            _rx = np.argsort(np.argsort(_dx_arr)).astype(np.float64)
+            _rt = np.argsort(np.argsort(_dt_arr)).astype(np.float64)
+            _spearman_dx_dt = round(float(np.corrcoef(_rx, _rt)[0, 1]), 4)
+        else:
+            _spearman_dx_dt = 0.0
+    else:
+        _spearman_dx_dt = 1.0
+    spatial_v6: Dict[str, Any] = {
+        "min_onset_gap_sp": _min_gap_sp,
+        "onset_inversions": int(_spatial_inversions),
+        "gamma": round(float(styles.resolve_ductus_param(style, "duration_spacing_gamma", 0.60)), 4),
+        "bar_w_cv": _bar_w_cv,
+        "spearman_dx_dt": _spearman_dx_dt,
+        "max_core_occlusion_frac": 0.0,
+        "crowded_touching": _crowded_touching,
+        "cross_staff_beat_drift_sp": round(float(page_cross_staff_beat_drift_sp), 4),
+        "hw_spacing_mode": _spatial_spacing_mode,
+    }
+    _ink_arr = np.asarray(ink_rgb[:3], dtype=np.float64)
+    _chromatic_ink = bool(float(np.max(_ink_arr) - np.min(_ink_arr)) > 0.16)
+    _p_lum_v7 = float(0.299 * paper_rgb[0] + 0.587 * paper_rgb[1] + 0.114 * paper_rgb[2])
+    phys_v7: Dict[str, Any] = {
+        "outline_morphed": True,
+        "min_hollow_counter_frac": 0.22,
+        "visible_staff_lines_ge10pct": int(staff_contrast_info["visible_staff_lines_ge10pct"]),
+        "staff_mode": str(staff_contrast_info["staff_contrast_mode"]),
+        "layer_dy_rel_sp": round(float(page_pitch_slop), 4),
+        "polarity": -1 if _p_lum_v7 < 0.35 else 1,
+        "phi_clean_anchor": bool(clean_paper or is_clean_for_degrade),
+        "double_transfer": False,
+        "m_bi": round(float(style.get("ink_mass", 0.35) or 0.35), 4),
+        "sdf_smin": 0.0,
+        "chromatic_ink": _chromatic_ink,
+        "verso_mode": "mirrored" if has_verso_bleed_flag else "none",
+        "ledger_weight_scale": float(staff_contrast_info["ledger_weight_scale"]),
+    }
+    context_g5: Dict[str, Any] = dict(manuscript_summary.get("context_g5") or {
+        "non_gt_text_leak": False,
+        "erased_noteheads": False,
+        "furniture_tags": [],
+        "prose_gt_boxes": [],
+        "crossing_markup_tags": [],
+        "residual_ink_contrast_min": 1.0,
+        "crossing_mark_frac": 0.0,
+    })
+    context_g5["prose_gt_boxes"] = prose_boxes
 
     resolved_handoff_era = _resolve_handoff_era(style, eff_hist_era=eff_hist_era, eff_hist_clean=eff_hist_clean)
     suggested_profile = _suggest_degrade_profile(
@@ -6083,6 +6485,10 @@ def render_score_handwritten(
         "style_metadata": style_metadata,
         "handoff_meta": handoff_meta,
         "prose_boxes": prose_boxes,
+        "spatial_v6": spatial_v6,
+        "phys_v7": phys_v7,
+        "context_g5": context_g5,
+        "m10_distractors": list(_m10_distractors_drawn),
         "systems": gt_systems,
     }
     if manuscript_marks_log:

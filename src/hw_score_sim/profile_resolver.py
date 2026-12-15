@@ -1745,6 +1745,137 @@ def _jitter(base: float, lo: float, hi: float, span: float, domain: str, name: s
     return float(np.clip(base + (_u01(domain, name, era) - 0.5) * span, lo, hi))
 
 
+STAFF_CONTRAST_MODES: Tuple[str, ...] = (
+    "normal",
+    "ghosted",
+    "chromatic",
+    "inverted_heavy_staff",
+)
+
+CHROMATIC_STAFF_PALETTES: Dict[str, Tuple[float, float, float]] = {
+    "cyan": (0.24, 0.62, 0.74),
+    "green": (0.24, 0.56, 0.34),
+    "red": (0.72, 0.28, 0.26),
+    "sepia": (0.58, 0.44, 0.28),
+}
+
+
+def resolve_staff_contrast_params(
+    style: Dict[str, Any],
+    *,
+    paper_rgb: Sequence[float],
+    ink_rgb: Sequence[float],
+    staff_ink_rgb: Sequence[float],
+    rng: Optional[np.random.Generator] = None,
+) -> Dict[str, Any]:
+    """Resolve G7/V2 staff-vs-symbol contrast decoupling & `[P0]` >= 3 lines >= 10% contrast guard.
+
+    Returns dict with:
+      - ``staff_contrast_mode``: one of ``STAFF_CONTRAST_MODES``
+      - ``staff_rgb``: resolved RGB tuple for L1-L5 staff lines
+      - ``staff_line_contrast_scales``: length-5 list of contrast multipliers for L1-L5
+      - ``staff_lw_mult``: staff line width multiplier
+      - ``visible_staff_lines_ge10pct``: count of L1-L5 lines guaranteed >= 10% contrast vs paper
+      - ``chromatic_staff_hue``: Optional[str]
+      - ``ledger_weight_scale``: float in [0.45, 2.60]
+    """
+    raw_mode = str(style.get("staff_contrast_mode") or "normal").strip().lower()
+    if raw_mode == "auto":
+        u = float(rng.random()) if rng is not None else _u01("staff_cmode", str(style.get("name", "")), str(style.get("era", "")))
+        if u < 0.60:
+            mode = "normal"
+        elif u < 0.76:
+            mode = "ghosted"
+        elif u < 0.90:
+            mode = "chromatic"
+        else:
+            mode = "inverted_heavy_staff"
+    elif raw_mode in STAFF_CONTRAST_MODES:
+        mode = raw_mode
+    else:
+        mode = "normal"
+
+    p_rgb = np.asarray(paper_rgb[:3], dtype=np.float64)
+    i_rgb = np.asarray(ink_rgb[:3], dtype=np.float64)
+    s_rgb = np.asarray(staff_ink_rgb[:3], dtype=np.float64)
+    p_lum = float(0.299 * p_rgb[0] + 0.587 * p_rgb[1] + 0.114 * p_rgb[2])
+
+    ledger_scale = float(np.clip(float(style.get("ledger_weight_scale", 1.0) or 1.0), 0.45, 2.60))
+    chromatic_hue: Optional[str] = None
+    staff_lw_mult = 1.0
+    line_scales = [1.0, 1.0, 1.0, 1.0, 1.0]
+
+    def _u(tag: str) -> float:
+        if rng is not None:
+            return float(rng.random())
+        return _u01(tag, str(style.get("name", "")), str(style.get("era", "")))
+
+    if mode == "ghosted":
+        # Ghosted pre-ruled staves: 10-25% contrast vs paper, with [P0] guard: >= 3 L1-L5 lines >= 10% contrast.
+        target_c = float(style.get("ghosted_staff_contrast", 0.12 + 0.12 * _u("ghost_c")))
+        target_c = float(np.clip(target_c, 0.105, 0.25))
+        # Blend staff color toward paper so luminance delta == target_c
+        s_lum = float(0.299 * s_rgb[0] + 0.587 * s_rgb[1] + 0.114 * s_rgb[2])
+        cur_delta = max(abs(p_lum - s_lum), 1e-4)
+        blend = float(np.clip(target_c / cur_delta, 0.05, 1.0))
+        out_rgb = p_rgb + blend * (s_rgb - p_rgb)
+        # Ensure L1-L5 contrast floor >= 10.5% on at least 3 lines (and up to 5)
+        out_lum = float(0.299 * out_rgb[0] + 0.587 * out_rgb[1] + 0.114 * out_rgb[2])
+        if abs(p_lum - out_lum) < 0.105:
+            sign = -1.0 if p_lum >= 0.5 else 1.0
+            out_rgb = np.clip(p_rgb + sign * 0.12, 0.0, 1.0)
+        # Mild per-line ghosting variation while guaranteeing >= 3 lines >= 10% contrast
+        raw_scales = [0.85 + 0.30 * _u(f"gl_{k}") for k in range(5)]
+        # Guarantee at least 3 lines have scale >= 1.0 (thus >= 10.5% contrast)
+        top3 = sorted(range(5), key=lambda idx: raw_scales[idx], reverse=True)[:3]
+        for idx in top3:
+            raw_scales[idx] = max(1.0, raw_scales[idx])
+        line_scales = [round(float(v), 4) for v in raw_scales]
+        staff_lw_mult = 0.85
+    elif mode == "chromatic":
+        hue_req = str(style.get("chromatic_staff_hue") or "").strip().lower()
+        if hue_req in CHROMATIC_STAFF_PALETTES:
+            chromatic_hue = hue_req
+        else:
+            hues = tuple(CHROMATIC_STAFF_PALETTES.keys())
+            chromatic_hue = hues[int(_u("chrom_hue") * len(hues)) % len(hues)]
+        out_rgb = np.asarray(CHROMATIC_STAFF_PALETTES[chromatic_hue], dtype=np.float64)
+        # Ensure >= 12% luminance contrast vs paper
+        out_lum = float(0.299 * out_rgb[0] + 0.587 * out_rgb[1] + 0.114 * out_rgb[2])
+        if abs(p_lum - out_lum) < 0.12:
+            out_rgb = np.clip(out_rgb * 0.72, 0.0, 1.0)
+    elif mode == "inverted_heavy_staff":
+        # Heavy dark staff lines (0.28-0.65 contrast) decoupled from lighter symbol ink
+        target_c = float(style.get("inverted_staff_contrast", 0.28 + 0.37 * _u("inv_c")))
+        target_c = float(np.clip(target_c, 0.28, 0.65))
+        dark_target = np.clip(p_rgb - target_c, 0.05, 0.72)
+        out_rgb = 0.70 * dark_target + 0.30 * np.minimum(s_rgb, i_rgb)
+        staff_lw_mult = float(np.clip(1.35 + 0.45 * _u("inv_lw"), 1.35, 1.85))
+    else:
+        out_rgb = s_rgb
+
+    out_rgb = np.clip(out_rgb, 0.0, 1.0)
+    out_lum_final = float(0.299 * out_rgb[0] + 0.587 * out_rgb[1] + 0.114 * out_rgb[2])
+    base_contrast = abs(p_lum - out_lum_final)
+    visible_ge10 = sum(1 for sc in line_scales if base_contrast * sc >= 0.10)
+    if visible_ge10 < 3:
+        # Hard [P0] fallback guard: ensure at least 3 L1-L5 staff lines have >= 10% contrast
+        sign = -1.0 if p_lum >= 0.5 else 1.0
+        out_rgb = np.clip(p_rgb + sign * 0.14, 0.0, 1.0)
+        line_scales = [max(1.0, sc) if k < 3 else sc for k, sc in enumerate(line_scales)]
+        visible_ge10 = max(3, visible_ge10)
+
+    return {
+        "staff_contrast_mode": mode,
+        "staff_rgb": tuple(round(float(c), 4) for c in out_rgb),
+        "staff_line_contrast_scales": line_scales,
+        "staff_lw_mult": round(float(staff_lw_mult), 4),
+        "visible_staff_lines_ge10pct": int(visible_ge10),
+        "chromatic_staff_hue": chromatic_hue,
+        "ledger_weight_scale": round(float(ledger_scale), 4),
+    }
+
+
 def resolve_page_and_expressive_profile(
     style: Dict[str, Any],
     *,
@@ -2467,5 +2598,13 @@ def resolve_page_and_expressive_profile(
             resolved["verso_bleed_invert"] = True
     if scanner_margin_frac is not None and not clean_paper:
         resolved["scanner_margin_frac"] = round(float(np.clip(scanner_margin_frac, 0.0, 0.05)), 4)
+
+    # G7/V2 Staff-vs-symbol contrast decoupling & independent ledger weight scale
+    scm_raw = str(st.get("staff_contrast_mode") or resolved.get("staff_contrast_mode") or "normal").strip().lower()
+    if scm_raw not in STAFF_CONTRAST_MODES and scm_raw != "auto":
+        scm_raw = "normal"
+    resolved["staff_contrast_mode"] = scm_raw
+    lws_raw = st.get("ledger_weight_scale", resolved.get("ledger_weight_scale", 1.0))
+    resolved["ledger_weight_scale"] = round(float(np.clip(float(lws_raw if lws_raw is not None else 1.0), 0.45, 2.60)), 4)
 
     return resolved

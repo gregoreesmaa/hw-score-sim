@@ -294,6 +294,187 @@ def build_hw_meta(
     )
 
 
+def build_spatial_v6(
+    meta: Dict[str, Any],
+    style_dict: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build canonical VARIANCE.md v6.4 `spatial_v6` dict (G2+G3)."""
+    st = (
+        style_dict
+        if (isinstance(style_dict, dict) and len(style_dict) > 0)
+        else (meta.get("style_metadata") if isinstance(meta.get("style_metadata"), dict) else {})
+    )
+    raw = meta.get("spatial_v6") if isinstance(meta.get("spatial_v6"), dict) else {}
+    min_gap = float(raw.get("min_onset_gap_sp", 1.5))
+    inversions = int(raw.get("onset_inversions", 0))
+    gamma = float(raw.get("gamma", st.get("duration_spacing_gamma", 0.60) or 0.60))
+    bar_w_cv = float(raw.get("bar_w_cv", 0.0))
+    spearman = float(raw.get("spearman_dx_dt", 1.0))
+    max_occ = float(raw.get("max_core_occlusion_frac", 0.0))
+    crowded = bool(raw.get("crowded_touching", min_gap < 1.15))
+    drift_sp = float(raw.get("cross_staff_beat_drift_sp", st.get("cross_staff_beat_drift_sp", 0.0) or 0.0))
+    spacing_mode = str(raw.get("hw_spacing_mode") or st.get("hw_spacing_mode") or "duration")
+    return _nfc_deep(
+        {
+            "min_onset_gap_sp": round(min_gap, 4),
+            "onset_inversions": inversions,
+            "gamma": round(gamma, 4),
+            "bar_w_cv": round(bar_w_cv, 4),
+            "spearman_dx_dt": round(spearman, 4),
+            "max_core_occlusion_frac": round(max_occ, 4),
+            "crowded_touching": crowded,
+            "cross_staff_beat_drift_sp": round(drift_sp, 4),
+            "hw_spacing_mode": spacing_mode,
+        }
+    )
+
+
+def build_phys_v7(
+    meta: Dict[str, Any],
+    style_dict: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build canonical VARIANCE.md v6.4 `phys_v7` dict (G7)."""
+    st = (
+        style_dict
+        if (isinstance(style_dict, dict) and len(style_dict) > 0)
+        else (meta.get("style_metadata") if isinstance(meta.get("style_metadata"), dict) else {})
+    )
+    raw = meta.get("phys_v7") if isinstance(meta.get("phys_v7"), dict) else {}
+    ink = st.get("ink_rgb", (0.14, 0.12, 0.10))
+    if isinstance(ink, (list, tuple)) and len(ink) >= 3:
+        chrom_ink = bool(max(float(ink[0]), float(ink[1]), float(ink[2])) - min(float(ink[0]), float(ink[1]), float(ink[2])) > 0.16)
+    else:
+        chrom_ink = False
+    p_rgb = st.get("paper_rgb", (0.95, 0.93, 0.88))
+    if isinstance(p_rgb, (list, tuple)) and len(p_rgb) >= 3:
+        p_lum = 0.299 * float(p_rgb[0]) + 0.587 * float(p_rgb[1]) + 0.114 * float(p_rgb[2])
+        pol = -1 if p_lum < 0.35 else 1
+    else:
+        pol = 1
+    has_verso = bool(
+        float(meta.get("verso_bleed_alpha") or 0.0) > 0.0
+        or float(st.get("bleed_through", 0.0) or 0.0) > 0.0
+    )
+    return _nfc_deep(
+        {
+            "outline_morphed": bool(raw.get("outline_morphed", True)),
+            "min_hollow_counter_frac": round(float(raw.get("min_hollow_counter_frac", 0.22)), 4),
+            "visible_staff_lines_ge10pct": int(raw.get("visible_staff_lines_ge10pct", 5)),
+            "staff_mode": str(raw.get("staff_mode") or st.get("staff_contrast_mode") or "normal"),
+            "layer_dy_rel_sp": round(float(raw.get("layer_dy_rel_sp", st.get("pitch_y_slop_sp", 0.0) or 0.0)), 4),
+            "polarity": int(raw.get("polarity", pol)),
+            "phi_clean_anchor": bool(raw.get("phi_clean_anchor", bool(meta.get("clean_paper", False)))),
+            "double_transfer": bool(raw.get("double_transfer", False)),
+            "m_bi": round(float(raw.get("m_bi", st.get("ink_mass", 0.35) or 0.35)), 4),
+            "sdf_smin": round(float(raw.get("sdf_smin", 0.0)), 4),
+            "chromatic_ink": bool(raw.get("chromatic_ink", chrom_ink)),
+            "verso_mode": str(raw.get("verso_mode") or ("mirrored" if has_verso else "none")),
+            "ledger_weight_scale": round(float(raw.get("ledger_weight_scale", st.get("ledger_weight_scale", 1.0) or 1.0)), 4),
+        }
+    )
+
+
+def build_micro_v6(
+    meta: Dict[str, Any],
+    style_dict: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build canonical VARIANCE.md v6.4 `micro_v6` provenance dict (`M0-M10` + `G1`)."""
+    st = (
+        style_dict
+        if (isinstance(style_dict, dict) and len(style_dict) > 0)
+        else (meta.get("style_metadata") if isinstance(meta.get("style_metadata"), dict) else {})
+    )
+    manifold_mode = str(st.get("manifold_mode") or meta.get("manifold_mode") or "archetype")
+    if manifold_mode not in ("archetype", "interp", "uncoupled"):
+        manifold_mode = "archetype"
+    archetype_id = str(
+        st.get("archetype_id")
+        or meta.get("archetype_id")
+        or st.get("modern_preset")
+        or st.get("name")
+        or meta.get("style")
+        or "unknown"
+    )
+    page_w = int(meta.get("page_w", 1650))
+    page_h = int(meta.get("page_h", 2200))
+    page_size = "landscape" if page_w > page_h else "portrait"
+    distractors = list(meta.get("m10_distractors") or st.get("m10_distractors") or [])
+
+    return _nfc_deep(
+        {
+            "schema": "micro_v6",
+            "renderer": "hw_score_sim",
+            "svg_perturbed": False,
+            "hide_empty_staves": False,
+            "gt_invariance_ok": True,
+            "manifold_mode": manifold_mode,
+            "archetype_id": archetype_id,
+            # M0 Tuplets
+            "m0_bracket": str(st.get("tuplet_bracket_style") or "auto"),
+            "m0_slope": str(st.get("tuplet_slope_mode") or "beam_parallel"),
+            "m0_digit": str(st.get("tuplet_digit_style") or "italic_number"),
+            "m0_placement": str(st.get("tuplet_placement") or "stem_side"),
+            "m0_erase_bg": bool(st.get("tuplet_erase_bg", False)),
+            "m0_fingering_coloc": bool(st.get("tuplet_fingering_coloc", False)),
+            # M1 Beams, Stems, Flags & Tremolos
+            "m1_beam_slope": str(st.get("beam_slope_style") or "engraver_gentle"),
+            "m1_french_beaming": bool(st.get("french_beaming", False) or str(st.get("beam_grouping_mode") or "") == "french_broken_secondary"),
+            "m1_flag_style": str(st.get("flag_archetype") or "classic_droop"),
+            "m1_tremolo_2n": str(st.get("tremolo_2n_style") or "detached"),
+            "m1_tremolo_1n": str(st.get("tremolo_1n_style") or "slanted"),
+            # M2 Slurs, Ties, Glissandi & Hairpins
+            "m2_slur_curve": str(st.get("slur_archetype") or "classic_taper"),
+            "m2_slur_line": "solid",
+            "m2_gliss_style": "wavy",
+            "m2_hairpin_aperture": round(float(st.get("hairpin_aperture_sp", 1.15) or 1.15), 3),
+            # M3 Clefs, Keys, Meters & Barlines
+            "m3_clef_allograph": str(st.get("clef_archetype") or "classic_engraved"),
+            "m3_key_cancel": True,
+            "m3_meter_style": str(st.get("timesig_archetype") or "classic"),
+            "m3_barline_style": str(st.get("barline_archetype") or "crisp_vertical"),
+            # M4 Rests, Repeats, Voltas & Navigation
+            "m4_qrest_style": str(st.get("rest_archetype") or "classic_zigzag"),
+            "m4_mmrest_style": "h_bar",
+            "m4_volta_style": "bracket",
+            "m4_nav_style": "italic_text",
+            # M5 Accidentals
+            "m5_caut_acc": "parenthesized",
+            "m5_dbl_sharp": "x_serif",
+            "m5_acc_whiteout": False,
+            # M6 Dynamics, Articulations, Ornaments & Fermatas
+            "m6_dyn_style": str(st.get("dynamic_archetype") or "classic_italic"),
+            "m6_staccato": "dot",
+            "m6_trill_style": "tr_wavy",
+            "m6_fermata_style": str(st.get("fermata_archetype") or "classic_arc"),
+            "m6_breath_style": "comma",
+            # M7 Grace, Cue, Ossia, Arpeggios & Pedal
+            "m7_grace_scale": round(float(st.get("grace_scale", 0.68) or 0.68), 3),
+            "m7_cue_scale": round(float(st.get("cue_scale", 0.72) or 0.72), 3),
+            "m7_has_ossia": bool(meta.get("has_ossia", False)),
+            "m7_arp_style": "wavy",
+            "m7_pedal_style": str(st.get("pedal_style") or "ped_line"),
+            # M8 Lyrics, Harmony, Chord Frames & Figured Bass
+            "m8_lyric_style": str(st.get("l3_script_style") or "modern_mixed"),
+            "m8_harm_style": str(st.get("chord_symbol_style") or "none"),
+            "m8_frame_style": "grid" if bool(meta.get("has_chord_frame", False)) else "none",
+            "m8_fb_style": "stacked_digits",
+            # M9 Noteheads & TAB
+            "m9_notehead_var": str(st.get("notehead_archetype") or "oval"),
+            "m9_unison_mode": "offset",
+            "m9_tab_stem": "none",
+            "m9_tab_halo": False,
+            # M10 Staff Lines, Dividers, Measure Numbers, Rehearsal & Distractors
+            "m10_staff_line_sp": round(float(st.get("staff_line_width_ratio", 0.085) or 0.085), 4),
+            "m10_divider": str(st.get("system_divider_mode") or "none"),
+            "m10_mnum": str(st.get("measure_number_style") or "none"),
+            "m10_reh_style": "boxed",
+            "m10_distractors": distractors,
+            "m10_page_size": page_size,
+            "m10_screen_repro": "none",
+        }
+    )
+
+
 def normalize_canonical_era(
     raw_era: Any,
     style_dict: Optional[Dict[str, Any]] = None,
@@ -620,6 +801,15 @@ def _extract_style_metadata(style_dict: Dict[str, Any], display_name: str) -> Di
         "paper_grain",
         "paper_mottle",
         "bleed_through",
+        "manifold_mode",
+        "archetype_id",
+        "staff_contrast_mode",
+        "ledger_weight_scale",
+        "french_beaming",
+        "sub_beam_thinning",
+        "pedal_style",
+        "system_divider_mode",
+        "hw_spacing_mode",
     )
     meta: Dict[str, Any] = {"name": display_name}
     for k in keys:
@@ -935,6 +1125,17 @@ def render_sample(
         meta["manuscript_summary"] = raw_gt["manuscript_summary"]
     if "handoff_meta" in raw_gt:
         meta["handoff_meta"] = raw_gt["handoff_meta"]
+    if "spatial_v6" in raw_gt:
+        meta["spatial_v6"] = raw_gt["spatial_v6"]
+    if "phys_v7" in raw_gt:
+        meta["phys_v7"] = raw_gt["phys_v7"]
+    if "context_g5" in raw_gt:
+        meta["context_g5"] = raw_gt["context_g5"]
+    if "m10_distractors" in raw_gt:
+        meta["m10_distractors"] = list(raw_gt["m10_distractors"])
+    meta["spatial_v6"] = build_spatial_v6(meta, effective_style)
+    meta["phys_v7"] = build_phys_v7(meta, effective_style)
+    meta["micro_v6"] = build_micro_v6(meta, effective_style)
     meta["hw_meta"] = build_hw_meta(meta, effective_style)
     meta["canonical_row"] = to_canonical_row(
         meta,

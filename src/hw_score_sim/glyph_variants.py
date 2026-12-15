@@ -866,6 +866,112 @@ def _draw_blob_with_fill_density(
         )
 
 
+def measure_hollow_counter_contrast(
+    buf: np.ndarray,
+    nx: float,
+    ny: float,
+    rx: float,
+    ry: float,
+    angle_deg: float = 0.0,
+) -> float:
+    """Measure post-raster inner counter opening contrast of a hollow notehead in [0, 1]."""
+    h, w = buf.shape[:2]
+    rad = max(2, int(math.ceil(max(rx, ry) * 1.7)) + 3)
+    x0 = max(0, int(math.floor(nx)) - rad)
+    x1 = min(w, int(math.ceil(nx)) + rad + 1)
+    y0 = max(0, int(math.floor(ny)) - rad)
+    y1 = min(h, int(math.ceil(ny)) + rad + 1)
+    if x1 <= x0 + 2 or y1 <= y0 + 2:
+        return 1.0
+    patch = buf[y0:y1, x0:x1]
+    lum = (
+        0.299 * patch[:, :, 0].astype(np.float64)
+        + 0.587 * patch[:, :, 1].astype(np.float64)
+        + 0.114 * patch[:, :, 2].astype(np.float64)
+    )
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    dx = xx.astype(np.float64) - float(nx)
+    dy = yy.astype(np.float64) - float(ny)
+    th = math.radians(float(angle_deg))
+    ct, st = math.cos(-th), math.sin(-th)
+    xr = dx * ct - dy * st
+    yr = dx * st + dy * ct
+    rx_s = max(float(rx), 1.5)
+    ry_s = max(float(ry), 1.5)
+    r2 = (xr / rx_s) ** 2 + (yr / ry_s) ** 2
+
+    core_mask = r2 <= 0.30
+    if not np.any(core_mask):
+        cy_i = int(np.clip(round(ny) - y0, 0, lum.shape[0] - 1))
+        cx_i = int(np.clip(round(nx) - x0, 0, lum.shape[1] - 1))
+        core_mask = np.zeros_like(r2, dtype=bool)
+        core_mask[cy_i, cx_i] = True
+    rim_mask = (r2 >= 0.48) & (r2 <= 1.38)
+    if not np.any(rim_mask):
+        rim_mask = ~core_mask
+    bg_mask = r2 >= 1.55
+
+    core_vals = lum[core_mask]
+    core_lum = float(np.percentile(core_vals, 75.0))
+    rim_lum = float(np.percentile(lum[rim_mask], 15.0))
+    bg_lum = float(np.percentile(lum[bg_mask], 90.0)) if np.any(bg_mask) else float(np.max(lum))
+    denom = max(bg_lum - rim_lum, 1e-4)
+    rel = float(np.clip((core_lum - rim_lum) / denom, 0.0, 1.0))
+    abs_delta = float(np.clip(core_lum - rim_lum, 0.0, 1.0))
+    return float(min(rel, abs_delta) if denom >= 0.25 else rel)
+
+
+def _enforce_hollow_counter_contrast(
+    canvas: StrokeCanvas,
+    nx: float,
+    ny: float,
+    rx: float,
+    ry: float,
+    angle_deg: float,
+    min_contrast: float = 0.22,
+) -> float:
+    """Guarantee post-raster hollow-notehead inner counter opening >= 18% (G7 [P0-Renderer CI])."""
+    buf = getattr(canvas, "buf", None)
+    if buf is None or buf.ndim != 3:
+        return 1.0
+    cur = measure_hollow_counter_contrast(buf, nx, ny, rx, ry, angle_deg)
+    if cur >= min_contrast:
+        return cur
+    h, w = buf.shape[:2]
+    rad = max(2, int(math.ceil(max(rx, ry) * 1.7)) + 3)
+    x0 = max(0, int(math.floor(nx)) - rad)
+    x1 = min(w, int(math.ceil(nx)) + rad + 1)
+    y0 = max(0, int(math.floor(ny)) - rad)
+    y1 = min(h, int(math.ceil(ny)) + rad + 1)
+    if x1 <= x0 + 2 or y1 <= y0 + 2:
+        return cur
+    patch = buf[y0:y1, x0:x1]
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    dx = xx.astype(np.float64) - float(nx)
+    dy = yy.astype(np.float64) - float(ny)
+    th = math.radians(float(angle_deg))
+    ct, st = math.cos(-th), math.sin(-th)
+    xr = dx * ct - dy * st
+    yr = dx * st + dy * ct
+    rx_s = max(float(rx), 1.8)
+    ry_s = max(float(ry), 1.8)
+    r2 = (xr / rx_s) ** 2 + (yr / ry_s) ** 2
+    bg_mask = r2 >= 1.55
+    if np.any(bg_mask):
+        paper_rgb = np.percentile(patch[bg_mask], 88.0, axis=0).astype(np.float32)
+    else:
+        paper_rgb = np.array([0.96, 0.95, 0.92], dtype=np.float32)
+    # Soft elliptical inner counter restoration (preserves outer calligraphic rim)
+    alpha = np.clip((0.36 - r2) / 0.22, 0.0, 1.0).astype(np.float32) * np.float32(0.92)
+    if float(np.max(alpha)) < 0.5:
+        cy_i = int(np.clip(round(ny) - y0, 0, alpha.shape[0] - 1))
+        cx_i = int(np.clip(round(nx) - x0, 0, alpha.shape[1] - 1))
+        alpha[cy_i, cx_i] = np.float32(0.92)
+    patch[:] = patch * (np.float32(1.0) - alpha[:, :, None]) + paper_rgb[None, None, :] * alpha[:, :, None]
+    np.clip(patch, 0.0, 1.0, out=patch)
+    return measure_hollow_counter_contrast(buf, nx, ny, rx, ry, angle_deg)
+
+
 def draw_notehead(
     canvas: StrokeCanvas,
     duration_kind: str,
@@ -961,6 +1067,7 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, verts, color_rgb, max(0.9, sp * 0.17 * size_s), style, kind="hollow_notehead"
             )
+            _enforce_hollow_counter_contrast(canvas, nx_s, ny_s, max(w_bar, sp * 0.30), max(h_half * 0.7, sp * 0.28), 0.0)
         else:
             local_s = dict(style)
             local_s["taper_start"] = 0.04
@@ -1007,6 +1114,8 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, fill2, color_rgb, max(0.9, sp * 0.30 * size_d), style, kind="notehead_diamond"
             )
+        else:
+            _enforce_hollow_counter_contrast(canvas, nx_d, ny_d, rx_d, ry_d, math.degrees(rad_d))
         return
 
     if nh_shape_norm in ("triangle", "nh-triangle"):
@@ -1036,6 +1145,8 @@ def draw_notehead(
             bar2 = np.array([[nx_t - rx_t * 0.24, ny_t - ry_t * 0.14], [nx_t + rx_t * 0.24, ny_t - ry_t * 0.14]], dtype=np.float64)
             draw_calligraphic_polyline(canvas, bar1, color_rgb, max(1.0, sp * 0.34 * size_t), style, kind="notehead_triangle")
             draw_calligraphic_polyline(canvas, bar2, color_rgb, max(0.9, sp * 0.28 * size_t), style, kind="notehead_triangle")
+        else:
+            _enforce_hollow_counter_contrast(canvas, nx_t, ny_t + ry_t * 0.18, rx_t * 0.72, ry_t * 0.62, 0.0)
         return
 
     if nh_shape_norm in ("square", "nh-square"):
@@ -1063,6 +1174,8 @@ def draw_notehead(
         if not is_hollow_q:
             mid_fill = np.array([[nx_q - rx_q * 0.65, ny_q], [nx_q + rx_q * 0.65, ny_q]], dtype=np.float64)
             draw_calligraphic_polyline(canvas, mid_fill, color_rgb, max(1.1, sp * 0.56 * size_q), style, kind="notehead_square")
+        else:
+            _enforce_hollow_counter_contrast(canvas, nx_q, ny_q, rx_q, ry_q, 0.0)
         return
 
     forced = style.get("notehead_archetype")
@@ -1197,6 +1310,10 @@ def draw_notehead(
         if _nh_organic:
             open_prob = min(0.72, open_prob + 0.14 * float(np.clip(style.get("_page_sys_frac", 0.0) or 0.0, 0.0, 1.0)))
         gap = float(rng.uniform(0.05, 0.16)) if rng.random() < open_prob else 0.0
+        _h_min_r = max(2.2, 0.22 * sp)
+
+        def _guard_hollow(rx_g: float, ry_g: float, ang_deg_g: float) -> None:
+            _enforce_hollow_counter_contrast(canvas, nx, ny, max(rx_g, _h_min_r), max(ry_g, _h_min_r), ang_deg_g)
 
         if arch == "hollow_diamond":
             rx = sp * (0.72 if is_whole else 0.66) * size_j * rx_mult * float(rng.uniform(0.94, 1.08))
@@ -1209,21 +1326,23 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, pts, color_rgb, max(0.85, sp * (0.22 if is_whole else 0.20) * size_j * stroke_mult), style, kind="hollow_notehead"
             )
+            _guard_hollow(rx, ry, math.degrees(rad))
             return
 
         if arch == "slim_oval":
             rx = sp * 0.72 * w_boost * size_j * rx_mult * float(rng.uniform(0.94, 1.08))
-            ry = sp * 0.23 * size_j * ry_mult * float(rng.uniform(0.92, 1.08))
+            ry = max(_h_min_r, sp * 0.25 * size_j * ry_mult * float(rng.uniform(0.92, 1.08)))
             angle = float(rng.normal(base_angle - 4.0, 5.5))
             local_style = dict(style)
-            local_style["hollow_stroke_ratio"] = float(style.get("hollow_stroke_ratio", 0.44)) * 0.68
+            local_style["hollow_stroke_ratio"] = min(0.40, float(style.get("hollow_stroke_ratio", 0.44)) * 0.68)
             draw_filled_blob(canvas, nx, ny, rx, ry, angle, color_rgb, local_style, hollow=True, open_gap=gap)
+            _guard_hollow(rx, ry, angle)
             return
 
         if arch == "needle_slash":
             # Razor-thin double-hairline needle loop enclosing a narrow slit.
             rx = sp * 0.76 * w_boost * size_j * rx_mult
-            ry = sp * 0.16 * size_j * ry_mult
+            ry = max(_h_min_r, sp * 0.22 * size_j * ry_mult)
             rad = math.radians(float(rng.normal(base_angle - 14.0, 6.0)))
             top_arc = _eval_quad(
                 np.array([-rx, 0.0]),
@@ -1243,12 +1362,13 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, pts, color_rgb, max(0.55, sp * 0.11 * size_j * stroke_mult), local_style, kind="hollow_notehead"
             )
+            _guard_hollow(rx, ry, math.degrees(rad))
             return
 
         if arch == "hairline_dash":
             # Flat horizontal hairline capsule / hollow bracket slit.
             rx = sp * 0.72 * w_boost * size_j * rx_mult
-            ry = sp * 0.18 * size_j * ry_mult
+            ry = max(_h_min_r, sp * 0.22 * size_j * ry_mult)
             rad = math.radians(float(rng.normal(0.0, 5.0)))
             upper = _eval_quad(np.array([-rx, -ry * 0.3]), np.array([0.0, -ry * 1.2]), np.array([rx, -ry * 0.2]), n=9)
             lower = _eval_quad(np.array([rx, ry * 0.2]), np.array([0.0, ry * 1.2]), np.array([-rx, ry * 0.3]), n=9)
@@ -1258,32 +1378,35 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, pts, color_rgb, max(0.55, sp * 0.11 * size_j * stroke_mult), local_style, kind="hollow_notehead"
             )
+            _guard_hollow(rx, ry, math.degrees(rad))
             return
 
         if arch == "vertical_tick":
             # Tall narrow vertical hollow slit.
-            rx = sp * 0.22 * w_boost * size_j * ry_mult
+            rx = max(_h_min_r, sp * 0.24 * w_boost * size_j * ry_mult)
             ry = sp * 0.56 * size_j * rx_mult
             angle = float(rng.normal(0.0, 7.0))
             local_style = dict(style)
-            local_style["hollow_stroke_ratio"] = float(style.get("hollow_stroke_ratio", 0.44)) * 0.65
+            local_style["hollow_stroke_ratio"] = min(0.40, float(style.get("hollow_stroke_ratio", 0.44)) * 0.65)
             draw_filled_blob(canvas, nx, ny, rx, ry, angle, color_rgb, local_style, hollow=True, open_gap=gap)
+            _guard_hollow(rx, ry, angle)
             return
 
         if arch == "pinprick_dot":
             # Tiny delicate hollow eyelet ring — enforce legibility floor so low notehead_scale never vanishes
-            rx = max(2.4, sp * 0.38, sp * 0.36 * w_boost * size_j * rx_mult)
-            ry = max(2.2, sp * 0.34, sp * 0.30 * size_j * ry_mult)
+            rx = max(2.6, sp * 0.38, sp * 0.36 * w_boost * size_j * rx_mult)
+            ry = max(2.4, sp * 0.34, sp * 0.30 * size_j * ry_mult)
             angle = float(rng.normal(base_angle * 0.5, 8.0))
             local_style = dict(style)
-            local_style["hollow_stroke_ratio"] = 0.48
+            local_style["hollow_stroke_ratio"] = 0.42
             draw_filled_blob(canvas, nx, ny, rx, ry, angle, color_rgb, local_style, hollow=True, open_gap=gap)
+            _guard_hollow(rx, ry, angle)
             return
 
         if arch == "slim_diamond":
             # Razor-sharp elongated narrow hollow diamond.
             rx = sp * 0.76 * w_boost * size_j * rx_mult
-            ry = sp * 0.24 * size_j * ry_mult
+            ry = max(_h_min_r, sp * 0.26 * size_j * ry_mult)
             rad = math.radians(float(rng.normal(base_angle * 0.6, 5.5)))
             verts = np.array([[rx, 0.0], [0.0, -ry], [-rx, 0.0], [0.0, ry], [rx, 0.0]], dtype=np.float64)
             verts += rng.normal(0.0, 0.025 * sp, size=verts.shape)
@@ -1291,6 +1414,7 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, pts, color_rgb, max(0.60, sp * 0.13 * size_j * stroke_mult), style, kind="hollow_notehead"
             )
+            _guard_hollow(rx, ry, math.degrees(rad))
             return
 
         if arch == "boomerang_hook":
@@ -1304,6 +1428,7 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, pts, color_rgb, max(0.75, sp * 0.16 * size_j * stroke_mult), style, kind="hollow_notehead"
             )
+            _guard_hollow(rx, ry, math.degrees(rad))
             return
 
         if arch == "open_loop":
@@ -1313,6 +1438,7 @@ def draw_notehead(
             angle = float(rng.normal(base_angle, 7.0))
             forced_gap = float(rng.uniform(0.22, 0.38))
             draw_filled_blob(canvas, nx, ny, rx, ry, angle, color_rgb, style, hollow=True, open_gap=forced_gap)
+            _guard_hollow(rx, ry, angle)
             return
 
         if arch == "zigzag_fill":
@@ -1332,6 +1458,7 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, pts, color_rgb, max(0.80, sp * 0.18 * size_j * stroke_mult), style, kind="hollow_notehead"
             )
+            _guard_hollow(rx, ry, math.degrees(rad))
             return
 
         if arch == "broad_nib_lozenge":
@@ -1352,17 +1479,19 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, pts, color_rgb, max(0.85, sp * 0.20 * size_j * stroke_mult), style, kind="hollow_notehead"
             )
+            _guard_hollow(rx, ry, math.degrees(rad))
             return
 
         if arch == "ink_blot":
-            # Heavy, uneven, heavily-pooled hollow ink ring.
+            # Heavy, uneven, heavily-pooled hollow ink ring (capped so inner counter stays >= 18%).
             rx = sp * 0.70 * w_boost * size_j * rx_mult
             ry = sp * 0.52 * size_j * ry_mult
             angle = float(rng.normal(base_angle * 0.6, 8.0))
             local_style = dict(style)
-            local_style["hollow_stroke_ratio"] = float(style.get("hollow_stroke_ratio", 0.44)) * 1.45
+            local_style["hollow_stroke_ratio"] = min(0.46, float(style.get("hollow_stroke_ratio", 0.44)) * 1.25)
             local_style["ink_pooling"] = min(0.85, float(style.get("ink_pooling", 0.2)) + 0.30)
             draw_filled_blob(canvas, nx, ny, rx, ry, angle, color_rgb, local_style, hollow=True, open_gap=gap * 0.5)
+            _guard_hollow(rx, ry, angle)
             return
 
         if arch == "chevron_wedge":
@@ -1381,6 +1510,7 @@ def draw_notehead(
             draw_calligraphic_polyline(
                 canvas, pts, color_rgb, max(0.80, sp * 0.19 * size_j * stroke_mult), style, kind="hollow_notehead"
             )
+            _guard_hollow(rx, ry, math.degrees(rad))
             return
 
         if arch == "heavy_wedge":
@@ -1388,8 +1518,9 @@ def draw_notehead(
             ry = sp * (0.48 if is_whole else 0.44) * size_j * ry_mult
             angle = float(rng.normal(base_angle - 6.0, 5.5))
             local_style = dict(style)
-            local_style["hollow_stroke_ratio"] = float(style.get("hollow_stroke_ratio", 0.44)) * 1.28
+            local_style["hollow_stroke_ratio"] = min(0.46, float(style.get("hollow_stroke_ratio", 0.44)) * 1.18)
             draw_filled_blob(canvas, nx, ny, rx, ry, angle, color_rgb, local_style, hollow=True, open_gap=gap)
+            _guard_hollow(rx, ry, angle)
             return
 
         if arch == "slash":
@@ -1409,6 +1540,7 @@ def draw_notehead(
             sign = 1.0 if rng.random() < 0.5 else -1.0
             flick = _rot_pts(np.array([[sign * rx * 0.85, 0.0], [sign * rx * 1.22, -ry * 0.12]], dtype=np.float64), nx, ny, rad)
             draw_calligraphic_polyline(canvas, flick, color_rgb, max(0.7, sp * 0.16 * size_j * stroke_mult), style, kind="notehead_flick")
+            _guard_hollow(rx, ry, angle)
             return
         else:  # "oval"
             rx = sp * (0.72 if is_whole else 0.64) * size_j * rx_mult * float(rng.uniform(0.94, 1.08))
@@ -1416,6 +1548,7 @@ def draw_notehead(
             angle = float(rng.normal(base_angle * (0.4 if is_whole else 1.0), 6.5))
 
         draw_filled_blob(canvas, nx, ny, rx, ry, angle, color_rgb, style, hollow=True, open_gap=gap)
+        _guard_hollow(rx, ry, angle)
         return
 
     # ------------------------------------------------------------------
@@ -2652,6 +2785,21 @@ def compute_beam_geometry(
     }
 
 
+def resolve_french_beaming(style: dict) -> bool:
+    """Return True if French beaming (interior stems stop at inner/primary beam) is active (M1)."""
+    if "french_beaming" in style and style["french_beaming"] is not None:
+        return bool(style["french_beaming"])
+    return str(style.get("beam_grouping_mode") or "") == "french_broken_secondary"
+
+
+def resolve_sub_beam_thinning(style: dict) -> float:
+    """Return secondary/tertiary sub-beam width multiplier in [0.80, 0.95] (M1)."""
+    raw = style.get("sub_beam_thinning")
+    if raw is not None:
+        return float(np.clip(float(raw), 0.80, 0.95))
+    return 0.88
+
+
 def draw_beam(
     canvas: StrokeCanvas,
     x0: float,
@@ -2664,6 +2812,7 @@ def draw_beam(
     rng: np.random.Generator,
     extra_sag_px: float = 0.0,
     junction_ts: Optional[Sequence[float]] = None,
+    beam_level: int = 0,
 ) -> None:
     """Draw a polymorphic handwritten beam across 14 distinct morphological archetypes."""
     dx = x1 - x0
@@ -2691,10 +2840,16 @@ def draw_beam(
     thick_scale = float(np.clip(style.get("beam_thickness_scale", 1.0), 0.45, 2.10))
     base_w = max(1.1, sp * float(style.get("beam_width_ratio", 0.46)) * thick_scale * float(rng.uniform(0.94, 1.06)))
     is_multi_beam = bool(style.get("_multi_beam", False))
+    eff_beam_level = int(beam_level or style.get("_beam_level", 0) or 0)
+    if eff_beam_level >= 1:
+        sub_thin = resolve_sub_beam_thinning(style)
+        base_w = max(0.85, base_w * sub_thin)
     multi_beam_cap = min(max(1.1, sp * 0.32), max(1.1, 0.48 * get_beam_spacing_sp(style) * sp))
     if is_multi_beam:
         # Enforce clear white inter-beam gap on 16th/32nd multi-beam groups
         base_w = min(base_w, multi_beam_cap)
+        if eff_beam_level >= 1:
+            base_w = max(0.85, min(base_w, multi_beam_cap * resolve_sub_beam_thinning(style)))
 
     local_style = dict(style)
     local_style["taper_start"] = 0.05
@@ -2924,7 +3079,8 @@ def draw_ledger_line(
 ) -> None:
     """Draw a single handwritten ledger line in one of 5 morphological ledger_style variants."""
     lstyle = resolve_ledger_style(style)
-    w_base = max(0.95, sp * 0.095 * float(style.get("stroke_scale", 1.0)))
+    ledger_weight_scale = float(np.clip(style.get("ledger_weight_scale", 1.0) or 1.0, 0.45, 2.60))
+    w_base = max(0.55, sp * 0.095 * float(style.get("stroke_scale", 1.0)) * ledger_weight_scale)
     local_style = dict(style)
 
     # Round 14A (Historical-ONLY): organic hand-drawn ledger dash length, asymmetry & tilt jitter

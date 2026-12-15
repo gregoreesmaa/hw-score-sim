@@ -37,6 +37,8 @@ from .styles import (
 
 _BLAKE2B_PERSON = b"hw_score_sim_v1"  # <= 16 bytes
 DEFAULT_MODERN_ERA_RATIO: float = 0.55  # VARIANCE.md §3.1 target [0.50, 0.65]
+MANIFOLD_MODES: tuple[str, ...] = ("archetype", "interp", "uncoupled")
+MANIFOLD_PROBS: tuple[float, float, float] = (0.70, 0.20, 0.10)
 
 
 def derive_seed(
@@ -475,6 +477,7 @@ class ScribeSampler:
         bottom_blank_staves_prob: Optional[float] = None,
         archival_preset: Optional[str] = None,
         modern_era_ratio: Optional[float] = None,
+        manifold_mode: Optional[str] = None,
     ) -> None:
         if preset not in DIFFICULTY_PRESETS:
             valid = ", ".join(DIFFICULTY_ORDER)
@@ -505,6 +508,11 @@ class ScribeSampler:
             raise ValueError(
                 f"archival_preset must be 'archival_v091', 'v091_archival', 'dense_quartet', 'dense_archival', or 'faint_sepia_bleed', got {archival_preset!r}"
             )
+        if manifold_mode is not None and manifold_mode.strip().lower() not in MANIFOLD_MODES:
+            raise ValueError(
+                f"manifold_mode must be one of {MANIFOLD_MODES}, got {manifold_mode!r}"
+            )
+        self.manifold_mode: Optional[str] = manifold_mode.strip().lower() if manifold_mode is not None else None
 
         self.preset: str = preset
         self.master_seed: int = int(master_seed)
@@ -637,19 +645,83 @@ class ScribeSampler:
 
         jitter, interp_prob, bounds, tiers = self._active_envelope()
 
+        # G1 70/20/10 Correlated Manifold Mode selection (deterministic stateless BLAKE2b seed)
+        manifold_seed = derive_seed(self.master_seed, score_id, variant_idx, stage="manifold")
+        m_rng = np.random.default_rng(manifold_seed)
+        if self.manifold_mode is not None:
+            active_manifold = self.manifold_mode
+        else:
+            u_m = float(m_rng.random())
+            if u_m < MANIFOLD_PROBS[0]:
+                active_manifold = "archetype"
+            elif u_m < MANIFOLD_PROBS[0] + MANIFOLD_PROBS[1]:
+                active_manifold = "interp"
+            else:
+                active_manifold = "uncoupled"
+
+        def _apply_uncoupled_mix(
+            base_dict: dict[str, Any],
+            donor_pool: Sequence[str],
+            u_rng: np.random.Generator,
+        ) -> dict[str, Any]:
+            from .profile_resolver import STAFF_CONTRAST_MODES
+            from .styles import get_style
+
+            mixed = _copy_style_dict(base_dict)
+            if donor_pool:
+                d_glyph = get_style(str(donor_pool[int(u_rng.integers(0, len(donor_pool)))]))
+                d_ink = get_style(str(donor_pool[int(u_rng.integers(0, len(donor_pool)))]))
+                for gk in (
+                    "notehead_archetype",
+                    "stem_archetype",
+                    "flag_archetype",
+                    "beam_archetype",
+                    "clef_archetype",
+                    "barline_archetype",
+                ):
+                    if gk in d_glyph:
+                        mixed[gk] = d_glyph[gk]
+                if self.ink is None and "ink_rgb" in d_ink:
+                    mixed["ink_rgb"] = d_ink["ink_rgb"]
+                if self.paper is None and "paper_rgb" in d_ink:
+                    mixed["paper_rgb"] = d_ink["paper_rgb"]
+            mixed["staff_contrast_mode"] = str(STAFF_CONTRAST_MODES[int(u_rng.integers(0, len(STAFF_CONTRAST_MODES)))])
+            mixed["ledger_weight_scale"] = round(float(u_rng.uniform(0.45, 2.60)), 4)
+            mixed["slant_deg"] = round(float(u_rng.uniform(-16.0, 20.0)), 2)
+            return mixed
+
         # §3.1 20c-21c modern preset sampling branch (default 55% for unpinned era='all')
         if self.modern_era_ratio > 0.0:
             era_seed = derive_seed(self.master_seed, score_id, variant_idx, stage="era_mix")
             era_rng = np.random.default_rng(era_seed)
             if self.modern_era_ratio >= 1.0 or float(era_rng.random()) < self.modern_era_ratio:
                 from .modern_presets import sample_modern_preset
+                from .styles import interpolate_styles
 
-                mod_scribe = sample_modern_preset(seed=int(scribe_seed & 0x7FFFFFFF), jitter=True)
+                mod_a = sample_modern_preset(seed=int(scribe_seed & 0x7FFFFFFF), jitter=True)
+                arch_a = str(mod_a.get("modern_preset") or mod_a.get("name") or "modern_preset")
+                if active_manifold == "interp":
+                    mod_b = sample_modern_preset(seed=int((scribe_seed ^ 0x5A3C9E1) & 0x7FFFFFFF), jitter=True)
+                    arch_b = str(mod_b.get("modern_preset") or mod_b.get("name") or "modern_preset_b")
+                    alpha_beta = float(m_rng.beta(2.0, 2.0))
+                    mod_scribe = interpolate_styles(mod_a, mod_b, alpha_beta, rng=m_rng)
+                    archetype_id = f"{arch_a}__{arch_b}"
+                elif active_manifold == "uncoupled":
+                    mod_scribe = _apply_uncoupled_mix(mod_a, list_styles(), m_rng)
+                    archetype_id = f"uncoupled_{arch_a}"
+                else:
+                    # 70% archetype + correlated ±15-25% jitter
+                    arch_jitter = float(m_rng.uniform(0.15, 0.25))
+                    mod_scribe = sample_random_scribe(m_rng, base_style=mod_a, jitter=min(jitter, arch_jitter) if jitter < 0.15 else arch_jitter)
+                    archetype_id = arch_a
+
                 if self.ink is not None or self.paper is not None:
                     mod_scribe = apply_ink_and_paper(mod_scribe, ink=self.ink, paper=self.paper)
                 resolved = _clamp_style_to_bounds(mod_scribe, bounds)
                 resolved["name"] = f"scribe_{scribe_seed & 0xFFFFFFFF:08x}"
                 resolved["era"] = "20c_21c"
+                resolved["manifold_mode"] = active_manifold
+                resolved["archetype_id"] = archetype_id
                 if self.scanner_margin_frac is not None:
                     resolved["scanner_margin_frac"] = round(self.scanner_margin_frac, 4)
                 return resolved, render_seed
@@ -663,18 +735,31 @@ class ScribeSampler:
         else:
             pool = self._resolve_pool(tiers)
 
-        if len(pool) >= 2 and float(rng.random()) < interp_prob:
-            # Sample two styles from the curriculum pool and interpolate + jitter.
+        if active_manifold == "interp" and len(pool) >= 2:
+            # 20% Beta(2,2) cross-scribe interpolation
             from .styles import interpolate_styles
 
-            idx_a = int(rng.integers(0, len(pool)))
-            idx_b = int(rng.integers(0, len(pool)))
-            alpha = float(rng.uniform(0.0, 1.0))
-            base = interpolate_styles(pool[idx_a], pool[idx_b], alpha, rng=rng)
-            scribe = sample_random_scribe(rng, base_style=base, jitter=jitter)
+            idx_a = int(m_rng.integers(0, len(pool)))
+            idx_b = int(m_rng.integers(0, len(pool)))
+            if idx_b == idx_a and len(pool) > 1:
+                idx_b = (idx_a + 1) % len(pool)
+            alpha = float(m_rng.beta(2.0, 2.0))
+            base = interpolate_styles(pool[idx_a], pool[idx_b], alpha, rng=m_rng)
+            scribe = sample_random_scribe(m_rng, base_style=base, jitter=jitter)
+            archetype_id = f"{pool[idx_a]}__{pool[idx_b]}"
+        elif active_manifold == "uncoupled":
+            # 10% adversarial uncoupled manifold draw
+            idx = int(m_rng.integers(0, len(pool)))
+            base_s = sample_random_scribe(m_rng, base_style=pool[idx], jitter=jitter)
+            scribe = _apply_uncoupled_mix(base_s, pool, m_rng)
+            archetype_id = f"uncoupled_{pool[idx]}"
         else:
-            idx = int(rng.integers(0, len(pool)))
-            scribe = sample_random_scribe(rng, base_style=pool[idx], jitter=jitter)
+            # 70% single house/scribe archetype + ±15-25% correlated jitter
+            idx = int(m_rng.integers(0, len(pool)))
+            arch_jitter = float(m_rng.uniform(0.15, 0.25))
+            eff_jitter = min(jitter, arch_jitter) if jitter < 0.15 else arch_jitter
+            scribe = sample_random_scribe(m_rng, base_style=pool[idx], jitter=eff_jitter)
+            archetype_id = str(pool[idx])
 
         if self.ink is not None or self.paper is not None:
             scribe = apply_ink_and_paper(scribe, ink=self.ink, paper=self.paper)
@@ -682,6 +767,8 @@ class ScribeSampler:
         resolved = _clamp_style_to_bounds(scribe, bounds)
         # Attach a deterministic readable name tied to the stateless seed.
         resolved["name"] = f"scribe_{scribe_seed & 0xFFFFFFFF:08x}"
+        resolved["manifold_mode"] = active_manifold
+        resolved["archetype_id"] = archetype_id
         if self.historical_clean:
             from .profile_resolver import sanitize_historical_clean_style
 
@@ -866,6 +953,8 @@ class ScribeSampler:
 
 __all__ = [
     "DEFAULT_MODERN_ERA_RATIO",
+    "MANIFOLD_MODES",
+    "MANIFOLD_PROBS",
     "derive_seed",
     "DIFFICULTY_ORDER",
     "DIFFICULTY_PRESETS",
