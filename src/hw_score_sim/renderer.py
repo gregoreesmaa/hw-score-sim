@@ -1284,6 +1284,68 @@ def _draw_articulation(
     expressive_glyphs.draw_articulation_variant(canvas, art, cx, cy, above, sp, ink_rgb, style, np_rng)
 
 
+def _compute_tuplet_bracket_geometry(
+    t_items: Sequence[Tuple[Any, ...]],
+    sp: float,
+    rng: np.random.Generator,
+) -> Tuple[float, float, float, float, bool]:
+    """Compute tuplet bracket endpoints ``(tx0, ty0, tx1, ty1, above)``.
+
+    Supports:
+    - Notehead-side placement (flips ``above`` on ~28% of tuplets while clearing noteheads).
+    - Sloped brackets following first/last tuplet endpoints (clamped to ``|slope| <= 0.35``)
+      on ~55% of beamed tuplets, shifted cleanly clear of all intermediate notes/stems.
+    """
+    tx0 = float(t_items[0][0]) - sp * 0.35
+    tx1 = float(t_items[-1][0]) + sp * 0.35
+    sdir_avg = sum(int(it[4]) for it in t_items)
+    above = sdir_avg >= 0
+    if float(rng.random()) < 0.28:
+        above = not above
+
+    is_beamed = sum(1 for it in t_items if len(it) > 6 and bool(it[6])) >= 2
+    dx = tx1 - tx0
+    if is_beamed and dx > sp * 0.5 and float(rng.random()) < 0.55:
+        if above:
+            raw_y0 = float(t_items[0][1]) - sp * 0.35
+            raw_y1 = float(t_items[-1][1]) - sp * 0.35
+        else:
+            raw_y0 = float(t_items[0][2]) + sp * 0.35
+            raw_y1 = float(t_items[-1][2]) + sp * 0.35
+        slope = float(np.clip((raw_y1 - raw_y0) / max(1e-3, dx), -0.35, 0.35))
+        y_mid_t = 0.5 * (raw_y0 + raw_y1)
+        ty0 = y_mid_t - 0.5 * slope * dx
+        ty1 = y_mid_t + 0.5 * slope * dx
+        # Shift clear of all intermediate noteheads/stems while preserving exact clamped slope.
+        if above:
+            shift = 0.0
+            for it in t_items:
+                u = float(np.clip((float(it[0]) - tx0) / max(1e-3, dx), 0.0, 1.0))
+                y_line = ty0 + u * (ty1 - ty0)
+                req_y = float(it[1]) - sp * 0.35
+                if y_line > req_y:
+                    shift = max(shift, y_line - req_y)
+            ty0 -= shift
+            ty1 -= shift
+        else:
+            shift = 0.0
+            for it in t_items:
+                u = float(np.clip((float(it[0]) - tx0) / max(1e-3, dx), 0.0, 1.0))
+                y_line = ty0 + u * (ty1 - ty0)
+                req_y = float(it[2]) + sp * 0.35
+                if y_line < req_y:
+                    shift = max(shift, req_y - y_line)
+            ty0 += shift
+            ty1 += shift
+    else:
+        if above:
+            ty0 = ty1 = min(float(it[1]) for it in t_items) - sp * 0.35
+        else:
+            ty0 = ty1 = max(float(it[2]) for it in t_items) + sp * 0.35
+
+    return tx0, ty0, tx1, ty1, above
+
+
 def _draw_tuplet_bracket(
     canvas: Any,
     stroke_mod: Any,
@@ -4259,7 +4321,7 @@ def render_score_handwritten(
                         beam_group_dir[bg_id] = -1 if avg_s >= 4.0 else 1
 
                     beam_groups: Dict[int, List[Tuple[float, float, float, int, str]]] = {}
-                    tuplet_groups: Dict[int, List[Tuple[float, float, float, int, int]]] = {}
+                    tuplet_groups: Dict[int, List[Tuple[float, float, float, int, int, Optional[int], bool]]] = {}
                     prev_note_by_voice: Dict[int, Dict[str, Any]] = {}
                     open_hopo: Dict[int, Tuple[float, float, str]] = {}
                     n_staff_lines_m = max(1, min(6, int(getattr(st_lay, "staff_lines", 5) or 5)))
@@ -4369,7 +4431,7 @@ def render_score_handwritten(
                                     )
                             if ev.tuplet_id is not None and ev.tuplet_actual:
                                 tuplet_groups.setdefault(ev.tuplet_id, []).append(
-                                    (ex, yc - sp * 2.4, yc + sp * 2.4, ev.tuplet_actual, 1 if ev.voice % 2 == 1 else -1, getattr(ev, "tuplet_normal", None))
+                                    (ex, yc - sp * 2.4, yc + sp * 2.4, ev.tuplet_actual, 1 if ev.voice % 2 == 1 else -1, getattr(ev, "tuplet_normal", None), False)
                                 )
                             continue
 
@@ -4970,7 +5032,7 @@ def render_score_handwritten(
                             top_ref = min(min(ys_note), tip_y) - sp * 0.95
                             bot_ref = max(max(ys_note), tip_y) + sp * 0.95
                             tuplet_groups.setdefault(ev.tuplet_id, []).append(
-                                (ex, top_ref, bot_ref, ev.tuplet_actual, stem_dir, getattr(ev, "tuplet_normal", None))
+                                (ex, top_ref, bot_ref, ev.tuplet_actual, stem_dir, getattr(ev, "tuplet_normal", None), eff_bg is not None)
                             )
 
                         rendered_notes[(m_idx, ev_idx)] = (
@@ -5206,18 +5268,11 @@ def render_score_handwritten(
                         if len(t_items) < 2:
                             continue
                         t_items.sort(key=lambda it: it[0])
-                        tx0 = t_items[0][0] - sp * 0.35
-                        tx1 = t_items[-1][0] + sp * 0.35
+                        tx0, ty0, tx1, ty1, above = _compute_tuplet_bracket_geometry(t_items, sp, np_rng)
                         t_num = t_items[0][3]
                         t_normal = t_items[0][5] if len(t_items[0]) > 5 else None
-                        sdir_avg = sum(it[4] for it in t_items)
-                        above = sdir_avg >= 0
-                        if above:
-                            ty = min(it[1] for it in t_items) - sp * 0.35
-                        else:
-                            ty = max(it[2] for it in t_items) + sp * 0.35
                         _draw_tuplet_bracket(
-                            canvas, stroke_engine, glyph_variants, tx0, ty, tx1, ty, t_num, above, sp, ink_rgb, style, np_rng,
+                            canvas, stroke_engine, glyph_variants, tx0, ty0, tx1, ty1, t_num, above, sp, ink_rgb, style, np_rng,
                             normal_num=t_normal,
                         )
 

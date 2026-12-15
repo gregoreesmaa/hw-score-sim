@@ -51,11 +51,13 @@ def _get_min_ratio(style: dict) -> float:
 
 
 def _infer_implement(style: dict) -> str:
-    """Infer writing implement ('quill', 'pencil', 'ballpoint', 'marker') from style metadata/physics."""
+    """Infer writing implement ('quill', 'pencil', 'ballpoint', 'marker', 'stylus') from style metadata/physics."""
     explicit = str(style.get("implement", style.get("pen_type", ""))).strip().lower()
     name = str(style.get("name", "")).strip().lower()
     desc = str(style.get("description", "")).strip().lower()
     blob = f"{explicit} {name} {desc}"
+    if style.get("is_tablet_stylus") or "stylus" in blob or "tablet" in blob:
+        return "stylus"
     if "ballpoint" in blob or "biro" in blob or "bic" in blob:
         return "ballpoint"
     if "pencil" in blob or "graphite" in blob or "charcoal" in blob or "hb" in explicit or "2b" in explicit:
@@ -82,6 +84,9 @@ def _resolve_upstroke_thin(style: dict, implement: str, min_ratio: float) -> flo
         return 0.15 + 0.17 * contrast  # 0.15..0.32
     if implement == "pencil":
         return 0.08 + 0.07 * contrast  # 0.08..0.15
+    if implement == "stylus":
+        # Clean digital stylus: subtle pressure-tapered response without quill broad-nib drag
+        return 0.04 + 0.06 * contrast  # 0.04..0.10
     # marker / felt-tip / ballpoint
     return 0.0
 
@@ -262,12 +267,18 @@ class StrokeCanvas:
             self._pool_instance_salt: int = int.from_bytes(_state_digest, "little") & 0x7FFFFFFF
         except Exception:
             self._pool_instance_salt = 0
-        self._impl_cache_key: Optional[Tuple[int, object, object, object]] = None
+        self._impl_cache_key: Optional[Tuple[int, object, object, object, bool]] = None
         self._impl_cache_val: str = "quill"
 
     def resolve_implement(self, style: dict) -> str:
         """Return cached writing implement for ``style`` to avoid per-stroke string scanning."""
-        key = (id(style), style.get("implement"), style.get("pen_type"), style.get("name"))
+        key = (
+            id(style),
+            style.get("implement"),
+            style.get("pen_type"),
+            style.get("name"),
+            bool(style.get("is_tablet_stylus", False)),
+        )
         if self._impl_cache_key != key:
             self._impl_cache_val = _infer_implement(style)
             self._impl_cache_key = key

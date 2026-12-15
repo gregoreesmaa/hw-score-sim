@@ -45,10 +45,10 @@ _SAMPLE_XML = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 class TestExpressiveGlyphs(unittest.TestCase):
-    def test_86_archetypes_registered(self) -> None:
+    def test_88_archetypes_registered(self) -> None:
         total = sum(len(v) for v in expressive_glyphs.EXPRESSIVE_REGISTRIES.values())
         self.assertEqual(len(expressive_glyphs.EXPRESSIVE_REGISTRIES), 13)
-        self.assertEqual(total, 86)
+        self.assertEqual(total, 88)
 
     def test_resolve_expressive_explicit_override_and_determinism(self) -> None:
         st = styles.get_style("hero_vivaldi_turin_concerto_rush")

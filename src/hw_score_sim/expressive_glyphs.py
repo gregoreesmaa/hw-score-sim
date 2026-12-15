@@ -104,6 +104,8 @@ TUPLET_ARCHETYPES: Tuple[str, ...] = (
     "ratio_colon_bracket",       # Modernist explicit ratio ('3:2', '5:4') in split bracket
     "slanted_diagonal_hooks",    # 45-deg inward diagonal end ticks (hurried copyist)
     "continuous_over_bar",       # Unbroken straight bar with numeral perched above/below
+    "split_curved_arc",          # Two curved arms broken around centered numeral (Romantic/Jazz/student)
+    "headless_bar",              # Split horizontal/sloped arms without vertical end hooks
 )
 
 GRACE_SLASH_ARCHETYPES: Tuple[str, ...] = (
@@ -1162,7 +1164,7 @@ def draw_augmentation_dot_variant(
 
 
 # ---------------------------------------------------------------------------
-# 7. Tuplet Brackets & Numerals (6 Archetypes)
+# 7. Tuplet Brackets & Numerals (8 Archetypes)
 # ---------------------------------------------------------------------------
 
 def draw_tuplet_variant(
@@ -1172,6 +1174,7 @@ def draw_tuplet_variant(
     normal_num: Optional[int] = None,
 ) -> None:
     arch = archetype or resolve_expressive_archetype(style, "tuplet_archetype")
+    digit_arch = resolve_expressive_archetype(style, "timesig_archetype")
     w = max(0.9, sp * 0.11)
     hdir = 1.0 if above else -1.0
     hlen = sp * 0.54
@@ -1181,15 +1184,18 @@ def draw_tuplet_variant(
         y0 = y0 + float(rng.uniform(-0.10, 0.10)) * sp * ac_clef
         y1 = y1 + float(rng.uniform(-0.10, 0.10)) * sp * ac_clef
         arm_bow = float(rng.uniform(-0.14, 0.14)) * sp * ac_clef
-        tup_slant = 8.0 + float(rng.uniform(-3.5, 3.5)) * ac_clef
     elif m_jit > 1e-4:
         y0 = y0 + float(rng.uniform(-0.04, 0.04)) * sp
         y1 = y1 + float(rng.uniform(-0.04, 0.04)) * sp
         arm_bow = float(rng.uniform(-0.05, 0.05)) * sp
-        tup_slant = 8.0 + float(rng.uniform(-2.0, 2.0)) * min(1.0, m_jit / 3.0)
     else:
         arm_bow = 0.0
-        tup_slant = 8.0
+
+    # Sample upright (0.0 deg, 35%) vs italic (6..14 deg, 65%) tuplet numerals.
+    if float(rng.random()) < 0.35:
+        tup_slant = 0.0
+    else:
+        tup_slant = float(rng.uniform(6.0, 14.0))
 
     xm, ym = 0.5 * (x0 + x1), 0.5 * (y0 + y1) + 0.5 * arm_bow
     default_normal = 2 if num % 2 == 1 else 3
@@ -1201,9 +1207,9 @@ def draw_tuplet_variant(
     span_x = abs(x1 - x0)
     if span_x < sp * 3.2:
         t_sz = float(np.clip((span_x - sp * 1.2) / max(1e-3, sp * 2.0), 0.0, 1.0))
-        num_scale = 0.46 + 0.16 * t_sz
+        num_scale = float(np.clip(0.45 + 0.25 * t_sz + float(rng.uniform(-0.02, 0.06)), 0.45, 0.76))
     else:
-        num_scale = 0.62
+        num_scale = float(rng.uniform(0.54, 0.82))
     size_ratio = num_scale / 0.62
     gap = sp * (0.45 * len(label) + 0.35) * size_ratio
 
@@ -1220,6 +1226,44 @@ def draw_tuplet_variant(
         pts = np.vstack(([[x0, y0 + hdir * hlen]], top_arc, [[x1, y1 + hdir * hlen]]))
         draw_calligraphic_polyline(canvas, pts, color_rgb, w, style, kind="tuplet")
         ym = ym - hdir * sp * 0.72
+    elif arch == "split_curved_arc" and abs(x1 - x0) > gap * 1.7:
+        tl = max(0.05, (xm - gap - x0) / max(1e-3, x1 - x0))
+        tr = min(0.95, (xm + gap - x0) / max(1e-3, x1 - x0))
+        yl_g, yr_g = y0 + tl * (y1 - y0), y0 + tr * (y1 - y0)
+        arc_rise = sp * float(rng.uniform(0.38, 0.58))
+        end_drop = hdir * hlen * 0.85
+        left_arc = _eval_quad(
+            np.array([x0, y0 + end_drop], dtype=np.float64),
+            np.array([0.5 * (x0 + xm - gap), 0.5 * (y0 + yl_g) - hdir * arc_rise + arm_bow], dtype=np.float64),
+            np.array([xm - gap, yl_g], dtype=np.float64),
+            n=10,
+        )
+        right_arc = _eval_quad(
+            np.array([xm + gap, yr_g], dtype=np.float64),
+            np.array([0.5 * (xm + gap + x1), 0.5 * (yr_g + y1) - hdir * arc_rise + arm_bow], dtype=np.float64),
+            np.array([x1, y1 + end_drop], dtype=np.float64),
+            n=10,
+        )
+        draw_calligraphic_polyline(canvas, left_arc, color_rgb, w, style, kind="tuplet")
+        draw_calligraphic_polyline(canvas, right_arc, color_rgb, w, style, kind="tuplet")
+    elif arch == "headless_bar" and abs(x1 - x0) > gap * 2.1:
+        tl = max(0.05, (xm - gap - x0) / max(1e-3, x1 - x0))
+        tr = min(0.95, (xm + gap - x0) / max(1e-3, x1 - x0))
+        yl_g, yr_g = y0 + tl * (y1 - y0), y0 + tr * (y1 - y0)
+        left_arm = _eval_quad(
+            np.array([x0, y0], dtype=np.float64),
+            np.array([0.5 * (x0 + xm - gap), 0.5 * (y0 + yl_g) + arm_bow], dtype=np.float64),
+            np.array([xm - gap, yl_g], dtype=np.float64),
+            n=7,
+        )
+        right_arm = _eval_quad(
+            np.array([xm + gap, yr_g], dtype=np.float64),
+            np.array([0.5 * (xm + gap + x1), 0.5 * (yr_g + y1) + arm_bow], dtype=np.float64),
+            np.array([x1, y1], dtype=np.float64),
+            n=7,
+        )
+        draw_calligraphic_polyline(canvas, left_arm, color_rgb, w, style, kind="tuplet")
+        draw_calligraphic_polyline(canvas, right_arm, color_rgb, w, style, kind="tuplet")
     elif arch != "numeral_only_bare" and abs(x1 - x0) > gap * 2.1:
         tl = max(0.05, (xm - gap - x0) / max(1e-3, x1 - x0))
         tr = min(0.95, (xm + gap - x0) / max(1e-3, x1 - x0))
@@ -1249,7 +1293,7 @@ def draw_tuplet_variant(
             draw_filled_blob(canvas, lx, ym - sp * 0.18 * size_ratio, rx, ry, ang, color_rgb, style)
             draw_filled_blob(canvas, lx, ym + sp * 0.18 * size_ratio, rx, ry, ang, color_rgb, style)
         elif ch.isdigit():
-            _draw_ts_digit(canvas, ch, lx, ym, sp * num_scale, color_rgb, style, rng, 0.92, 0.92, 0.90, tup_slant, "classic_engraved")
+            _draw_ts_digit(canvas, ch, lx, ym, sp * num_scale, color_rgb, style, rng, 0.92, 0.92, 0.90, tup_slant, digit_arch)
 
 
 # ---------------------------------------------------------------------------
