@@ -426,3 +426,90 @@ def test_assembly_serialize_bekern_compatibility(tmp_path: Path) -> None:
         "fermata",
     ):
         assert expected_tok in tokens, f"Missing expected bekern+v2 token {expected_tok!r} in {tokens}"
+
+
+def test_mscx_pedal_spanner_and_multistaff_archival_expressive_render(tmp_path: Path) -> None:
+    """Verify .mscx <Spanner type='Pedal'> parses & exports AND multi-staff archival presets render dynamics/wedges/slurs/pedals."""
+    import numpy as np
+    from hw_score_sim.renderer import render_score
+    from hw_score_sim.styles import get_style
+
+    mscx = """<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="3.02">
+  <Score>
+    <Part>
+      <Staff id="1"><StaffType group="pitched"/></Staff>
+      <Staff id="2"><StaffType group="pitched"/></Staff>
+      <trackName>Piano</trackName>
+    </Part>
+    <Staff id="1">
+      <Measure>
+        <voice>
+          <Clef><concertClefType>G</concertClefType></Clef>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Dynamic><subtype>f</subtype></Dynamic>
+          <Spanner type="HairPin"><HairPin><subtype>0</subtype></HairPin><next><location><fractions>1/2</fractions></location></next></Spanner>
+          <Spanner type="Slur"><Slur/><next><location><fractions>1/4</fractions></location></next></Spanner>
+          <Chord><durationType>quarter</durationType><Note><pitch>72</pitch><tpc>14</tpc></Note></Chord>
+          <Spanner type="Slur"><prev><location><fractions>-1/4</fractions></location></prev></Spanner>
+          <Chord><durationType>quarter</durationType><Note><pitch>74</pitch><tpc>16</tpc></Note></Chord>
+          <Spanner type="HairPin"><prev><location><fractions>-1/2</fractions></location></prev></Spanner>
+          <Dynamic><subtype>p</subtype></Dynamic>
+          <Chord><durationType>half</durationType><Note><pitch>76</pitch><tpc>18</tpc></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+    <Staff id="2">
+      <Measure>
+        <voice>
+          <Clef><concertClefType>F</concertClefType></Clef>
+          <TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+          <Spanner type="Pedal"><Pedal><beginText>Ped.</beginText></Pedal><next><location><fractions>3/4</fractions></location></next></Spanner>
+          <Chord><durationType>half</durationType><Note><pitch>48</pitch><tpc>14</tpc></Note></Chord>
+          <Chord><durationType>quarter</durationType><Note><pitch>55</pitch><tpc>15</tpc></Note></Chord>
+          <Spanner type="Pedal"><prev><location><fractions>-3/4</fractions></location></prev></Spanner>
+          <Chord><durationType>quarter</durationType><Note><pitch>48</pitch><tpc>14</tpc></Note></Chord>
+        </voice>
+      </Measure>
+    </Staff>
+  </Score>
+</museScore>"""
+    src = tmp_path / "piano_expr.mscx"
+    src.write_text(mscx, encoding="utf-8")
+    parsed = parse_score(src)
+    assert len(parsed.parts) == 2
+    assert len(parsed.parts[0].hairpins) == 1
+    assert len(parsed.parts[0].slurs) == 1
+    assert len(parsed.parts[1].pedals) == 1
+    assert parsed.parts[1].pedals[0].kind == "sustain"
+
+    exported = export_score_to_musicxml(parsed, tmp_path / "piano_expr.musicxml")
+    xml_txt = exported.read_text(encoding="utf-8")
+    assert '<pedal type="start"' in xml_txt
+    assert '<pedal type="stop"' in xml_txt
+    assert '<wedge type="crescendo"' in xml_txt
+
+    # Render with archival multi-staff preset and confirm expressive ink is drawn (differs from stripped score)
+    from PIL import Image
+    from hw_score_sim.renderer import render_score_handwritten
+
+    out_expr = tmp_path / "piano_expr.png"
+    render_score_handwritten(src, "chopin_delicate_salon", out_expr, seed=42, page_w=1200, page_h=1600)
+    assert out_expr.exists()
+    img_expr = np.asarray(Image.open(out_expr).convert("RGB"), dtype=np.int16)
+
+    bare_xml = export_score_to_musicxml(parsed, tmp_path / "piano_bare_tmp.musicxml")
+    parsed_bare = parse_score(bare_xml)
+    for p in parsed_bare.parts:
+        p.hairpins.clear()
+        p.slurs.clear()
+        p.pedals.clear()
+        for m in p.measures:
+            m.dynamics.clear()
+    bare_clean = export_score_to_musicxml(parsed_bare, tmp_path / "piano_bare.musicxml")
+    out_bare = tmp_path / "piano_bare.png"
+    render_score_handwritten(bare_clean, "chopin_delicate_salon", out_bare, seed=42, page_w=1200, page_h=1600)
+    img_bare = np.asarray(Image.open(out_bare).convert("RGB"), dtype=np.int16)
+    diff_px = int((np.abs(img_expr - img_bare).max(axis=-1) > 10).sum())
+    assert diff_px > 200, f"Expected expressive marks (dynamics/wedge/slur/pedal) to render visibly, got diff_px={diff_px}"
+

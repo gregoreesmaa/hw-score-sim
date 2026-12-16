@@ -2447,10 +2447,12 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
         measures_out: List[MeasureData] = []
         part_hairpins: List[HairpinSpan] = []
         part_ottavas: List[OttavaSpan] = []
+        part_pedals: List[PedalSpan] = []
 
         # Open spanners across measures in this staff
         open_hairpin: Optional[Tuple[str, int, float, str]] = None
         open_ottava: Optional[Tuple[str, int, int, float, str]] = None
+        open_pedal: Optional[Tuple[str, int, float, bool, bool]] = None
         open_volta: Optional[VoltaBracket] = None
         slur_id_counter = 1
         pending_slur_starts: Dict[int, List[int]] = {}  # voice -> list of slur ids
@@ -2684,6 +2686,36 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                                     )
                                 )
                                 open_ottava = None
+
+                        elif stype == "Pedal":
+                            ped_el = child.find("Pedal")
+                            ped_begin = ((ped_el.findtext("beginText") if ped_el is not None else None) or "").strip().lower()
+                            ped_sub = ((ped_el.findtext("subtype") if ped_el is not None else None) or "").strip().lower()
+                            ped_line_vis = ((ped_el.findtext("lineVisible") if ped_el is not None else None) or "1").strip().lower()
+                            p_line = ped_line_vis not in ("0", "false", "no")
+                            p_sign = ("ped" in ped_begin) or (ped_begin == "") or ("sost" in ped_begin) or ("una" in ped_begin)
+                            if "sost" in ped_begin or "sost" in ped_sub:
+                                p_kind = "sostenuto"
+                            elif "una" in ped_begin or "soft" in ped_sub or "una" in ped_sub:
+                                p_kind = "una-corda"
+                            else:
+                                p_kind = "sustain"
+                            if has_prev and open_pedal is not None:
+                                okind, sm, sb, oline, osign = open_pedal
+                                part_pedals.append(
+                                    PedalSpan(
+                                        kind=okind,
+                                        start_measure=sm,
+                                        start_beat=sb,
+                                        end_measure=m_idx,
+                                        end_beat=beat_cursor,
+                                        line=oline,
+                                        sign=osign,
+                                    )
+                                )
+                                open_pedal = None
+                            if has_next:
+                                open_pedal = (p_kind, m_idx, beat_cursor, p_line, p_sign)
 
                         elif stype == "Volta":
                             if has_next and not has_prev:
@@ -2920,6 +2952,24 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
             resolve_polyphony_and_collisions(md)
             measures_out.append(md)
 
+        if open_pedal is not None and measures_out:
+            okind, sm, sb, oline, osign = open_pedal
+            last_m = len(measures_out) - 1
+            last_ts = measures_out[last_m].time_sig
+            last_beats = last_ts[0] * (4.0 / max(1, last_ts[1]))
+            part_pedals.append(
+                PedalSpan(
+                    kind=okind,
+                    start_measure=sm,
+                    start_beat=sb,
+                    end_measure=last_m,
+                    end_beat=last_beats,
+                    line=oline,
+                    sign=osign,
+                )
+            )
+            open_pedal = None
+
         pd = PartData(
             name=part_name,
             staff_index=s_idx,
@@ -2927,6 +2977,7 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
             brace_group=brace_group,
             hairpins=part_hairpins,
             ottavas=part_ottavas,
+            pedals=part_pedals,
             staff_lines=active_staff_lines,
         )
         _resolve_part_ties_and_slurs(pd)
