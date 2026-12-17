@@ -720,6 +720,16 @@ def draw_dynamic_variant(
         else:
             slant = float(slant) + float(_dn_rng.uniform(-3.5, 3.5))
             w = max(0.80, w * float(_dn_rng.uniform(0.91, 1.09)))
+    from .scorestroke_vectors import load_scorestroke_bank, resolve_scorestroke_blend
+
+    if resolve_scorestroke_blend(style) > 0.0:
+        ss_bank = load_scorestroke_bank()
+        if ss_bank.available:
+            kin = ss_bank.sample_kinematic_jitter("dynamic", rng)
+            sx = float(sx) * kin["scale_x"]
+            sy = float(sy) * kin["scale_y"]
+            slant = float(slant) + kin["slant_delta_deg"] * 0.60
+            w = max(0.80, w * kin["stroke_width_mult"])
     lst = _st(style, ink_pooling=0.55) if arch == "beethoven_slashed_bold" else style
     step = sp * step_sp
     x0 = cx - 0.5 * step * (len(chars) - 1)

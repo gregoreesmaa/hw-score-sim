@@ -1164,6 +1164,26 @@ def draw_pause_variant(
         style["wobble_px"] = max(0.15, float(style.get("wobble_px", 0.7)) * float(_r_rng.uniform(0.80, 1.30)))
         style["nib_angle_deg"] = float(style.get("nib_angle_deg", -38.0)) + float(_r_rng.uniform(-9.0, 9.0))
 
+    from .scorestroke_vectors import load_scorestroke_bank, resolve_scorestroke_blend
+
+    ss_rest_blend = resolve_scorestroke_blend(style)
+    if archetype is None and ss_rest_blend > 0.0 and pk in ("quarter", "eighth", "half"):
+        ss_bank = load_scorestroke_bank()
+        if ss_bank.available:
+            kin = ss_bank.sample_kinematic_jitter("rest", rng)
+            sp = sp * float(np.clip(0.5 * (kin["scale_x"] + kin["scale_y"]), 0.88, 1.14))
+            style = dict(style)
+            style["glyph_stroke_ratio"] = float(style.get("glyph_stroke_ratio", 0.19)) * kin["stroke_width_mult"]
+            style["wobble_px"] = max(0.15, float(style.get("wobble_px", 0.7)) * kin["wobble_mult"])
+            if rng.random() < ss_rest_blend:
+                draw_y = cy - 0.24 * sp if pk == "half" else cy
+                ss_strokes = ss_bank.sample_glyph_strokes("rest", pk, cx, draw_y, sp, rng, style=style)
+                if ss_strokes:
+                    w_rest = max(1.2, sp * 0.36) if pk == "half" else max(0.85, sp * float(style.get("glyph_stroke_ratio", 0.19)))
+                    for st_pts in ss_strokes:
+                        draw_calligraphic_polyline(canvas, st_pts, color_rgb, w_rest, style, kind="rest")
+                    return f"scorestroke_{pk}"
+
     if pk == "quarter":
         if archetype is None:
             arch = NEW_QUARTER_REST_ARCHETYPES[int(rng.integers(0, len(NEW_QUARTER_REST_ARCHETYPES)))]

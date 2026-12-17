@@ -555,6 +555,19 @@ def draw_rest(
         if bar_arch in BAR_REST_ARCHETYPES:
             draw_pause_variant(canvas, rt, cx, cy, sp, color_rgb, style, rng, archetype=str(bar_arch))
             return
+        if rt == "half":
+            from .scorestroke_vectors import load_scorestroke_bank, resolve_scorestroke_blend
+
+            ss_blend = resolve_scorestroke_blend(style)
+            if ss_blend > 0.0 and rng.random() < ss_blend:
+                ss_bank = load_scorestroke_bank()
+                if ss_bank.available:
+                    ss_strokes = ss_bank.sample_glyph_strokes("rest", "half", cx, cy - 0.24 * sp, sp, rng, style=style)
+                    if ss_strokes:
+                        w_ss = max(1.2, sp * 0.36)
+                        for st_pts in ss_strokes:
+                            draw_calligraphic_polyline(canvas, st_pts, color_rgb, w_ss, style, kind="rest")
+                        return
         if not bool(style.get("use_legacy_rests", False)):
             era_key = _resolve_rest_era_bucket(style)
             pool = _ERA_BAR_REST_POOLS[era_key]
@@ -600,6 +613,18 @@ def draw_rest(
             if pause_arch in NEW_QUARTER_REST_ARCHETYPES:
                 draw_pause_variant(canvas, "quarter", cx, cy, sp, color_rgb, style, rng, archetype=str(pause_arch))
                 return
+            from .scorestroke_vectors import load_scorestroke_bank, resolve_scorestroke_blend
+
+            ss_blend = resolve_scorestroke_blend(style)
+            if ss_blend > 0.0 and rng.random() < ss_blend:
+                ss_bank = load_scorestroke_bank()
+                if ss_bank.available:
+                    ss_strokes = ss_bank.sample_glyph_strokes("rest", "quarter", cx, cy, sp, rng, style=style)
+                    if ss_strokes:
+                        w_ss = max(0.85, sp * float(style.get("glyph_stroke_ratio", 0.19)))
+                        for st_pts in ss_strokes:
+                            draw_calligraphic_polyline(canvas, st_pts, color_rgb, w_ss, style, kind="rest")
+                        return
             use_new = not bool(style.get("use_legacy_rests", False))
             if use_new:
                 has_legacy_w = bool(style.get("rest_archetype_weights"))
@@ -621,6 +646,19 @@ def draw_rest(
         if flagged_arch in FLAGGED_REST_ARCHETYPES:
             draw_pause_variant(canvas, rt, cx, cy, sp, color_rgb, style, rng, archetype=str(flagged_arch))
             return
+        if rt == "eighth":
+            from .scorestroke_vectors import load_scorestroke_bank, resolve_scorestroke_blend
+
+            ss_blend = resolve_scorestroke_blend(style)
+            if ss_blend > 0.0 and rng.random() < ss_blend:
+                ss_bank = load_scorestroke_bank()
+                if ss_bank.available:
+                    ss_strokes = ss_bank.sample_glyph_strokes("rest", "eighth", cx, cy, sp, rng, style=style)
+                    if ss_strokes:
+                        w_ss = max(0.85, sp * float(style.get("glyph_stroke_ratio", 0.19)))
+                        for st_pts in ss_strokes:
+                            draw_calligraphic_polyline(canvas, st_pts, color_rgb, w_ss, style, kind="rest")
+                        return
         if not bool(style.get("use_legacy_rests", False)):
             era_key = _resolve_rest_era_bucket(style)
             pool = _ERA_FLAGGED_REST_POOLS[era_key]
@@ -1300,6 +1338,17 @@ def draw_notehead(
     oy = float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
     nx, ny = cx + ox, cy + oy
 
+    from .scorestroke_vectors import load_scorestroke_bank, resolve_scorestroke_blend
+
+    _ss_nh_blend = resolve_scorestroke_blend(style)
+    _ss_nh_bank = load_scorestroke_bank() if _ss_nh_blend > 0.0 else None
+    if _ss_nh_bank is not None and _ss_nh_bank.available:
+        _kin = _ss_nh_bank.sample_kinematic_jitter("notehead", rng)
+        rx_mult *= _kin["scale_x"]
+        ry_mult *= _kin["scale_y"]
+        stroke_mult *= _kin["stroke_width_mult"]
+        base_angle = float(np.clip(base_angle + _kin["slant_delta_deg"] * 0.5, -50.0, 10.0))
+
     # ------------------------------------------------------------------
     # Hollow noteheads ("whole" and "half")
     # ------------------------------------------------------------------
@@ -1554,6 +1603,35 @@ def draw_notehead(
     # ------------------------------------------------------------------
     # Filled noteheads ("filled")
     # ------------------------------------------------------------------
+    if (
+        _ss_nh_bank is not None
+        and _ss_nh_bank.available
+        and arch in (
+            "oval",
+            "compact",
+            "teardrop",
+            "slim_oval",
+            "heavy_wedge",
+            "broad_nib_lozenge",
+            "open_loop",
+            "zigzag_fill",
+        )
+        and rng.random() < _ss_nh_blend
+    ):
+        _ss_nh_strokes = _ss_nh_bank.sample_glyph_strokes("notehead", "filled", nx, ny, sp, rng, style=style)
+        if _ss_nh_strokes:
+            _ss_nh_w = max(0.85, sp * 0.28 * size_j * stroke_mult * fill_w)
+            for _st_pts in _ss_nh_strokes:
+                draw_calligraphic_polyline(canvas, _st_pts, color_rgb, _ss_nh_w, style, kind="notehead")
+            # Ensure filled notehead interior is solidly inked across its horizontal chord
+            _p0 = _ss_nh_strokes[0]
+            _xmin, _xmax = float(_p0[:, 0].min()), float(_p0[:, 0].max())
+            _ymid = 0.5 * (float(_p0[:, 1].min()) + float(_p0[:, 1].max()))
+            _span = max(0.2 * sp, (_xmax - _xmin) * 0.45)
+            _fill_pts = np.array([[nx - _span * 0.55, _ymid], [nx + _span * 0.55, _ymid]], dtype=np.float64)
+            draw_calligraphic_polyline(canvas, _fill_pts, color_rgb, max(0.95, sp * 0.42 * size_j * fill_w), style, kind="notehead")
+            return
+
     # Round 40/41 (Wave 2+3 glyph_self_sim): softer single-stroke calligraphic filled noteheads within the SAME page
     # (diagonal broad-nib slash, asymmetric teardrop/comma, smooth pinched S-almond, curved crescent, classic oval),
     # pulling fill_mean from 0.748 -> ~0.65 & lifting fill_std >= 0.17 with zero sharp polygon corners (recovering
@@ -3656,12 +3734,23 @@ def draw_dynamic_text(
     chars = [ch for ch in str(text).strip() if not ch.isspace()]
     if not chars:
         return
+    from .scorestroke_vectors import load_scorestroke_bank, resolve_scorestroke_blend
+
+    dyn_style = dict(style or {})
+    if resolve_scorestroke_blend(dyn_style) > 0.0:
+        ss_bank = load_scorestroke_bank()
+        if ss_bank.available:
+            kin = ss_bank.sample_kinematic_jitter("dynamic", rng)
+            sp = sp * float(np.clip(0.5 * (kin["scale_x"] + kin["scale_y"]), 0.88, 1.14))
+            dyn_style["dynamic_stroke_ratio"] = float(dyn_style.get("dynamic_stroke_ratio", 0.19)) * kin["stroke_width_mult"]
+            dyn_style["slant_deg"] = float(dyn_style.get("slant_deg", 6.0)) + kin["slant_delta_deg"] * 0.65
+            dyn_style["wobble_px"] = max(0.15, float(dyn_style.get("wobble_px", 0.7)) * kin["wobble_mult"])
     step = sp * float(rng.uniform(0.84, 1.02))
     start_x = cx - 0.5 * step * (len(chars) - 1)
     for i, ch in enumerate(chars):
         lx = start_x + i * step + float(rng.normal(0.0, 0.04 * sp))
         ly = cy + float(rng.normal(0.0, 0.04 * sp))
-        _draw_dynamic_letter(canvas, ch, lx, ly, sp, color_rgb, style, rng)
+        _draw_dynamic_letter(canvas, ch, lx, ly, sp, color_rgb, dyn_style, rng)
 
 
 def draw_hairpin(

@@ -263,7 +263,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             scanner_margin_frac=args.scanner_margin,
         )
         for idx, sname in enumerate(chosen_modern):
-            if sname in modern_presets.MODERN_PRESET_NAMES:
+            if sname in modern_presets.MODERN_PRESET_NAMES or sname == "jazz_leadsheet":
                 st_dict = modern_presets.get_modern_preset(sname, seed=args.seed + idx, jitter=True)
                 render_specs.append((sname, st_dict, args.seed + idx))
             else:
@@ -284,7 +284,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             else:
                 style_names = raw_styles
         for idx, sname in enumerate(style_names):
-            if not historical_era and sname in modern_presets.MODERN_PRESET_NAMES:
+            if not historical_era and (sname in modern_presets.MODERN_PRESET_NAMES or sname == "jazz_leadsheet"):
                 st_dict = modern_presets.get_modern_preset(sname, seed=args.seed + idx, jitter=True)
                 render_specs.append((sname, st_dict, args.seed + idx))
             else:

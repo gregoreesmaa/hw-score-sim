@@ -93,6 +93,7 @@ L3_SCRIPT_STYLES: tuple[str, ...] = (
     "cursive_kurrent",
     "all_caps_copyist",
     "modern_mixed",
+    "jazz_copyist",
 )
 
 MODERN_PAD_GRIDS: tuple[str, ...] = (
@@ -1703,6 +1704,10 @@ def get_style(name: Union[str, dict[str, Any]]) -> dict[str, Any]:
     if isinstance(name, dict):
         return _copy_style_dict(name)
     if name not in SCRIBE_STYLES:
+        if str(name).strip() == "jazz_leadsheet":
+            from .modern_presets import get_jazz_leadsheet_preset
+
+            return get_jazz_leadsheet_preset()
         valid = ", ".join(SCRIBE_STYLES.keys())
         raise KeyError(f"Unknown scribe style {name!r}. Valid styles: {valid}")
     return _copy_style_dict(SCRIBE_STYLES[name])

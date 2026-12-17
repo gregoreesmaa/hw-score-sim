@@ -1618,12 +1618,18 @@ def _resolve_stroke_glyph(ch: str) -> Tuple[Optional[List[List[Tuple[float, floa
 
 
 def _resolve_l3_script_style(style: Dict[str, Any]) -> str:
-    """Resolve Layer-3 script style: 'cursive_kurrent', 'all_caps_copyist', or 'modern_mixed'."""
+    """Resolve Layer-3 script style: 'cursive_kurrent', 'all_caps_copyist', 'jazz_copyist', or 'modern_mixed'."""
     raw = str(style.get("l3_script_style") or "auto").strip().lower()
-    if raw in ("cursive_kurrent", "all_caps_copyist", "modern_mixed"):
+    if raw in ("cursive_kurrent", "all_caps_copyist", "modern_mixed", "jazz_copyist"):
         return raw
+    if str(style.get("modern_preset") or "").strip().lower() == "jazz_leadsheet":
+        return "jazz_copyist"
+    if str(style.get("chord_font_style") or "").strip().lower() == "jazz":
+        return "jazz_copyist"
     era = str(style.get("era") or "").strip().lower()
     name = str(style.get("name") or "").strip().lower()
+    if name == "jazz_leadsheet":
+        return "jazz_copyist"
     if any(k in era for k in ("baroque", "classical", "romantic", "renaissance", "18c", "19c")):
         return "cursive_kurrent"
     if any(k in name for k in ("jazz", "realbook", "studio", "copyist", "broadway", "film")):
@@ -1726,6 +1732,24 @@ def _resolve_latin_handwritten_font(
         if cmap and all(cp in cmap for cp in req_cps):
             return (path, 0)
     return None
+
+
+def _resolve_jazz_handwritten_font(
+    word: str,
+    *,
+    strict_open_fonts: Optional[bool] = None,
+    seed: Optional[int] = None,
+    preferred_font: Optional[str] = None,
+) -> Optional[Tuple[str, int]]:
+    """Resolve an OFL-1.1/Apache-2.0 jazz/handwritten font covering all chars in ``word``."""
+    from . import unicode_text
+
+    return unicode_text.resolve_jazz_font_for_text(
+        word,
+        strict_open_fonts=strict_open_fonts,
+        seed=seed,
+        preferred_font=preferred_font,
+    )
 
 
 def _draw_latin_ttf_word(
@@ -1849,6 +1873,10 @@ def _draw_handwritten_text(
         slant_deg = float(np.clip(base_slant * 0.25, -4.0, 6.0)) + (4.0 if italic else 0.0)
         adv_mult = 1.12
         w_mult = 1.12
+    elif script_mode == "jazz_copyist":
+        slant_deg = float(np.clip(base_slant * 0.35, -4.0, 8.0)) + (4.0 if italic else 0.0)
+        adv_mult = 1.06
+        w_mult = 1.18
     else:
         slant_deg = base_slant + (10.0 if italic else 4.0)
         adv_mult = 1.0
@@ -1899,7 +1927,7 @@ def _draw_handwritten_text(
 
     for run_script, run_text in unicode_text.segment_text_runs(nfc_text):
         if run_script != "latin":
-            run_draw = run_text.upper() if (script_mode == "all_caps_copyist" and not preserve_case) else run_text
+            run_draw = run_text.upper() if (script_mode in ("all_caps_copyist", "jazz_copyist") and not preserve_case) else run_text
             word_dy = float(np_rng.uniform(-0.14, 0.14)) * ref_sp if len(run_draw.strip()) >= 2 else 0.0
             word_style = dict(local_style)
             word_style["stroke_opacity"] = float(np.clip(base_op * float(np_rng.uniform(0.90, 1.06)), 0.40, 1.0))
@@ -1933,7 +1961,7 @@ def _draw_handwritten_text(
                 cursor += size_px * 0.42 * adv_mult * len(tok)
                 continue
 
-            tok_draw = tok.upper() if (script_mode == "all_caps_copyist" and not preserve_case) else tok
+            tok_draw = tok.upper() if (script_mode in ("all_caps_copyist", "jazz_copyist") and not preserve_case) else tok
             alpha_count = sum(1 for c in tok_draw if c.isalpha())
             # Subtle per-word baseline drift (±0.10-0.18 * sp) on words; tiny jitter on single symbols
             if len(tok_draw) >= 2:
@@ -1949,16 +1977,29 @@ def _draw_handwritten_text(
             word_style["stroke_opacity"] = float(np.clip(base_op * word_op_mult, 0.40, 1.0))
             word_w = w * float(np_rng.uniform(0.94, 1.06))
 
-            # Prefer bundled SIL OFL 1.1 handwriting TrueType fonts for alphabetic words (>= 2 letters)
+            # Prefer bundled/discovered SIL OFL 1.1 handwriting TrueType/OpenType fonts
             # when available and strictly covered by SFNT cmap (zero tofu).
-            if not use_stroke_only and alpha_count >= 2:
-                resolved_ttf = _resolve_latin_handwritten_font(
-                    tok_draw,
-                    script_mode,
-                    italic=italic,
-                    strict_open_fonts=word_style.get("strict_open_fonts"),
-                    seed=word_style.get("font_seed"),
-                )
+            use_jazz_font = (
+                script_mode == "jazz_copyist"
+                or str(word_style.get("chord_font_style") or "").strip().lower() == "jazz"
+            )
+            min_alpha = 1 if (use_jazz_font and prose_class == "chord_symbol") else 2
+            if not use_stroke_only and alpha_count >= min_alpha:
+                if use_jazz_font:
+                    resolved_ttf = _resolve_jazz_handwritten_font(
+                        tok_draw,
+                        strict_open_fonts=word_style.get("strict_open_fonts"),
+                        seed=word_style.get("font_seed"),
+                        preferred_font=word_style.get("preferred_chord_font"),
+                    )
+                else:
+                    resolved_ttf = _resolve_latin_handwritten_font(
+                        tok_draw,
+                        script_mode,
+                        italic=italic,
+                        strict_open_fonts=word_style.get("strict_open_fonts"),
+                        seed=word_style.get("font_seed"),
+                    )
                 if resolved_ttf is not None:
                     ttf_x0 = cursor
                     ttf_end = _draw_latin_ttf_word(

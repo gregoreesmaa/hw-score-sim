@@ -415,6 +415,66 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+JAZZ_LEADSHEET_PRESET: Dict[str, Any] = {
+    **_MODERN_STATIONERY_BASE,
+    "name": "jazz_leadsheet",
+    "modern_preset": "jazz_leadsheet",
+    "era": "1970s_jazz",
+    "subera": "contemporary_1960_2026",
+    "description": (
+        "1950s-2020s Real-Book jazz lead-sheet hand with bold felt-tip marker strokes, "
+        "angled slash noteheads, OFL-1.1 jazz chord-symbol typography, and warm aged "
+        "manila or photocopy paper."
+    ),
+    "implement": "felt_tip_marker_realbook",
+    "ink_rgb": (0.105, 0.102, 0.108),
+    "staff_ink_rgb": (0.320, 0.305, 0.285),
+    "staff_opacity": 0.78,
+    "nib_angle_deg": 42.0,
+    "nib_min_ratio": 0.42,
+    "stroke_scale": 1.34,
+    "stroke_opacity": 0.86,
+    "wobble_px": 0.90,
+    "tremor_px": 0.09,
+    "ink_dropout": 0.04,
+    "grain_strength": 0.08,
+    "ink_var": 0.10,
+    "ink_pooling": 0.20,
+    "ink_feather": 0.14,
+    "slant_deg": 8.5,
+    "notehead_archetype": "slash",
+    "notehead_scale": 1.12,
+    "notehead_angle_deg": -38.0,
+    "stem_archetype": "heavy_thick",
+    "flag_archetype": "sharp_angular_7",
+    "beam_archetype": "thick_marker",
+    "beam_slope_style": "horizontal_flat",
+    "beam_thickness_scale": 1.35,
+    "barline_archetype": "heavy_thick_marker",
+    "barline_overshoot_sp": 0.26,
+    "rest_archetype_weights": dict(_REST_JAZZ_CHARTS),
+    "paper_type": "cream_manuscript",
+    "substrate": "aged_manila",
+    "paper_rgb": (0.932, 0.896, 0.815),
+    "paper_grain": 0.032,
+    "paper_mottle": 0.036,
+    "bleed_through": 0.05,
+    "eraser_smudge_prob": 0.04,
+    "palm_smear_prob": 0.05,
+    "annotation_persona": "jazz_realbook_chart",
+    "overlay_density": 0.0,
+    "chord_symbols_prob": 0.0,
+    "chord_symbol_style": "none",
+    "margin_annotations_prob": 0.0,
+    "measure_numbers_prob": 0.35,
+    "measure_number_style": "boxed",
+    "dynamic_archetype": "jazz_block_marker",
+    "l3_script_style": "jazz_copyist",
+    "chord_font_style": "jazz",
+    "use_scorestroke_vectors": True,
+    "scorestroke_blend": 0.35,
+}
+
 
 def list_modern_presets() -> Tuple[str, ...]:
     """Return the tuple of all registered 20th/21st-century modern preset names."""
@@ -821,18 +881,124 @@ def sample_modern_page_geometry(
     return long_edge, short_edge
 
 
+def _jitter_jazz_leadsheet(
+    spec: Dict[str, Any],
+    rng: np.random.Generator,
+    *,
+    paper_variant: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Apply deterministic 1950s-2020s Real-Book felt-tip & paper variation."""
+    out = copy.deepcopy(spec)
+    out["slant_deg"] = round(float(np.clip(rng.uniform(3.0, 14.0), -8.0, 18.0)), 2)
+    out["stroke_scale"] = round(float(rng.uniform(1.24, 1.52)), 3)
+    out["nib_angle_deg"] = round(float(rng.uniform(36.0, 48.0)), 2)
+    out["nib_min_ratio"] = round(float(rng.uniform(0.34, 0.56)), 3)
+    out["stroke_opacity"] = round(float(rng.uniform(0.78, 0.94)), 3)
+    out["wobble_px"] = round(float(rng.uniform(0.65, 1.25)), 3)
+    out["tremor_px"] = round(float(rng.uniform(0.05, 0.14)), 3)
+    out["ink_pooling"] = round(float(rng.uniform(0.14, 0.30)), 3)
+    out["ink_feather"] = round(float(rng.uniform(0.08, 0.22)), 3)
+    out["notehead_archetype"] = str(rng.choice(["slash", "slash", "slash", "chevron_wedge", "heavy_wedge"]))
+    out["notehead_angle_deg"] = round(float(rng.uniform(-44.0, -32.0)), 2)
+    out["notehead_scale"] = round(float(rng.uniform(1.04, 1.20)), 3)
+    out["beam_archetype"] = "thick_marker"
+    out["beam_slope_style"] = "horizontal_flat"
+    out["beam_thickness_scale"] = round(float(rng.uniform(1.25, 1.52)), 3)
+    out["stem_archetype"] = str(rng.choice(["heavy_thick", "steep_forward_slant", "straight_classic"]))
+    out["barline_archetype"] = "heavy_thick_marker"
+    out["barline_overshoot_sp"] = round(float(rng.uniform(0.18, 0.42)), 3)
+    out["spacing_jitter"] = round(float(rng.uniform(0.16, 0.30)), 4)
+    out["bar_width_var"] = round(float(rng.uniform(0.14, 0.26)), 4)
+    out["staff_curve_px"] = round(float(rng.uniform(0.8, 2.6)), 3)
+    out["staff_slope_deg"] = round(float(rng.uniform(-0.45, 0.45)), 3)
+    out["l3_script_style"] = "jazz_copyist"
+    out["chord_font_style"] = "jazz"
+    out["use_scorestroke_vectors"] = True
+    out["scorestroke_blend"] = round(float(rng.uniform(0.28, 0.45)), 3)
+    out["font_seed"] = int(rng.integers(0, 2**31 - 1))
+
+    v = float(rng.uniform(0.06, 0.20))
+    warm = float(rng.uniform(-0.012, 0.022))
+    out["ink_rgb"] = (
+        round(float(np.clip(v + warm, 0.04, 0.22)), 4),
+        round(float(np.clip(v + 0.25 * warm, 0.04, 0.22)), 4),
+        round(float(np.clip(v - 0.50 * warm + 0.006, 0.04, 0.23)), 4),
+    )
+
+    pv = str(paper_variant or "auto").strip().lower()
+    use_photocopy = (pv == "photocopy") or (pv == "auto" and float(rng.random()) < 0.40)
+    if use_photocopy:
+        g0 = float(rng.uniform(0.84, 0.92))
+        out["paper_type"] = "bright_white"
+        out["substrate"] = "photocopy_gray"
+        out["paper_rgb"] = (round(g0 - 0.004, 4), round(g0, 4), round(min(0.935, g0 + 0.005), 4))
+        out["paper_grain"] = round(float(rng.uniform(0.016, 0.032)), 4)
+        out["paper_mottle"] = round(float(rng.uniform(0.010, 0.028)), 4)
+        out["bleed_through"] = round(float(rng.uniform(0.02, 0.07)), 4)
+        sg = float(rng.uniform(0.26, 0.38))
+        out["staff_ink_rgb"] = (round(sg, 4), round(sg, 4), round(sg + 0.005, 4))
+        out["paper_vignette_scale"] = round(float(rng.uniform(0.18, 0.48)), 3)
+    else:
+        r_p = float(rng.uniform(0.885, 0.955))
+        c_rb = float(rng.uniform(0.115, 0.205))
+        b_p = max(0.66, r_p - c_rb)
+        g_p = b_p + float(rng.uniform(0.58, 0.62)) * (r_p - b_p)
+        out["paper_type"] = "cream_manuscript"
+        out["substrate"] = "aged_manila"
+        out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
+        out["paper_grain"] = round(float(rng.uniform(0.024, 0.048)), 4)
+        out["paper_mottle"] = round(float(rng.uniform(0.024, 0.056)), 4)
+        out["bleed_through"] = round(float(rng.uniform(0.04, 0.11)), 4)
+        sg = float(rng.uniform(0.29, 0.42))
+        out["staff_ink_rgb"] = (round(sg, 4), round(sg - 0.012, 4), round(sg - 0.026, 4))
+        out["paper_vignette_scale"] = round(float(rng.uniform(0.14, 0.42)), 3)
+
+    if float(rng.random()) < 0.28:
+        out["paper_binding_mode"] = str(rng.choice(["wire_spiral_left", "wire_spiral_top", "three_hole_punch"]))
+    return out
+
+
+def get_jazz_leadsheet_preset(
+    *,
+    seed: Optional[int] = None,
+    jitter: bool = False,
+    paper_variant: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return an independent style dict for the 1950s-2020s ``jazz_leadsheet`` profile."""
+    base = copy.deepcopy(JAZZ_LEADSHEET_PRESET)
+    if seed is not None:
+        base["font_seed"] = int(seed)
+    if not jitter and (paper_variant is None or str(paper_variant).strip().lower() == "auto"):
+        return base
+    rng = np.random.default_rng(42 if seed is None else int(seed))
+    if not jitter:
+        # Apply only requested paper_variant deterministically without morphing strokes
+        pv = str(paper_variant).strip().lower()
+        if pv == "photocopy":
+            base["paper_type"] = "bright_white"
+            base["substrate"] = "photocopy_gray"
+            base["paper_rgb"] = (0.875, 0.878, 0.884)
+            base["staff_ink_rgb"] = (0.31, 0.31, 0.315)
+        elif pv == "warm_aged":
+            base["paper_type"] = "cream_manuscript"
+            base["substrate"] = "aged_manila"
+            base["paper_rgb"] = (0.932, 0.896, 0.815)
+        return base
+    return _jitter_jazz_leadsheet(base, rng, paper_variant=paper_variant)
+
+
 def get_modern_preset(
     name: str,
     *,
     seed: Optional[int] = None,
     jitter: bool = False,
 ) -> Dict[str, Any]:
-    """Return an independent style dict for one of the 5 modern 20c/21c presets.
+    """Return an independent style dict for one of the modern presets (or ``jazz_leadsheet``).
 
     Parameters
     ----------
     name:
-        One of ``MODERN_PRESET_NAMES``.
+        One of ``MODERN_PRESET_NAMES`` or ``"jazz_leadsheet"``.
     seed:
         Optional deterministic RNG seed used when ``jitter=True``.
     jitter:
@@ -841,6 +1007,8 @@ def get_modern_preset(
         binding, HB vs 2B graphite darkness).
     """
     key = str(name).strip()
+    if key == "jazz_leadsheet":
+        return get_jazz_leadsheet_preset(seed=seed, jitter=jitter)
     if key not in MODERN_PRESETS:
         valid = ", ".join(MODERN_PRESET_NAMES)
         raise KeyError(f"Unknown modern preset {name!r}. Valid presets: {valid}")
@@ -923,13 +1091,45 @@ def render_modern_score(
     return payload
 
 
+def render_jazz_leadsheet_score(
+    score_path: Union[str, Path],
+    out_png: Union[str, Path],
+    *,
+    seed: int = 42,
+    page_w: int = 1650,
+    page_h: int = 2200,
+    jitter: bool = True,
+    paper_variant: Optional[str] = None,
+    extra_style: Optional[Mapping[str, Any]] = None,
+    **render_kwargs: Any,
+) -> Dict[str, Any]:
+    """Render a MusicXML/MuseScore score using the ``jazz_leadsheet`` style profile."""
+    style_dict = get_jazz_leadsheet_preset(seed=seed, jitter=jitter, paper_variant=paper_variant)
+    if extra_style:
+        style_dict.update(dict(extra_style))
+    payload = render_score_handwritten(
+        score_path=score_path,
+        style_name=style_dict,
+        out_png=out_png,
+        seed=seed,
+        page_w=page_w,
+        page_h=page_h,
+        **render_kwargs,
+    )
+    payload["modern_preset"] = str(style_dict.get("modern_preset", "jazz_leadsheet"))
+    return payload
+
+
 __all__ = [
     "MODERN_PRESET_NAMES",
     "MODERN_PRESETS",
+    "JAZZ_LEADSHEET_PRESET",
     "list_modern_presets",
     "get_modern_preset",
+    "get_jazz_leadsheet_preset",
     "sample_modern_preset",
     "sample_modern_page_geometry",
     "apply_modern_preset",
     "render_modern_score",
+    "render_jazz_leadsheet_score",
 ]

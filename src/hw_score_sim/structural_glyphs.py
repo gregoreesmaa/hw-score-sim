@@ -1234,23 +1234,52 @@ def draw_clef_variant(
             avail_top = max(sp_clef * 1.4, y_draw - 4.0)
             cfg = dict(cfg)
             cfg["sy"] = float(cfg.get("sy", 1.0)) * min(1.0, avail_top / max(1.0, 3.2 * sp_clef))
+    elif sign == "F":
+        y_draw = y_center + (3 - line) * sp
+    elif sign == "P":
+        y_draw = y_center
+    elif sign == "T":
+        y_draw = y_center
+    else:
+        y_draw = y_center + (3 - line) * sp
+
+    from .scorestroke_vectors import load_scorestroke_bank, resolve_scorestroke_blend
+
+    ss_clef_blend = resolve_scorestroke_blend(local_style)
+    if ss_clef_blend > 0.0 and sign in ("G", "F", "C"):
+        ss_bank = load_scorestroke_bank()
+        if ss_bank.available:
+            kin = ss_bank.sample_kinematic_jitter("clef", rng)
+            cfg = dict(cfg)
+            cfg["sx"] = float(cfg.get("sx", 1.0)) * kin["scale_x"]
+            cfg["sy"] = float(cfg.get("sy", 1.0)) * kin["scale_y"]
+            local_style["slant_deg"] = float(local_style.get("slant_deg", 0.0)) + kin["slant_delta_deg"] * 0.55
+            local_style["wobble_px"] = max(0.15, float(local_style.get("wobble_px", 0.7)) * kin["wobble_mult"])
+            if rng.random() < ss_clef_blend:
+                ss_strokes = ss_bank.sample_glyph_strokes("clef", sign, x, y_draw, sp_clef, rng, style=local_style)
+                if ss_strokes:
+                    w_clef = max(0.85, sp_clef * 0.165 * float(cfg.get("w_mult", 1.0)) * kin["stroke_width_mult"])
+                    for st_pts in ss_strokes:
+                        draw_calligraphic_polyline(canvas, st_pts, ink, w_clef, local_style, kind="clef")
+                    if octave_shift != 0:
+                        y8 = y_draw + (sp * 2.95 * cfg["sy"] if octave_shift < 0 else -sp * 3.95 * cfg["sy"])
+                        _draw_small_octave_8(canvas, x, y8, sp, ink, local_style, cfg, rng)
+                    return
+
+    if sign == "G":
         _draw_g_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
     elif sign == "F":
         # F-clef dots straddle cy directly; Line 3 is y_center, so Line L is y_center + (3 - L) * sp
         # (F-4 dots straddle Line 4 = y_center - sp; F-1..F-5 straddle exact target lines 1..5).
-        y_draw = y_center + (3 - line) * sp
         _draw_f_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
     elif sign == "P":
         # Neutral percussion clef (clef-p-2): two vertical parallel bars centered on the staff.
-        y_draw = y_center
         _draw_percussion_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
     elif sign == "T":
         # Tablature clef (TAB / T-4 / T-5 / T-6 / clef-T-*): stacked handwritten T/A/B.
-        y_draw = y_center
         _draw_tab_clef_arch(canvas, x, y_draw, sp_clef, line, arch, ink, local_style, cfg, rng)
     else:
         # C-3 (alto) is the default anchor at y_center; shift by (3 - line) * sp for C-1/C-2/C-4.
-        y_draw = y_center + (3 - line) * sp
         _draw_c_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
 
     if octave_shift != 0:
@@ -1400,6 +1429,24 @@ def draw_accidental_variant(
         local_style["wobble_px"] = max(0.15, float(local_style.get("wobble_px", 0.7)) * float(_a_rng.uniform(0.80, 1.32)))
         local_style["nib_angle_deg"] = float(local_style.get("nib_angle_deg", -38.0)) + float(_a_rng.uniform(-10.0, 10.0))
         _acc_jit_boost = 2.0
+
+    from .scorestroke_vectors import load_scorestroke_bank, resolve_scorestroke_blend
+
+    ss_acc_blend = resolve_scorestroke_blend(local_style)
+    if ss_acc_blend > 0.0 and kind in ("sharp", "flat"):
+        ss_bank = load_scorestroke_bank()
+        if ss_bank.available:
+            kin = ss_bank.sample_kinematic_jitter("accidental", rng)
+            sx *= kin["scale_x"]
+            sy *= kin["scale_y"]
+            slant += kin["slant_delta_deg"] * 0.55
+            base_w = max(0.55, base_w * kin["stroke_width_mult"])
+            if rng.random() < ss_acc_blend:
+                ss_strokes = ss_bank.sample_glyph_strokes("accidental", kind, x, y, sp, rng, style=local_style)
+                if ss_strokes:
+                    for st_pts in ss_strokes:
+                        _emit_acc_stroke(canvas, st_pts, ink, base_w * 0.95, local_style, cfg, sp, rng)
+                    return
 
     def _xform(arr: np.ndarray, jit: float = 0.03) -> np.ndarray:
         return _transform_pts(arr, x, y, sp, rng, sx=sx, sy=sy, slant_deg=slant, jitter_sp=jit * _acc_jit_boost)

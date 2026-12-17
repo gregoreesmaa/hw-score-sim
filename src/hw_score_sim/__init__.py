@@ -66,6 +66,17 @@ from .rest_variants import (
     NEW_QUARTER_REST_ARCHETYPES,
     draw_pause_variant,
 )
+from .modern_presets import (
+    JAZZ_LEADSHEET_PRESET,
+    get_jazz_leadsheet_preset,
+    render_jazz_leadsheet_score,
+)
+from .scorestroke_vectors import (
+    ScoreStrokeBank,
+    ScoreStrokeTemplate,
+    is_scorestroke_available,
+    load_scorestroke_bank,
+)
 from .structural_glyphs import (
     BARLINE_ARCHETYPES,
     CLEF_ARCHETYPES,
@@ -237,6 +248,14 @@ __all__ = [
     "RehearsalEvent",
     "StaffLayout",
     "SystemLayout",
+    # Jazz leadsheet & ScoreStroke human vector integration
+    "JAZZ_LEADSHEET_PRESET",
+    "get_jazz_leadsheet_preset",
+    "render_jazz_leadsheet_score",
+    "ScoreStrokeBank",
+    "ScoreStrokeTemplate",
+    "load_scorestroke_bank",
+    "is_scorestroke_available",
 ]
 
 # Optional re-exports from sibling modules (sampler & catalog)

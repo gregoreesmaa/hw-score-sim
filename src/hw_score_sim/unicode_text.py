@@ -159,8 +159,16 @@ def segment_text_runs(text: str) -> List[Tuple[str, str]]:
 
 _CMAP_CACHE: Dict[Tuple[str, int], FrozenSet[int]] = {}
 _FONT_INDEX_CACHE: Dict[Tuple[bool, str], Dict[str, str]] = {}
+_JAZZ_FONT_INDEX_CACHE: Dict[Tuple[bool, str, str], Dict[str, str]] = {}
 _PIL_FONT_CACHE: Dict[Tuple[str, int, int], ImageFont.FreeTypeFont] = {}
 _HAS_RAQM: Optional[bool] = None
+
+DEFAULT_OFL_MUSIC_FONTS_ENV: str = "HW_SCORE_SIM_OFL_FONTS_DIR"
+_DEFAULT_OFL_MUSIC_DISCOVERY_DIRS: Tuple[Path, ...] = (
+    Path(__file__).resolve().parent / "fonts_ofl_music",
+    Path(__file__).resolve().parents[2] / "assets" / "fonts_ofl_music",
+    Path(r"D:\tmp\hw_score_sim_assets\fonts_ofl_music"),
+)
 
 # Known proprietary Windows / macOS system font filenames refused under strict_open_fonts.
 _PROPRIETARY_OS_FONT_NAMES: FrozenSet[str] = frozenset({
@@ -182,6 +190,10 @@ _OPEN_FONT_NAME_HINTS: Tuple[str, ...] = (
     "caveat", "kalam", "patrickhand", "dancingscript", "indieflower", "reeniebeanie",
     "marckscript", "neucha", "gfsdidot", "gentiumplus", "zenkurenaido", "mashanzheng",
     "nanumpenscript", "amaticsc", "davidlibre", "arefruqaa",
+    "petaluma", "musejazz", "goldenage", "improviso", "sebastian", "leland",
+    "bravura", "gootville", "gutenberg1939", "leipzig", "eugene", "notomusic",
+    "shantellsans", "playpensans", "architectsdaughter", "permanentmarker",
+    "herrvonmuellerhoff", "fondamento", "tangerine", "shortstack",
     "noto", "dejavu", "liberation", "free", "edwin", "libertinus", "urw", "z003",
     "amiri", "nanum", "ipa", "takao", "wqy", "droid", "unbatang",
 )
@@ -220,6 +232,40 @@ def _bundled_open_font_dirs() -> List[Path]:
     return dirs
 
 
+def _jazz_open_font_dirs() -> List[Path]:
+    """Return open jazz/handwritten font dirs (override env, discovered OFL pack, and bundled fonts)."""
+    dirs: List[Path] = []
+    seen: set[Path] = set()
+    env_ofl = os.environ.get(DEFAULT_OFL_MUSIC_FONTS_ENV, "").strip()
+    if env_ofl:
+        for raw_part in env_ofl.split(os.pathsep):
+            part = raw_part.strip()
+            if not part:
+                continue
+            p = Path(part)
+            if p.is_dir():
+                res = p.resolve()
+                if res not in seen:
+                    seen.add(res)
+                    dirs.append(p)
+    else:
+        for cand in _DEFAULT_OFL_MUSIC_DISCOVERY_DIRS:
+            if cand.is_dir():
+                res = cand.resolve()
+                if res not in seen:
+                    seen.add(res)
+                    dirs.append(cand)
+    for d in _bundled_open_font_dirs():
+        try:
+            res = d.resolve()
+        except Exception:
+            continue
+        if res not in seen:
+            seen.add(res)
+            dirs.append(d)
+    return dirs
+
+
 def is_open_font_path(font_path: str | Path) -> bool:
     """Return True iff ``font_path`` is a bundled SIL OFL font or recognized open-license font."""
     p = Path(font_path)
@@ -230,6 +276,9 @@ def is_open_font_path(font_path: str | Path) -> bool:
         resolved = p.resolve()
         for open_dir in _bundled_open_font_dirs():
             if resolved.is_relative_to(open_dir.resolve()):
+                return True
+        for jazz_dir in _jazz_open_font_dirs():
+            if resolved.is_relative_to(jazz_dir.resolve()):
                 return True
     except Exception:
         pass
@@ -431,6 +480,58 @@ def _get_font_file_index(*, strict_open_fonts: Optional[bool] = None) -> Dict[st
 
     _FONT_INDEX_CACHE[cache_key] = idx
     return idx
+
+
+def get_jazz_font_file_index(*, strict_open_fonts: Optional[bool] = None) -> Dict[str, str]:
+    """Build a lowercase basename -> full path index including jazz/handwritten OFL-1.1 fonts."""
+    strict = is_strict_open_fonts(strict_open_fonts)
+    env_open = os.environ.get("HWSIM_OPEN_FONTS_DIR", "").strip()
+    env_ofl = os.environ.get(DEFAULT_OFL_MUSIC_FONTS_ENV, "").strip()
+    cache_key = (strict, env_open, env_ofl)
+    cached = _JAZZ_FONT_INDEX_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    idx: Dict[str, str] = {}
+    for root_dir in _jazz_open_font_dirs():
+        try:
+            for dirpath, dirnames, filenames in os.walk(root_dir):
+                dirnames.sort()
+                for fn in sorted(filenames):
+                    low = fn.lower()
+                    if low.endswith((".ttf", ".ttc", ".otf")) and low not in idx:
+                        idx[low] = os.path.join(dirpath, fn)
+        except Exception:
+            continue
+
+    base_idx = _get_font_file_index(strict_open_fonts=strict)
+    for low, full in base_idx.items():
+        if low not in idx:
+            idx[low] = full
+
+    _JAZZ_FONT_INDEX_CACHE[cache_key] = idx
+    return idx
+
+
+JAZZ_CHORD_FONT_CANDIDATES: Tuple[str, ...] = (
+    "petalumascript.otf",
+    "musejazztext.otf",
+    "goldenage.otf",
+    "permanentmarker-regular.ttf",
+    "architectsdaughter-regular.ttf",
+    "playpensans[wght].ttf",
+    "shantellsans[bnce,infm,spac,wght].ttf",
+    "shantellsans-italic[bnce,infm,spac,wght].ttf",
+    "shortstack-regular.ttf",
+)
+
+_JAZZ_BUNDLED_FALLBACKS: Tuple[str, ...] = (
+    "patrickhand-regular.ttf",
+    "kalam-regular.ttf",
+    "caveat-regular.ttf",
+    "indieflower-regular.ttf",
+    "neucha-regular.ttf",
+)
 
 
 # Script-prioritized candidate font lists (open SIL OFL / permissive fonts FIRST)
@@ -754,6 +855,60 @@ def resolve_font_for_text(
         seed=seed,
         preferred_font=preferred_font,
     )
+
+
+def resolve_jazz_font_for_text(
+    text: str,
+    *,
+    strict_open_fonts: Optional[bool] = None,
+    seed: Optional[int] = None,
+    preferred_font: Optional[str] = None,
+) -> Optional[Tuple[str, int]]:
+    """Resolve an OFL-1.1/Apache-2.0 jazz or handwritten font covering all chars in ``text``.
+
+    Prioritizes external/discovered jazz fonts (``PetalumaScript``, ``MuseJazzText``,
+    ``GoldenAge``, ``PermanentMarker``, ``ArchitectsDaughter``, ``PlaypenSans``,
+    ``ShantellSans``, ``ShortStack``) when available, and gracefully falls back to
+    bundled ``fonts_ofl/`` handwriting fonts when absent.
+    """
+    req_cps = sorted({ord(c) for c in text if not c.isspace()})
+    if not req_cps:
+        return None
+    strict = is_strict_open_fonts(strict_open_fonts)
+    font_index_map = get_jazz_font_file_index(strict_open_fonts=strict)
+    if not font_index_map:
+        return None
+
+    if preferred_font:
+        pref_str = str(preferred_font).strip()
+        pref_path = pref_str if os.path.isfile(pref_str) else font_index_map.get(Path(pref_str).name.lower())
+        if pref_path and (not strict or is_open_font_path(pref_path)):
+            cmap = read_sfnt_cmap(pref_path, 0)
+            if all(cp in cmap for cp in req_cps):
+                return (pref_path, 0)
+
+    jazz_tier = [fn for fn in JAZZ_CHORD_FONT_CANDIDATES if fn in font_index_map]
+    fallback_tier = [fn for fn in _JAZZ_BUNDLED_FALLBACKS if fn in font_index_map]
+    if seed is not None:
+        if len(jazz_tier) > 1:
+            digest = hashlib.sha256(f"jazz_font_perm:{int(seed)}".encode("utf-8")).digest()
+            perm_rng = np.random.default_rng(int.from_bytes(digest[:8], "big"))
+            jazz_tier = [jazz_tier[int(i)] for i in perm_rng.permutation(len(jazz_tier))]
+        if len(fallback_tier) > 1:
+            digest = hashlib.sha256(f"jazz_fb_perm:{int(seed)}".encode("utf-8")).digest()
+            perm_rng = np.random.default_rng(int.from_bytes(digest[:8], "big"))
+            fallback_tier = [fallback_tier[int(i)] for i in perm_rng.permutation(len(fallback_tier))]
+
+    for fn in jazz_tier + fallback_tier:
+        path = font_index_map.get(fn)
+        if not path:
+            continue
+        if strict and not is_open_font_path(path):
+            continue
+        cmap = read_sfnt_cmap(path, 0)
+        if all(cp in cmap for cp in req_cps):
+            return (path, 0)
+    return None
 
 
 def _load_pil_font(font_path: str, font_index: int, px_size: int) -> Optional[ImageFont.FreeTypeFont]:
