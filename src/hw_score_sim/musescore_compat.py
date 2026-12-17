@@ -172,6 +172,7 @@ class NoteEvent:
     fingerings: List[str] = field(default_factory=list)
     lyric_extends: List[Tuple[int, str]] = field(default_factory=list)  # (verse_index, 'start'|'stop'|'continue')
     explicit_beam: bool = False
+    xstaff_beam_id: Optional[str] = None
 
     @property
     def beats(self) -> float:
@@ -1003,8 +1004,10 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
 
             # Track last NoteEvent per (staff, voice) for <chord/>
             last_note: Dict[Tuple[int, int], NoteEvent] = {}
-            # Track explicit beam groups per (staff, voice)
+            # Track explicit beam groups per (staff, voice) and cross-staff per voice
             beam_open: Dict[Tuple[int, int], Optional[int]] = {}
+            beam_open_by_voice: Dict[int, Optional[int]] = {}
+            beam_members: Dict[int, List[Tuple[int, NoteEvent]]] = {}
             beam_counter = 0
             # Track active tuplets per (staff, voice): (tuplet_id, actual, normal, is_implicit)
             tuplet_active: Dict[Tuple[int, int], Optional[Tuple[int, int, int, bool]]] = {}
@@ -1172,6 +1175,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                                         active_slash[s] = False
 
                 elif tag == "backup":
+                    beam_open_by_voice.clear()
                     dur_txt = child.findtext("duration")
                     if dur_txt:
                         try:
@@ -1707,6 +1711,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         )
                         events_by_staff[s].append(ev_r)
                         beam_open[(s, voice)] = None
+                        beam_open_by_voice[voice] = None
                         beat_cursor += dur_beats
                         continue
 
@@ -2028,25 +2033,63 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
 
                     dur_kind = _normalize_duration_kind(raw_type)
 
-                    # Explicit beams (beam number="1")
+                    # Explicit beams (beam number="1"), including cross-staff beams within a multi-staff part
                     beam_grp: Optional[int] = None
+                    explicit_xstaff_id: Optional[str] = None
                     if not is_grace:
                         b1 = None
+                        b1_el = None
                         for bel in child.findall("beam"):
                             if bel.attrib.get("number", "1") == "1":
                                 b1 = (bel.text or "").strip().lower()
+                                b1_el = bel
                                 break
                         if b1 == "begin":
+                            for _st_clr in range(1, n_staves + 1):
+                                beam_open[(_st_clr, voice)] = None
                             beam_grp = beam_counter
                             beam_open[(s, voice)] = beam_counter
+                            beam_open_by_voice[voice] = beam_counter
                             beam_counter += 1
-                        elif b1 == "continue" and beam_open.get((s, voice)) is not None:
-                            beam_grp = beam_open[(s, voice)]
-                        elif b1 == "end" and beam_open.get((s, voice)) is not None:
-                            beam_grp = beam_open[(s, voice)]
-                            beam_open[(s, voice)] = None
+                        elif b1 == "continue":
+                            cur_bg = (
+                                beam_open_by_voice.get(voice)
+                                if (n_staves > 1 and beam_open_by_voice.get(voice) is not None)
+                                else beam_open.get((s, voice))
+                            )
+                            if cur_bg is not None:
+                                beam_grp = cur_bg
+                                beam_open[(s, voice)] = cur_bg
+                                beam_open_by_voice[voice] = cur_bg
+                        elif b1 == "end":
+                            cur_bg = (
+                                beam_open_by_voice.get(voice)
+                                if (n_staves > 1 and beam_open_by_voice.get(voice) is not None)
+                                else beam_open.get((s, voice))
+                            )
+                            if cur_bg is not None:
+                                beam_grp = cur_bg
+                            for _st_clr in range(1, n_staves + 1):
+                                beam_open[(_st_clr, voice)] = None
+                            beam_open_by_voice[voice] = None
                         else:
-                            beam_open[(s, voice)] = None
+                            for _st_clr in range(1, n_staves + 1):
+                                beam_open[(_st_clr, voice)] = None
+                            beam_open_by_voice[voice] = None
+
+                        if b1_el is not None:
+                            raw_xs = (
+                                b1_el.attrib.get("xstaff")
+                                or b1_el.attrib.get("cross-staff")
+                                or b1_el.attrib.get("cross_staff")
+                                or ""
+                            ).strip()
+                            if raw_xs and raw_xs.lower() not in ("false", "0", "no"):
+                                if raw_xs.lower() in ("true", "1", "yes"):
+                                    xs_tok = beam_grp if beam_grp is not None else beam_counter
+                                    explicit_xstaff_id = f"xstaff_p{pid}_m{m_idx}_b{xs_tok}"
+                                else:
+                                    explicit_xstaff_id = f"xstaff_m{m_idx}_{raw_xs}"
 
                     ev_n = NoteEvent(
                         staff_steps=[st_step],
@@ -2083,7 +2126,10 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         fingerings=fingerings_n,
                         lyric_extends=lyric_extends_list,
                         explicit_beam=(beam_grp is not None),
+                        xstaff_beam_id=explicit_xstaff_id,
                     )
+                    if beam_grp is not None:
+                        beam_members.setdefault(beam_grp, []).append((s, ev_n))
                     ev_idx_here = len(events_by_staff[s])
                     events_by_staff[s].append(ev_n)
                     if trem_2n_start is not None:
@@ -2131,6 +2177,14 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             if getattr(prev_ev, "tuplet_pos", None) != "start":
                                 prev_ev.tuplet_pos = "stop"
                             break
+
+            # Tag any beam group whose notes span >= 2 staves as a cross-staff beam (xstaff)
+            for bg_id, members in beam_members.items():
+                if len({st_num for st_num, _ in members}) >= 2:
+                    xs_id = f"xstaff_p{pid}_m{m_idx}_b{bg_id}"
+                    for _, ev_m in members:
+                        if ev_m.xstaff_beam_id is None:
+                            ev_m.xstaff_beam_id = xs_id
 
             # Finalize measure per staff
             for s in range(1, n_staves + 1):

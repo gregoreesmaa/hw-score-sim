@@ -1048,6 +1048,10 @@ def apply_dense_archival_profile(
             out["inline_bar_crossout_prob"] = _lerp_u(0.04, 0.06, "da_inline_xout")
         if "inter_staff_collision_relax_sp" not in style or style.get("inter_staff_collision_relax_sp") is None:
             out["inter_staff_collision_relax_sp"] = _lerp_u(0.35, 0.65, "da_vcol_relax")
+        if "allow_deep_interstaff_piercing" not in style or style.get("allow_deep_interstaff_piercing") is None:
+            out["allow_deep_interstaff_piercing"] = True
+        if "interstaff_pierce_sp" not in style or style.get("interstaff_pierce_sp") is None:
+            out["interstaff_pierce_sp"] = round(_lerp_u(2.0, 3.0, "da_pierce_sp"), 4)
         if "right_margin_staff_overhang_prob" not in style or style.get("right_margin_staff_overhang_prob") is None:
             out["right_margin_staff_overhang_prob"] = _lerp_u(0.40, 0.70, "da_rm_ovh_p")
         if "right_margin_staff_overhang_sp" not in style or style.get("right_margin_staff_overhang_sp") is None:
@@ -2142,6 +2146,11 @@ def resolve_page_and_expressive_profile(
     _set(
         "inter_staff_collision_relax_sp",
         round(float(0.35 + 0.30 * _u01("vcol_relax", name, raw_era)), 4) if is_messy_draft else 0.0,
+    )
+    _set("allow_deep_interstaff_piercing", bool(is_messy_draft))
+    _set(
+        "interstaff_pierce_sp",
+        round(float(2.0 + 1.0 * _u01("pierce_sp", name, raw_era)), 4) if is_messy_draft else 0.0,
     )
     _set(
         "right_margin_staff_overhang_prob",

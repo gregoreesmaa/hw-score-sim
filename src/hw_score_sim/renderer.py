@@ -137,6 +137,38 @@ def _estimate_system_vertical_extents(
     return (top_ext, bot_ext)
 
 
+def _estimate_system_notehead_extents(
+    parts: Sequence[Any],
+    m_start: int,
+    m_end: int,
+) -> Tuple[float, float]:
+    """Estimate notehead-only vertical extent in sp from staff center (excluding stems/beams/slurs).
+
+    Used to guarantee noteheads themselves never illegibly collide directly on top of
+    adjacent staves' noteheads even when deep inter-staff piercing (2.0-3.0 sp) is active.
+    """
+    if not parts:
+        return (2.0, 2.0)
+    top_part = parts[0]
+    bot_part = parts[-1]
+    top_head = 2.0
+    bot_head = 2.0
+    for m_i in range(m_start, m_end):
+        if m_i < len(top_part.measures):
+            for ev in top_part.measures[m_i].events:
+                if isinstance(ev, NoteEvent) and ev.staff_steps:
+                    hi = max(ev.staff_steps)
+                    above_h = max(2.0, min(3.4, (hi - 4) * 0.5 + 0.55))
+                    top_head = max(top_head, above_h)
+        if m_i < len(bot_part.measures):
+            for ev in bot_part.measures[m_i].events:
+                if isinstance(ev, NoteEvent) and ev.staff_steps:
+                    lo = min(ev.staff_steps)
+                    below_h = max(2.0, min(3.4, (4 - lo) * 0.5 + 0.55))
+                    bot_head = max(bot_head, below_h)
+    return (top_head, bot_head)
+
+
 def _part_has_active_content(part: Any, m_start: int, m_end: int) -> bool:
     """Return True if ``part`` has any sounding/non-measure-rest notation in [m_start, m_end)."""
     for m_i in range(m_start, m_end):
@@ -264,6 +296,14 @@ def layout_score_pages(
     intra_gap_mult = float(np.clip(style.get("intra_gap_mult", 1.0), 0.52, 1.85))
     inter_gap_mult = float(np.clip(style.get("inter_system_gap_mult", 1.0), 0.42, 2.20))
     vcol_relax_sp = float(np.clip(style.get("inter_staff_collision_relax_sp", 0.0), 0.0, 0.9))
+    raw_pierce_sp = style.get("interstaff_pierce_sp")
+    allow_deep_pierce = bool(style.get("allow_deep_interstaff_piercing", False))
+    if raw_pierce_sp is not None:
+        pierce_sp = float(np.clip(float(raw_pierce_sp), 0.0, 3.0))
+    elif allow_deep_pierce:
+        pierce_sp = float(rng.uniform(2.0, 3.0))
+    else:
+        pierce_sp = 0.0
     min_gap_sp = max(1.6, 2.4 - vcol_relax_sp)
     vr_mode = str(style.get("vertical_rhythm_mode") or "uniform").strip().lower()
     if page_h >= 1500 and not has_explicit_sp:
@@ -299,6 +339,15 @@ def layout_score_pages(
 
     if vcol_relax_sp > 0.0 and n_staves > 1:
         intra_gap = max(min_gap_sp * sp, intra_gap * (1.0 - 0.18 * vcol_relax_sp))
+
+    if pierce_sp > 0.0:
+        # On messy/autograph profiles with deep inter-staff piercing (2.0-3.0 sp), pack
+        # staves tighter so dense ledger stacks, stems, beams, and slurs realistically pierce
+        # adjacent staff zones while maintaining the hard notehead legibility floor.
+        pierce_frac = float(np.clip(pierce_sp / 3.0, 0.0, 1.0))
+        inter_system_gap = max(min_gap_sp * sp, inter_system_gap * (1.0 - 0.38 * pierce_frac))
+        if n_staves > 1:
+            intra_gap = max(min_gap_sp * sp, intra_gap * (1.0 - 0.34 * pierce_frac))
 
     system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
 
@@ -477,6 +526,7 @@ def layout_score_pages(
 
     active_sys_count = 0
     prev_bot_ext_sp = 2.6
+    prev_bot_head_sp = 2.0
     while y_cursor + system_h - staff_h * 0.5 <= page_h - margin_bottom - (hc_bottom_reserve if hc_placed_unused == 0 else 0.0) - extra_bottom_reserve:
         prog = sys_idx / float(max(1, est_systems - 1))
         drift = skew_drift_px * (prog - 0.5)
@@ -511,9 +561,11 @@ def layout_score_pages(
                     x_right = x_left + eff_short * (x_right - x_left)
 
             # Bounded cross-system extent check for active systems > 0:
-            # allows stem-tip/beam/lyric near-collisions & kiss-overlaps up to (0.35 + vcol_relax_sp)*sp
-            # while enforcing hard legibility floor (center-to-center >= (4.0 + min_gap_sp)*sp).
+            # allows stem-tip/beam/lyric near-collisions & kiss-overlaps up to (0.35 + vcol_relax_sp)*sp,
+            # or deep piercing up to pierce_sp*sp (2.0-3.0 sp) on messy/autograph profiles,
+            # while enforcing hard notehead legibility floor (center-to-center >= (4.0 + min_gap_sp)*sp).
             cur_top_ext_sp, cur_bot_ext_sp = _estimate_system_vertical_extents(parts, m_start, m_end)
+            cur_top_head_sp, cur_bot_head_sp = _estimate_system_notehead_extents(parts, m_start, m_end)
             if active_sys_count == 0:
                 # Push system 0 down when extreme high ledger lines (oct_7 / oct_8) would clip y=0
                 min_sys0_y = cur_top_ext_sp * sp + sp * 1.2
@@ -525,12 +577,16 @@ def layout_score_pages(
                 if prev_active is not None and prev_active.staves:
                     prev_bot_y = prev_active.staves[-1].y_center
                     min_legible_y = prev_bot_y + (4.0 + min_gap_sp) * sp
+                    if pierce_sp > 0.0:
+                        # Keep notehead bodies cleanly separated while letting stems/ledgers/beams/slurs pierce 2-3 sp
+                        head_floor_y = prev_bot_y + max(4.0 + min_gap_sp, prev_bot_head_sp + cur_top_head_sp + 0.85) * sp
+                        min_legible_y = max(min_legible_y, min(head_floor_y, prev_bot_y + (4.0 + min_gap_sp + 1.8) * sp))
                     if y_cursor < min_legible_y:
                         y_cursor = min_legible_y
                     elif vr_mode not in ("crushed_collision_sketch", "progressive_squeeze_panic"):
-                        # Allow kiss-overlaps up to (0.35 + vcol_relax_sp)*sp before gently nudging down
+                        # Allow kiss-overlaps up to max(0.35 + vcol_relax_sp, pierce_sp)*sp before gently nudging down
                         overlap_px = (prev_bot_y + prev_bot_ext_sp * sp) - (y_cursor - cur_top_ext_sp * sp)
-                        max_kiss_px = (0.35 + vcol_relax_sp) * sp
+                        max_kiss_px = max(0.35 + vcol_relax_sp, pierce_sp) * sp
                         if overlap_px > max_kiss_px:
                             nudge = min(overlap_px - max_kiss_px, 0.85 * sp)
                             if y_cursor + nudge + system_h - staff_h * 0.5 <= page_h - margin_bottom:
@@ -707,6 +763,7 @@ def layout_score_pages(
             sys_idx += 1
             active_sys_count += 1
             prev_bot_ext_sp = cur_bot_ext_sp
+            prev_bot_head_sp = cur_bot_head_sp
 
             default_gap_jit = 0.10 if vr_mode in ("crushed_collision_sketch", "progressive_squeeze_panic") else 0.0
             gap_jit = float(np.clip(style.get("inter_system_gap_jitter", default_gap_jit), 0.0, 0.14))
@@ -986,6 +1043,282 @@ def _call_draw_beam(
         rng=rng,
         extra_sag_px=extra_sag_px,
     )
+
+
+def _draw_cross_staff_beam_groups(
+    canvas: Any,
+    xstaff_beam_groups: Dict[Tuple[int, str], List[Dict[str, Any]]],
+    sys_lay: SystemLayout,
+    style: Dict[str, Any],
+    ink_rgb: Tuple[float, float, float],
+    glyph_mod: Any,
+    np_rng: np.random.Generator,
+    page_h: int,
+    is_tablet_stylus: bool = False,
+) -> int:
+    """Render cross-staff (xstaff) beamed note groups spanning adjacent staves in a system.
+
+    Places hand-drawn primary and secondary beams at realistic slanted angles bridging the
+    inter-staff gap and extends stems cleanly from each notehead (upper-staff stems down,
+    lower-staff stems up) to the shared cross-staff beam without clipping or crashing.
+    Returns the number of cross-staff beams rendered.
+    """
+    drawn = 0
+    dur_to_beams = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}
+    for (_m_idx_xs, _xs_id), raw_items in sorted(xstaff_beam_groups.items()):
+        if not raw_items:
+            continue
+        xs_items = sorted(raw_items, key=lambda it: float(it["ex"]))
+        sp_xs = max(4.0, float(np.mean([float(it["sp"]) for it in xs_items])))
+
+        # Fallback to individual flagged stems if group has < 2 notes or collapsed x-span
+        if len(xs_items) < 2 or (float(xs_items[-1]["ex"]) - float(xs_items[0]["ex"])) < sp_xs * 0.25:
+            for it in xs_items:
+                n_fl = dur_to_beams.get(str(it["duration_kind"]), 1)
+                glyph_mod.draw_stem_and_flag(
+                    canvas=canvas,
+                    x=float(it["stem_x_fallback"]),
+                    y0=float(it["far_y_fallback"]),
+                    y1=float(it["tip_y_fallback"]),
+                    sp=float(it["sp"]),
+                    flags=n_fl,
+                    stem_up=(int(it["stem_dir_fallback"]) == 1),
+                    color_rgb=it["ink_rgb"],
+                    style=it["style"],
+                    rng=np_rng,
+                    scale_length=False,
+                )
+            continue
+
+        staff_indices = sorted({int(it["s_idx"]) for it in xs_items})
+        s_min, s_max = staff_indices[0], staff_indices[-1]
+
+        if s_min == s_max:
+            # Degenerate single-staff group: render via standard beam geometry
+            grp_tuples = [
+                (
+                    float(it["stem_x_fallback"]),
+                    float(it["far_y_fallback"]),
+                    float(it["tip_y_fallback"]),
+                    int(it["stem_dir_fallback"]),
+                    str(it["duration_kind"]),
+                )
+                for it in xs_items
+            ]
+            x0 = grp_tuples[0][0]
+            x1 = grp_tuples[-1][0]
+            dx_span = max(sp_xs * 0.25, x1 - x0)
+            sdir = grp_tuples[0][3]
+            geom = glyph_mod.compute_beam_geometry(grp_tuples, sp_xs, style, rng=np_rng)
+            y0, y1, curve_sag_px = float(geom["y0"]), float(geom["y1"]), float(geom["curve_sag_px"])
+            for sx, fy, _, _, _ in grp_tuples:
+                t = float(np.clip((sx - x0) / dx_span, 0.0, 1.0))
+                by = y0 + t * (y1 - y0) + 4.0 * t * (1.0 - t) * curve_sag_px
+                glyph_mod.draw_stem_and_flag(
+                    canvas=canvas,
+                    x=sx,
+                    y0=fy,
+                    y1=by,
+                    sp=sp_xs,
+                    flags=0,
+                    stem_up=(sdir == 1),
+                    color_rgb=ink_rgb,
+                    style=style,
+                    rng=np_rng,
+                    beamed=True,
+                    scale_length=False,
+                    beam_tip_dx=0.0,
+                )
+            _call_draw_beam(
+                glyph_mod,
+                canvas=canvas,
+                x0=x0,
+                y0=y0,
+                x1=x1,
+                y1=y1,
+                sp=sp_xs,
+                color_rgb=ink_rgb,
+                style=style,
+                rng=np_rng,
+                extra_sag_px=curve_sag_px,
+            )
+            continue
+
+        # True cross-staff beam bridging staves s_min .. s_max
+        y_upper_st = float(sys_lay.staves[s_min].y_center)
+        y_lower_st = float(sys_lay.staves[s_max].y_center)
+        y_gap_mid = 0.5 * (y_upper_st + y_lower_st)
+
+        upper_notes = [it for it in xs_items if float(it["staff_yc"]) <= y_gap_mid]
+        lower_notes = [it for it in xs_items if float(it["staff_yc"]) > y_gap_mid]
+
+        ex0 = float(xs_items[0]["ex"])
+        ex1 = float(xs_items[-1]["ex"])
+        dx_ex = max(sp_xs * 0.25, ex1 - ex0)
+
+        first_ym = 0.5 * (float(xs_items[0]["y_top_head"]) + float(xs_items[0]["y_bot_head"]))
+        last_ym = 0.5 * (float(xs_items[-1]["y_top_head"]) + float(xs_items[-1]["y_bot_head"]))
+
+        # Realistic slanted angle following contour across the inter-staff gap
+        y0_raw = y_gap_mid + 0.24 * (first_ym - y_gap_mid)
+        y1_raw = y_gap_mid + 0.24 * (last_ym - y_gap_mid)
+        y_mid_beam = 0.5 * (y0_raw + y1_raw)
+        max_dy = min(sp_xs * 2.8, dx_ex * 0.48)
+        dy_clamped = float(np.clip(y1_raw - y0_raw, -max_dy, max_dy))
+        y0 = y_mid_beam - 0.5 * dy_clamped
+        y1 = y_mid_beam + 0.5 * dy_clamped
+
+        # Keep beam cleanly inside the inter-staff corridor between upper & lower noteheads when open
+        upper_bot = max((float(it["y_bot_head"]) for it in upper_notes), default=y_upper_st + 2.0 * sp_xs)
+        lower_top = min((float(it["y_top_head"]) for it in lower_notes), default=y_lower_st - 2.0 * sp_xs)
+        if lower_top - upper_bot >= 1.7 * sp_xs:
+            lo_y = upper_bot + 0.85 * sp_xs
+            hi_y = lower_top - 0.85 * sp_xs
+            y0 = float(np.clip(y0, lo_y, hi_y))
+            y1 = float(np.clip(y1, lo_y, hi_y))
+        else:
+            corridor_mid = 0.5 * (upper_bot + lower_top)
+            soft_dy = float(np.clip(dy_clamped, -min(sp_xs * 1.4, dx_ex * 0.25), min(sp_xs * 1.4, dx_ex * 0.25)))
+            y0 = corridor_mid - 0.5 * soft_dy
+            y1 = corridor_mid + 0.5 * soft_dy
+
+        # Canvas safety clamp (zero clipping)
+        y0 = float(np.clip(y0, 4.0, max(5.0, float(page_h) - 4.0)))
+        y1 = float(np.clip(y1, 4.0, max(5.0, float(page_h) - 4.0)))
+
+        # Subtle organic hand-drawn bow on multi-note cross-staff beams
+        bc_px = float(np.clip(style.get("beam_curve_px", 0.0) or 0.0, 0.0, 3.0))
+        curve_sag_px = 0.0
+        if bc_px > 1e-4 and dx_ex > 1.8 * sp_xs:
+            span_sc = min(1.0, dx_ex / max(1.0, 7.5 * sp_xs))
+            sign_b = 1.0 if float(np_rng.random()) < 0.5 else -1.0
+            curve_sag_px = float(np.clip(sign_b * bc_px * span_sc * float(np_rng.uniform(0.45, 0.95)), -0.35 * sp_xs, 0.35 * sp_xs))
+
+        # Assign per-note stem direction & attachment side relative to the cross-staff beam
+        stem_records: List[Tuple[float, float, int, int, Any, Dict[str, Any]]] = []
+        for it in xs_items:
+            t_approx = float(np.clip((float(it["ex"]) - ex0) / dx_ex, 0.0, 1.0))
+            by_approx = y0 + t_approx * (y1 - y0) + 4.0 * t_approx * (1.0 - t_approx) * curve_sag_px
+            y_head_mid = 0.5 * (float(it["y_top_head"]) + float(it["y_bot_head"]))
+            if y_head_mid < by_approx:
+                # Notehead above beam -> stem extends DOWN from left side of notehead
+                item_sdir = -1
+                sx = float(it["sx_down"])
+                far_y = float(it["y_top_head"])
+            else:
+                # Notehead below beam -> stem extends UP from right side of notehead
+                item_sdir = 1
+                sx = float(it["sx_up"])
+                far_y = float(it["y_bot_head"])
+            lv = dur_to_beams.get(str(it["duration_kind"]), 1)
+            stem_records.append((sx, far_y, item_sdir, lv, it["ink_rgb"], it["style"]))
+
+        x0 = stem_records[0][0]
+        x1 = stem_records[-1][0]
+        dx_span = max(sp_xs * 0.25, x1 - x0)
+
+        def _xs_beam_y(t_norm: float) -> float:
+            return y0 + t_norm * (y1 - y0) + 4.0 * t_norm * (1.0 - t_norm) * curve_sag_px
+
+        # Draw stems from each notehead to the shared cross-staff beam
+        for sx, far_y, item_sdir, _lv, item_ink, item_style in stem_records:
+            t = float(np.clip((sx - x0) / dx_span, 0.0, 1.0))
+            by = float(np.clip(_xs_beam_y(t), 4.0, max(5.0, float(page_h) - 4.0)))
+            glyph_mod.draw_stem_and_flag(
+                canvas=canvas,
+                x=sx,
+                y0=far_y,
+                y1=by,
+                sp=sp_xs,
+                flags=0,
+                stem_up=(item_sdir == 1),
+                color_rgb=item_ink,
+                style=item_style,
+                rng=np_rng,
+                beamed=True,
+                scale_length=False,
+                beam_tip_dx=0.0,
+            )
+
+        beam_levels = [rec[3] for rec in stem_records]
+        n_beams = max(beam_levels)
+        beam_step = glyph_mod.get_beam_spacing_sp(style) * sp_xs
+        sub_beam_thin = glyph_mod.resolve_sub_beam_thinning(style)
+        beam_draw_style = dict(style)
+        beam_draw_style["sub_beam_thinning"] = sub_beam_thin
+        if n_beams >= 4:
+            beam_step = min(beam_step, sp_xs * 0.44)
+            beam_draw_style["beam_thickness_scale"] = (
+                float(beam_draw_style.get("beam_thickness_scale", 1.0)) * 0.72
+            )
+        elif n_beams >= 2:
+            beam_step = max(beam_step, sp_xs * 0.68)
+            beam_draw_style["_multi_beam"] = True
+
+        bm_ink_rgb = stem_records[len(stem_records) // 2][4]
+        primary_jts = [
+            float(np.clip((rec[0] - x0) / dx_span, 0.02, 0.98))
+            for rec in stem_records[1:-1]
+        ]
+        _call_draw_beam(
+            glyph_mod,
+            canvas=canvas,
+            x0=x0,
+            y0=y0,
+            x1=x1,
+            y1=y1,
+            sp=sp_xs,
+            color_rgb=bm_ink_rgb,
+            style=beam_draw_style,
+            rng=np_rng,
+            extra_sag_px=curve_sag_px,
+            junction_ts=primary_jts,
+        )
+
+        # Secondary / tertiary sub-beams for 16th / 32nd+ cross-staff groups
+        for b_i in range(1, n_beams):
+            req = b_i + 1
+            run_start: Optional[int] = None
+            for idx_g, lv in enumerate(beam_levels + [0]):
+                if lv >= req and run_start is None:
+                    run_start = idx_g
+                elif lv < req and run_start is not None:
+                    run_end = idx_g - 1
+                    if run_start == run_end:
+                        sx_i = stem_records[run_start][0]
+                        stub_len = min(sp_xs * 0.95, dx_span * 0.35)
+                        if run_start == len(stem_records) - 1:
+                            bx_a, bx_b = sx_i - stub_len, sx_i
+                        else:
+                            bx_a, bx_b = sx_i, sx_i + stub_len
+                    else:
+                        bx_a = stem_records[run_start][0]
+                        bx_b = stem_records[run_end][0]
+                    # Offset sub-beam toward the majority stem side of this contiguous run
+                    dir_sum = sum(stem_records[k][2] for k in range(run_start, run_end + 1))
+                    run_sdir = 1 if dir_sum >= 0 else -1
+                    b_off = b_i * beam_step * run_sdir
+                    ta = float(np.clip((bx_a - x0) / dx_span, 0.0, 1.0))
+                    tb = float(np.clip((bx_b - x0) / dx_span, 0.0, 1.0))
+                    sub_sag = curve_sag_px * ((tb - ta) ** 2)
+                    sub_beam_style = dict(beam_draw_style)
+                    sub_beam_style["_beam_level"] = b_i
+                    _call_draw_beam(
+                        glyph_mod,
+                        canvas=canvas,
+                        x0=bx_a,
+                        y0=float(np.clip(_xs_beam_y(ta) + b_off, 4.0, max(5.0, float(page_h) - 4.0))),
+                        x1=bx_b,
+                        y1=float(np.clip(_xs_beam_y(tb) + b_off, 4.0, max(5.0, float(page_h) - 4.0))),
+                        sp=sp_xs,
+                        color_rgb=bm_ink_rgb,
+                        style=sub_beam_style,
+                        rng=np_rng,
+                        extra_sag_px=sub_sag,
+                    )
+                    run_start = None
+        drawn += 1
+    return drawn
 
 
 def _compute_beat_x_map(
@@ -2709,7 +3042,14 @@ def plan_measure_beam_groups(
     n = len(events)
     beamable_kinds = ("eighth", "16th", "32nd", "64th", "128th")
     eff: List[Optional[int]] = [
-        ev.beam_group if (isinstance(ev, NoteEvent) and not ev.is_grace and ev.duration_kind in beamable_kinds) else None
+        ev.beam_group
+        if (
+            isinstance(ev, NoteEvent)
+            and not ev.is_grace
+            and getattr(ev, "xstaff_beam_id", None) is None
+            and ev.duration_kind in beamable_kinds
+        )
+        else None
         for ev in events
     ]
     # Preserve explicit MusicXML <beam> groups across all default styles unless caller explicitly overrode beam_grouping_mode
@@ -3281,7 +3621,7 @@ def _compute_safe_content_bbox_and_margins(
 
 
 def render_score_handwritten(
-    score_path: Union[str, Path],
+    score_path: Union[str, Path, ParsedScore],
     style_name: Union[str, Dict[str, Any]],
     out_png: Union[str, Path],
     seed: int = 42,
@@ -3326,7 +3666,8 @@ def render_score_handwritten(
         )
     is_clean_for_degrade = eff_substrate_mode == "clean_for_degrade"
 
-    score = parse_score(score_path)
+    score = score_path if isinstance(score_path, ParsedScore) else parse_score(score_path)
+    _source_path_str = str(score.source_path) if isinstance(score_path, ParsedScore) else str(score_path)
     raw_style = styles.get_style(style_name) if hasattr(styles, "get_style") else styles.SCRIBE_STYLES[style_name]
     display_style_name = style_name if isinstance(style_name, str) else str(raw_style.get("name", "custom_style"))
     eff_hist_clean = bool(historical_clean or raw_style.get("historical_clean", False))
@@ -3585,6 +3926,7 @@ def render_score_handwritten(
     else:
         page_cross_staff_beat_drift_sp = 0.0
     _m10_distractors_drawn: List[str] = []
+    _xstaff_beams_drawn: int = 0
     _prev_active_sys_bot_y: Optional[float] = None
     _sys_divider_mode = str(style.get("system_divider_mode") or "none").strip().lower()
     if _sys_divider_mode not in ("none", "left", "left_right"):
@@ -4056,6 +4398,7 @@ def render_score_handwritten(
         )
 
         # Render each staff's measures in this system
+        xstaff_beam_groups: Dict[Tuple[int, str], List[Dict[str, Any]]] = {}
         for s_idx, st_lay in enumerate(sys_lay.staves):
             part = score.parts[st_lay.part_index]
             y_fn_2, _, sp = staff_curves[s_idx]
@@ -4977,6 +5320,31 @@ def render_score_handwritten(
                                     expressive_glyphs.draw_grace_slash_variant(
                                         canvas, stem_x, sy_mid, eff_sp, ink_rgb, ev_style, np_rng
                                     )
+                            elif (
+                                getattr(ev, "xstaff_beam_id", None) is not None
+                                and ev.duration_kind in ("eighth", "16th", "32nd", "64th", "128th")
+                            ):
+                                xstaff_beam_groups.setdefault(
+                                    (m_idx, str(ev.xstaff_beam_id)), []
+                                ).append(
+                                    {
+                                        "ex": float(ex),
+                                        "s_idx": int(s_idx),
+                                        "staff_yc": float(yc),
+                                        "y_top_head": float(min(ys_note)),
+                                        "y_bot_head": float(max(ys_note)),
+                                        "sx_down": float(ex - eff_sp * attach_frac),
+                                        "sx_up": float(ex + eff_sp * attach_frac),
+                                        "sp": float(eff_sp),
+                                        "duration_kind": str(ev.duration_kind),
+                                        "tip_y_fallback": float(tip_y),
+                                        "far_y_fallback": float(far_y),
+                                        "stem_x_fallback": float(stem_x),
+                                        "stem_dir_fallback": int(stem_dir),
+                                        "ink_rgb": ev_ink_rgb,
+                                        "style": ev_style,
+                                    }
+                                )
                             elif eff_bg is not None:
                                 beam_groups.setdefault(eff_bg, []).append(
                                     (stem_x, far_y, tip_y, stem_dir, ev.duration_kind)
@@ -6072,6 +6440,20 @@ def render_score_handwritten(
                             canvas, pts_gl, ink_rgb, max(0.95, sp * 0.12), style, kind="articulation"
                         )
 
+        # Cross-staff beams (xstaff) bridging adjacent staves in this system
+        if xstaff_beam_groups:
+            _xstaff_beams_drawn += _draw_cross_staff_beam_groups(
+                canvas=canvas,
+                xstaff_beam_groups=xstaff_beam_groups,
+                sys_lay=sys_lay,
+                style=style,
+                ink_rgb=ink_rgb,
+                glyph_mod=glyph_variants,
+                np_rng=np_rng,
+                page_h=page_h,
+                is_tablet_stylus=is_tablet_stylus,
+            )
+
         # Cross-staff barlines (grand_staff_connected / full_system_connected / mensurstrich_between / explicit barline_group)
         bar_span_mode = str(style.get("barline_span_mode") or "per_staff").strip().lower()
         has_explicit_barline_grp = len(sys_lay.staves) >= 2 and any(
@@ -6407,6 +6789,9 @@ def render_score_handwritten(
         "pedal_style": str(style.get("pedal_style") or "ped_line"),
         "system_divider_mode": _sys_divider_mode,
         "hw_spacing_mode": _spatial_spacing_mode,
+        "cross_staff_beam_count": int(_xstaff_beams_drawn),
+        "allow_deep_interstaff_piercing": bool(style.get("allow_deep_interstaff_piercing", False)),
+        "interstaff_pierce_sp": round(float(style.get("interstaff_pierce_sp", 0.0) or 0.0), 4),
     }
     style_metadata = {k: v for k, v in style_metadata.items() if v is not None}
 
@@ -6499,7 +6884,7 @@ def render_score_handwritten(
 
     gt_payload: Dict[str, Any] = {
         "score_title": score.title,
-        "source_path": str(score_path),
+        "source_path": _source_path_str,
         "style": display_style_name,
         "seed": seed,
         "page_w": page_w,
@@ -6539,7 +6924,7 @@ def render_score_handwritten(
     if export_train_dir is not None:
         train_exports = _export_training_systems(
             score=score,
-            score_path=Path(score_path),
+            score_path=Path(_source_path_str),
             final_img=final_img,
             systems=systems,
             export_dir=Path(export_train_dir),
