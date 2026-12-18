@@ -893,7 +893,7 @@ def render_sample(
     seed: int = 42,
     page_w: int = 1650,
     page_h: int = 2200,
-    max_parts: int = 24,
+    max_parts: int = 52,
     include_musicxml: bool = True,
     clean_paper: bool = False,
     historical_clean: bool = False,
@@ -987,6 +987,7 @@ def render_sample(
         # Load PIL image cleanly into memory before temp directory cleanup
         with Image.open(out_png) as opened:
             image = opened.convert("RGB").copy()
+        eff_page_w, eff_page_h = image.size
 
         # Enrich systems & staves with xyxy bounding boxes and per-system MusicXML slices
         enriched_systems: List[Dict[str, Any]] = []
@@ -1003,10 +1004,10 @@ def render_sample(
             enriched_staves: List[Dict[str, Any]] = []
             for st in sys_dict.get("staves", []):
                 st_copy = dict(st)
-                st_copy["bbox_xyxy"] = _compute_staff_bbox_xyxy(st_copy, int(page_w), int(page_h))
+                st_copy["bbox_xyxy"] = _compute_staff_bbox_xyxy(st_copy, int(eff_page_w), int(eff_page_h))
                 enriched_staves.append(st_copy)
 
-            sys_bbox = _compute_system_bbox_xyxy(enriched_staves, int(page_w), int(page_h))
+            sys_bbox = _compute_system_bbox_xyxy(enriched_staves, int(eff_page_w), int(eff_page_h))
 
             mxml_index: Optional[int] = None
             if include_musicxml and not is_blank and m_end > m_start:
@@ -1043,7 +1044,7 @@ def render_sample(
     inferred_purpose = _infer_purpose(parsed_score, eff_num_staves)
     inferred_tier = infer_instrumentation_tier(eff_num_staves)
     canonical_era = normalize_canonical_era(resolved_style.get("era"), resolved_style)
-    orientation = "landscape" if int(page_w) > int(page_h) else "portrait"
+    orientation = "landscape" if int(eff_page_w) > int(eff_page_h) else "portrait"
     has_harm_score = any(
         bool(getattr(m, "harmonies", None))
         for p in parsed_score.parts[: int(max_parts)]
@@ -1083,8 +1084,8 @@ def render_sample(
         "coord_system": dict(COORD_SYSTEM),
         "reproducibility": {
             "seed": int(seed),
-            "page_w": int(page_w),
-            "page_h": int(page_h),
+            "page_w": int(eff_page_w),
+            "page_h": int(eff_page_h),
             "style_name": display_name,
             "style_hash": _style_hash(resolved_style),
             "score_source": source_label,
@@ -1096,8 +1097,8 @@ def render_sample(
         "xml_sha256": xml_sha256,
         "style": display_name,
         "seed": int(seed),
-        "page_w": int(page_w),
-        "page_h": int(page_h),
+        "page_w": int(eff_page_w),
+        "page_h": int(eff_page_h),
         "era": canonical_era,
         "license": str(license_id),
         "generator": f"hw-score-sim@{pkg_version}",
@@ -1491,7 +1492,7 @@ class HandwrittenScoreDataset:
         seed: int = 42,
         page_w: int = 1650,
         page_h: int = 2200,
-        max_parts: int = 24,
+        max_parts: int = 52,
         modern_era_ratio: float = 0.55,
         include_musicxml: bool = True,
         return_tensors: bool = False,
@@ -1570,7 +1571,7 @@ def to_hf_generator(
     seed: int = 42,
     page_w: int = 1650,
     page_h: int = 2200,
-    max_parts: int = 24,
+    max_parts: int = 52,
     modern_era_ratio: float = 0.55,
     include_musicxml: bool = True,
     include_coco: bool = False,

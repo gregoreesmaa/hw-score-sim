@@ -187,13 +187,36 @@ def _part_has_active_content(part: Any, m_start: int, m_end: int) -> bool:
     return False
 
 
+def resolve_conductor_page_size(
+    n_parts: int,
+    page_w: int,
+    page_h: int,
+    *,
+    min_sp: float = 6.8,
+) -> Tuple[int, int]:
+    """Return safe conductor-score ``(page_w, page_h)`` so 25-52 part systems never overlap or clip."""
+    n_p = max(1, int(n_parts))
+    pw = max(64, int(page_w))
+    ph = max(64, int(page_h))
+    if n_p <= 24:
+        return pw, ph
+    eff_min_sp = max(4.0, float(min_sp))
+    req_sys_h = n_p * 4.0 * eff_min_sp + max(0, n_p - 1) * 2.7 * eff_min_sp
+    req_page_h = int(math.ceil(req_sys_h / 0.80))
+    if ph >= req_page_h:
+        return pw, ph
+    scale = float(req_page_h) / float(ph)
+    new_w = max(pw, min(3840, int(round(pw * scale))))
+    return new_w, req_page_h
+
+
 def layout_score_pages(
     score: ParsedScore,
     page_w: int = 1650,
     page_h: int = 2200,
     style: Optional[Dict[str, Any]] = None,
     rng: Optional[random.Random] = None,
-    max_parts: int = 24,
+    max_parts: int = 52,
 ) -> List[SystemLayout]:
     """Wrap score measures into systems that fit on page 1."""
     style = style or {}
@@ -360,7 +383,7 @@ def layout_score_pages(
         # Uniform pre-ruled archival grid (e.g. 12 staves on landscape quartet sheet):
         # minimal/zero extra white gap between consecutive systems so <sys> boundaries
         # are signaled by left-margin braces alone.
-        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 24))
+        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), max(24, min(52, n_staves))))
         staff_step = avail_h / float(target_staves)
         sp_div_dl = 8.8 if n_staves >= 8 else 8.0
         sp = float(np.clip(staff_step / sp_div_dl, 5.5, 18.0))
@@ -371,9 +394,9 @@ def layout_score_pages(
         inter_system_gap = max(min_gap_sp * sp, uniform_gap * gap_ratio)
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
     elif is_dense_archival:
-        # Dense archival manuscript layout (6-20 staves/page, oblong or portrait):
+        # Dense archival manuscript layout (6-52 staves/page, oblong or portrait):
         # aligns rendered staff spacing to Real RISM's ~5.0-7.2 px median band (and 9-14 px upper tail for large profiles).
-        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 6), 20))
+        target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 6), max(20, min(52, n_staves))))
         staff_step = avail_h / float(target_staves)
         sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 9.6), 4.8, 12.5))
         scale_1024 = float(max(page_w, page_h)) / 1024.0
@@ -391,16 +414,25 @@ def layout_score_pages(
             inter_system_gap = max(min_gap_sp * sp, min(inter_system_gap, tight_arch * sp))
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
     elif n_staves > 1 and system_h > avail_h * 0.94:
-        # Ensure 5-6 staff systems still fit cleanly inside available vertical page height (e.g. landscape).
-        max_gap = max(3.6 * sp, (avail_h * 0.94 - n_staves * staff_h) / max(1, n_staves - 1))
+        # Ensure multi-staff & 25-52 part conductor systems fit cleanly without overlap.
+        min_intra_mult = 2.2 if n_staves >= 25 else (2.6 if n_staves >= 13 else 3.6)
+        max_gap = max(min_intra_mult * sp, (avail_h * 0.94 - n_staves * staff_h) / max(1, n_staves - 1))
         intra_gap = min(intra_gap, max_gap)
         system_h = n_staves * staff_h + (n_staves - 1) * intra_gap
         if system_h > avail_h * 0.94:
             shrink = (avail_h * 0.94) / max(1.0, system_h)
-            sp = max(5.2 if n_staves >= 13 else 7.0, sp * shrink)
-            staff_h = 4.0 * sp
-            intra_gap = max(2.6 * sp if n_staves >= 13 else 3.6 * sp, intra_gap * shrink)
-            inter_system_gap = max(3.5 * sp if n_staves >= 13 else 4.5 * sp, inter_system_gap * shrink)
+            if n_staves >= 25:
+                fit_sp = (avail_h * 0.94) / max(1.0, 4.0 * n_staves + 2.2 * max(0, n_staves - 1))
+                sp = max(min(5.2, fit_sp), sp * shrink)
+                staff_h = 4.0 * sp
+                gap_cap = max(2.2 * sp, (avail_h * 0.94 - n_staves * staff_h) / max(1, n_staves - 1))
+                intra_gap = min(gap_cap, max(2.2 * sp, intra_gap * shrink))
+                inter_system_gap = max(3.0 * sp, inter_system_gap * shrink)
+            else:
+                sp = max(5.2 if n_staves >= 13 else 7.0, sp * shrink)
+                staff_h = 4.0 * sp
+                intra_gap = max(2.6 * sp if n_staves >= 13 else 3.6 * sp, intra_gap * shrink)
+                inter_system_gap = max(3.5 * sp if n_staves >= 13 else 4.5 * sp, inter_system_gap * shrink)
             system_h = n_staves * staff_h + (n_staves - 1) * intra_gap
 
     is_hist_clean = bool(style.get("historical_clean", False))
@@ -527,6 +559,9 @@ def layout_score_pages(
     active_sys_count = 0
     prev_bot_ext_sp = 2.6
     prev_bot_head_sp = 2.0
+    if n_staves >= 25 and y_cursor + system_h - staff_h * 0.5 > page_h - margin_bottom - (hc_bottom_reserve if hc_placed_unused == 0 else 0.0) - extra_bottom_reserve:
+        hc_bottom_reserve = 0.0
+        extra_bottom_reserve = 0.0
     while y_cursor + system_h - staff_h * 0.5 <= page_h - margin_bottom - (hc_bottom_reserve if hc_placed_unused == 0 else 0.0) - extra_bottom_reserve:
         prog = sys_idx / float(max(1, est_systems - 1))
         drift = skew_drift_px * (prog - 0.5)
@@ -794,7 +829,7 @@ def layout_score_pages(
                     break
             elif (is_dense_landscape or is_dense_archival) and bool(style.get("dense_fill_blank_staves", True)):
                 placed_staves = sum(len(s.staves) for s in systems)
-                target_staves_dl = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 20))
+                target_staves_dl = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), max(20, min(52, n_staves))))
                 if placed_staves < target_staves_dl:
                     if not _append_blank_staff():
                         break
@@ -2943,7 +2978,7 @@ def _export_training_systems(
     systems: List[SystemLayout],
     export_dir: Path,
     stem: str,
-    max_parts: Optional[int] = 24,
+    max_parts: Optional[int] = 52,
     style: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Export cropped per-system PNGs and per-system MusicXML targets (plus optional bekern)."""
@@ -3629,7 +3664,7 @@ def render_score_handwritten(
     page_h: int = 2200,
     export_train_dir: Optional[Union[str, Path]] = None,
     clean_paper: bool = False,
-    max_parts: int = 24,
+    max_parts: int = 52,
     historical_clean: bool = False,
     historical_era: bool = False,
     omit_cont_header_prob: Optional[float] = None,
@@ -3668,6 +3703,7 @@ def render_score_handwritten(
 
     score = score_path if isinstance(score_path, ParsedScore) else parse_score(score_path)
     _source_path_str = str(score.source_path) if isinstance(score_path, ParsedScore) else str(score_path)
+    page_w, page_h = resolve_conductor_page_size(min(int(max_parts), max(1, len(score.parts))), page_w, page_h)
     raw_style = styles.get_style(style_name) if hasattr(styles, "get_style") else styles.SCRIBE_STYLES[style_name]
     display_style_name = style_name if isinstance(style_name, str) else str(raw_style.get("name", "custom_style"))
     eff_hist_clean = bool(historical_clean or raw_style.get("historical_clean", False))

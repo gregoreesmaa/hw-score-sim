@@ -3318,7 +3318,7 @@ def export_score_to_musicxml(
     score: ParsedScore,
     out_path: Union[str, Path],
     measure_range: Optional[Tuple[int, int]] = None,
-    max_parts: Optional[int] = 24,
+    max_parts: Optional[int] = 52,
     style: Optional[Dict[str, Any]] = None,
     part_indices: Optional[Sequence[int]] = None,
 ) -> Path:

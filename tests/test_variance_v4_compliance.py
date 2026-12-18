@@ -260,6 +260,57 @@ def test_musescore_compat_and_renderer_max_parts_24(tmp_path: Path) -> None:
     assert systems[0].part_indices == list(range(20))
 
 
+def test_conductor_52_parts_canvas_sizing_and_non_overlapping_staves(tmp_path: Path) -> None:
+    parts = [
+        musescore_compat.PartData(
+            name=f"Inst{i + 1}",
+            staff_index=i,
+            measures=[
+                musescore_compat.MeasureData(
+                    number=1,
+                    events=[musescore_compat.NoteEvent([4], [None], "whole")],
+                ),
+                musescore_compat.MeasureData(
+                    number=2,
+                    events=[musescore_compat.NoteEvent([5], [None], "whole")],
+                ),
+            ],
+        )
+        for i in range(52)
+    ]
+    score = musescore_compat.ParsedScore(title="Orch52", source_path="<mem>", parts=parts)
+    out_xml = musescore_compat.export_score_to_musicxml(score, tmp_path / "orch52.musicxml")
+    reparsed = musescore_compat.parse_score(out_xml)
+    assert len(reparsed.parts) == 52
+
+    cw, ch = renderer.resolve_conductor_page_size(52, 1650, 2200)
+    assert ch >= 2900
+    assert cw >= 1650
+
+    systems = renderer.layout_score_pages(reparsed, page_w=cw, page_h=ch)
+    assert len(systems) >= 1
+    staves = systems[0].staves
+    assert len(staves) == 52
+    for a, b in zip(staves, staves[1:]):
+        assert (b.y_center - a.y_center) >= (4.0 * a.sp + 2.0 * a.sp)
+
+    out_png = tmp_path / "orch52.png"
+    gt = renderer.render_score_handwritten(
+        out_xml,
+        "baroque_quill_neat",
+        out_png,
+        seed=77,
+        page_w=1650,
+        page_h=2200,
+        clean_paper=True,
+    )
+    assert out_png.is_file()
+    assert int(gt["page_h"]) == ch
+    assert int(gt["page_w"]) == cw
+    assert len(gt["systems"]) >= 1
+    assert len(gt["systems"][0]["staves"]) == 52
+
+
 # ---------------------------------------------------------------------------
 # 2. ml_export: 12-key hw_meta, T1..T6 tiers, NFC normalization, fallback
 # ---------------------------------------------------------------------------
