@@ -502,6 +502,93 @@ def _draw_flagged_rest(
             draw_calligraphic_polyline(canvas, tick, color_rgb, base_w * 0.98, style, kind="rest")
 
 
+def draw_wavy_tacet_line(
+    canvas: StrokeCanvas,
+    x0: float,
+    x1: float,
+    y_mid_fn: Any,
+    sp: float,
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw a horizontal squiggly/wavy TACET line across a full-tacet bar (100% whole-rest GT-invariant)."""
+    span = float(x1 - x0)
+    if span < sp * 0.8:
+        return
+    wavelength = sp * float(rng.uniform(1.10, 1.55))
+    n_cycles = max(2.0, min(7.0, span / max(wavelength, 1.0)))
+    amp = sp * float(rng.uniform(0.24, 0.38))
+    phase = float(rng.uniform(0.0, 2.0 * math.pi))
+    n_pts = max(16, int(round(n_cycles * 10)))
+    xs = np.linspace(float(x0), float(x1), n_pts, dtype=np.float64)
+    ts = np.linspace(0.0, 1.0, n_pts, dtype=np.float64)
+    # Softly taper amplitude at ends so it starts/ends cleanly inside the bar
+    env = np.sin(np.clip(ts, 0.0, 1.0) * math.pi) ** 0.35
+    ys = np.array(
+        [
+            (float(y_mid_fn(xv)) if callable(y_mid_fn) else float(y_mid_fn))
+            + amp * float(ev_e) * math.sin(2.0 * math.pi * n_cycles * float(tv) + phase)
+            + float(rng.normal(0.0, 0.02 * sp))
+            for xv, tv, ev_e in zip(xs, ts, env)
+        ],
+        dtype=np.float64,
+    )
+    pts = np.column_stack((xs, ys))
+    stroke_scale = float(style.get("stroke_scale", 1.0))
+    w = max(1.1, sp * float(rng.uniform(0.135, 0.175)) * stroke_scale)
+    local_style = dict(style)
+    local_style["taper_start"] = 0.12
+    local_style["taper_end"] = 0.14
+    draw_calligraphic_polyline(canvas, pts, color_rgb, w, local_style, kind="rest")
+
+
+def draw_old_reversed_eighth_quarter_rest(
+    canvas: StrokeCanvas,
+    cx: float,
+    cy: float,
+    sp: float,
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw an old-style reversed-eighth quarter rest (facing right, 18c-19c/classic edition allograph)."""
+    # Mirror of an eighth rest: diagonal stem descending down-left + rightward-curving flag & bulb
+    slant = float(style.get("slant_deg", 0.0)) + float(rng.normal(0.0, 2.5))
+    shear = math.tan(math.radians(float(np.clip(slant, -24.0, 24.0))))
+    sx = float(rng.uniform(0.92, 1.12))
+    sy = float(rng.uniform(0.92, 1.10))
+
+    def _xform(pts_norm: np.ndarray) -> np.ndarray:
+        p = np.asarray(pts_norm, dtype=np.float64) + rng.normal(0.0, 0.04, size=pts_norm.shape)
+        x = cx + (p[:, 0] * sx - p[:, 1] * shear) * sp
+        y = cy + p[:, 1] * sy * sp
+        return np.column_stack((x, y))
+
+    # Main stem descending slightly down-left from top-left to bottom-left
+    stem_pts = _xform(np.array([[-0.08, -1.05], [-0.14, 0.05], [-0.26, 1.18]], dtype=np.float64))
+    # Rightward flag curving out from top of stem to a small terminal bulb on the right
+    flag_ctrl = _xform(
+        np.array(
+            [
+                [-0.08, -1.00],
+                [0.26, -1.16],
+                [0.58, -0.92],
+                [0.44, -0.60],
+            ],
+            dtype=np.float64,
+        )
+    )
+    flag_pts = _eval_cubic(flag_ctrl[0], flag_ctrl[1], flag_ctrl[2], flag_ctrl[3], n=14)
+    base_w = max(0.95, sp * float(style.get("glyph_stroke_ratio", 0.19)) * float(style.get("stroke_scale", 1.0)))
+    draw_calligraphic_polyline(canvas, stem_pts, color_rgb, base_w * 1.05, style, kind="rest")
+    draw_calligraphic_polyline(canvas, flag_pts, color_rgb, base_w * 0.95, style, kind="rest")
+    # Small bulb at the right tip of the reversed flag
+    bulb_pt = flag_ctrl[3]
+    r_b = max(1.1, sp * float(rng.uniform(0.18, 0.25)))
+    draw_filled_blob(canvas, float(bulb_pt[0]), float(bulb_pt[1]), r_b, r_b * 0.92, 15.0, color_rgb, style, hollow=False)
+
+
 def draw_rest(
     canvas: StrokeCanvas,
     rest_type: str,
@@ -609,6 +696,10 @@ def draw_rest(
         if forced in QUARTER_REST_ARCHETYPES:
             arch = str(forced)
         else:
+            old_q_prob = float(np.clip(style.get("old_quarter_rest_prob", 0.0) or 0.0, 0.0, 1.0))
+            if old_q_prob > 0.0 and float(rng.random()) < old_q_prob:
+                draw_old_reversed_eighth_quarter_rest(canvas, cx, cy, sp, color_rgb, style, rng)
+                return
             pause_arch = style.get("pause_archetype")
             if pause_arch in NEW_QUARTER_REST_ARCHETYPES:
                 draw_pause_variant(canvas, "quarter", cx, cy, sp, color_rgb, style, rng, archetype=str(pause_arch))

@@ -948,6 +948,11 @@ class ScribeSampler:
         if self.scanner_margin_frac is not None:
             resolved["scanner_margin_frac"] = round(self.scanner_margin_frac, 4)
         resolved["margin_annotations_prob"] = 0.0
+        from .styles import sample_v65_style_options
+
+        for k_v65, v_v65 in sample_v65_style_options(resolved, rng).items():
+            if k_v65 not in resolved:
+                resolved[k_v65] = v_v65
         return resolved, render_seed
 
 

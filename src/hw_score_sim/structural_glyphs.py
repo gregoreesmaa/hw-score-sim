@@ -2002,6 +2002,60 @@ def _draw_repeat_dots_arch(
             )
 
 
+def _draw_repeat_barline_wings(
+    canvas: StrokeCanvas,
+    x: float,
+    y_top: float,
+    y_bot: float,
+    sp: float,
+    thick_w: float,
+    kind: str,
+    ink: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw diagonal serif horns (wings) at top/bottom tips of repeat barlines."""
+    wing_dx = sp * float(rng.uniform(0.68, 0.96))
+    wing_dy = sp * float(rng.uniform(0.55, 0.85))
+    wing_w = max(1.0, thick_w * float(rng.uniform(0.65, 0.82)))
+    wing_style = dict(style)
+    wing_style["taper_start"] = 0.05
+    wing_style["taper_end"] = 0.25
+
+    dirs: list[float] = []
+    if kind in ("repeat_start", "repeat_both"):
+        dirs.append(1.0)
+    if kind in ("repeat_end", "repeat_both"):
+        dirs.append(-1.0)
+
+    for sgn in dirs:
+        # Top horn curving outward & upward
+        mid_top_x = x + sgn * wing_dx * 0.52 + float(rng.normal(0.0, 0.03 * sp))
+        mid_top_y = y_top - wing_dy * 0.36 + float(rng.normal(0.0, 0.03 * sp))
+        pts_top = np.array(
+            [
+                [x, y_top + 0.04 * sp],
+                [mid_top_x, mid_top_y],
+                [x + sgn * wing_dx, y_top - wing_dy],
+            ],
+            dtype=np.float64,
+        )
+        draw_calligraphic_polyline(canvas, pts_top, ink, wing_w, wing_style, kind="barline")
+
+        # Bottom horn curving outward & downward
+        mid_bot_x = x + sgn * wing_dx * 0.52 + float(rng.normal(0.0, 0.03 * sp))
+        mid_bot_y = y_bot + wing_dy * 0.36 + float(rng.normal(0.0, 0.03 * sp))
+        pts_bot = np.array(
+            [
+                [x, y_bot - 0.04 * sp],
+                [mid_bot_x, mid_bot_y],
+                [x + sgn * wing_dx, y_bot + wing_dy],
+            ],
+            dtype=np.float64,
+        )
+        draw_calligraphic_polyline(canvas, pts_bot, ink, wing_w, wing_style, kind="barline")
+
+
 def draw_barline_variant(
     engine: Any,
     x: float,
@@ -2077,3 +2131,8 @@ def draw_barline_variant(
         _draw_repeat_dots_arch(canvas, x + gap + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
     else:
         _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
+
+    if kind in ("repeat_start", "repeat_end", "repeat_both"):
+        winged_p = float(np.clip(local_style.get("winged_repeat_prob", 0.0) or 0.0, 0.0, 1.0))
+        if winged_p > 0.0 and float(rng.random()) < winged_p:
+            _draw_repeat_barline_wings(canvas, x, y_top, y_bot, sp, thick_w, kind, ink, local_style, rng)

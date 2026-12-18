@@ -1675,13 +1675,42 @@ def _draw_double_or_courtesy_accidental(
     style: Dict[str, Any],
     np_rng: np.random.Generator,
     courtesy: bool = False,
-) -> None:
-    """Draw sharp/flat/natural/double_sharp/double_flat with optional courtesy parentheses."""
+) -> bool:
+    """Draw sharp/flat/natural/double_sharp/double_flat with optional courtesy parens/brackets.
+
+    Returns True if courtesy parentheses/brackets were drawn.
+    """
     glyph_mod.draw_accidental(canvas, acc, cx, cy, sp, ink_rgb, style, np_rng)
-    if courtesy:
+    court_prob = float(np.clip(style.get("courtesy_accidental_prob", 0.0) or 0.0, 0.0, 1.0))
+    draw_court = bool(courtesy)
+    bracket_arch: Optional[str] = None
+    if not draw_court and court_prob > 0.0 and float(np_rng.random()) < court_prob:
+        draw_court = True
+    if draw_court:
+        if court_prob > 0.0:
+            # Mix curved parentheses '(♯)' and square editorial brackets '[♮]'
+            bracket_arch = (
+                "square_editorial_brackets"
+                if float(np_rng.random()) < 0.42
+                else str(
+                    ("classic_thin_parens", "tall_narrow_parens", "wide_heavy_parens")[
+                        int(np_rng.integers(0, 3))
+                    ]
+                )
+            )
         expressive_glyphs.draw_courtesy_brackets_variant(
-            canvas, cx, cy, sp, acc in ("double_flat", "three_quarters_flat", "three_quarters_sharp"), ink_rgb, style, np_rng
+            canvas,
+            cx,
+            cy,
+            sp,
+            acc in ("double_flat", "three_quarters_flat", "three_quarters_sharp"),
+            ink_rgb,
+            style,
+            np_rng,
+            archetype=bracket_arch,
         )
+        return True
+    return False
 
 
 def _draw_clef_with_octave(
@@ -3882,6 +3911,10 @@ def render_score_handwritten(
         "colla_parte": 0,
         "right_staff_overhang": 0,
         "iron_gall_corrosion": 0,
+        "wavy_tacet_bars": 0,
+        "ornate_pedal_rosettes": 0,
+        "courtesy_accidental_brackets": 0,
+        "vs_page_turns": 0,
     }
     if not clean_paper and not is_tablet_stylus and not is_clean_for_degrade:
         manuscript_marks.apply_pre_ink_manuscript_layers(canvas, style, np_rng, manuscript_marks_log)
@@ -3967,6 +4000,12 @@ def render_score_handwritten(
     _sys_divider_mode = str(style.get("system_divider_mode") or "none").strip().lower()
     if _sys_divider_mode not in ("none", "left", "left_right"):
         _sys_divider_mode = "none"
+    _sys_divider_bold = False
+    _sys_divider_prob = float(np.clip(style.get("system_divider_prob", 0.0) or 0.0, 0.0, 1.0))
+    if _sys_divider_mode == "none" and _sys_divider_prob > 0.0:
+        if (_has_multi_staff or _sys_divider_prob >= 0.999) and float(np_rng.random()) < _sys_divider_prob:
+            _sys_divider_mode = "left_right"
+            _sys_divider_bold = True
 
     for sys_lay in systems:
         sys_gt_staves: List[Dict[str, Any]] = []
@@ -4985,16 +5024,44 @@ def render_score_handwritten(
                             if abs(ev_pressure - 1.0) > 1e-4:
                                 rest_style_ev = dict(style)
                                 rest_style_ev["stroke_scale"] = float(style.get("stroke_scale", 1.0)) * ev_pressure
-                            glyph_variants.draw_rest(
-                                canvas=canvas,
-                                rest_type=ev.duration_kind,
-                                cx=ex,
-                                cy=ry,
-                                sp=rest_sp,
-                                color_rgb=ev_ink_rgb,
-                                style=rest_style_ev,
-                                rng=np_rng,
+                            _is_full_tacet_whole = (
+                                len(meas.events) == 1
+                                and len(meas.voices_present) <= 1
+                                and str(ev.duration_kind).strip().lower() in ("whole", "1", "semibreve")
+                                and ev.dots == 0
+                                and not getattr(ev, "is_cue", False)
                             )
+                            _wavy_tacet_p = float(np.clip(style.get("wavy_tacet_prob", 0.0) or 0.0, 0.0, 1.0))
+                            _wx0 = max(cursor_x + sp * 0.45, bx0 + sp * 0.55)
+                            _wx1 = bx1 - max(right_bar_pad, sp * 0.55)
+                            if (
+                                _is_full_tacet_whole
+                                and _wavy_tacet_p > 0.0
+                                and (_wx1 - _wx0) >= sp * 1.4
+                                and float(np_rng.random()) < _wavy_tacet_p
+                            ):
+                                glyph_variants.draw_wavy_tacet_line(
+                                    canvas=canvas,
+                                    x0=_wx0,
+                                    x1=_wx1,
+                                    y_mid_fn=y_mid,
+                                    sp=rest_sp,
+                                    color_rgb=ev_ink_rgb,
+                                    style=rest_style_ev,
+                                    rng=np_rng,
+                                )
+                                layer3_counts["wavy_tacet_bars"] += 1
+                            else:
+                                glyph_variants.draw_rest(
+                                    canvas=canvas,
+                                    rest_type=ev.duration_kind,
+                                    cx=ex,
+                                    cy=ry,
+                                    sp=rest_sp,
+                                    color_rgb=ev_ink_rgb,
+                                    style=rest_style_ev,
+                                    rng=np_rng,
+                                )
                             if ev.dots > 0:
                                 for d_i in range(ev.dots):
                                     expressive_glyphs.draw_augmentation_dot_variant(
@@ -5268,7 +5335,7 @@ def render_score_handwritten(
                             for (_st_step, acc_ny, acc_kind, is_court), acc_cx in zip(pending_accs, acc_xs):
                                 ax_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp), -0.36, 0.36)) * eff_sp if acc_jit_sp > 0.0 else 0.0
                                 ay_j = float(np.clip(np_rng.normal(0.0, acc_jit_sp * 0.42), -0.14, 0.14)) * eff_sp if acc_jit_sp > 0.0 else 0.0
-                                _draw_double_or_courtesy_accidental(
+                                if _draw_double_or_courtesy_accidental(
                                     canvas=canvas,
                                     stroke_mod=stroke_engine,
                                     glyph_mod=glyph_variants,
@@ -5280,7 +5347,8 @@ def render_score_handwritten(
                                     style=acc_style_ev,
                                     np_rng=np_rng,
                                     courtesy=is_court,
-                                )
+                                ):
+                                    layer3_counts["courtesy_accidental_brackets"] += 1
 
                         # Hammer-on / Pull-off (HOPO) arcs
                         if ys_note:
@@ -6262,6 +6330,32 @@ def render_score_handwritten(
                 py = y_mid(0.5 * (px0 + px1)) + sp * 4.25 + _pd_dy0
                 ped_w = max(0.85, sp * 0.11)
                 ped_mode = str(style.get("pedal_style") or "").strip().lower()
+                _rosette_prob = float(np.clip(style.get("ornate_pedal_rosette_prob", 0.0) or 0.0, 0.0, 1.0))
+                _use_ornate_rosette = (
+                    ped_mode == "ornate_rosette"
+                    or (
+                        ped_mode not in ("pure_bracket", "retake_notch", "dashed_bracket")
+                        and _rosette_prob > 0.0
+                        and float(np_rng.random()) < _rosette_prob
+                    )
+                )
+                if _use_ornate_rosette:
+                    if p_starts_here:
+                        ped_lbl = (
+                            "Sost."
+                            if ped.kind == "sostenuto"
+                            else ("una corda" if ped.kind == "una-corda" else "Ped.")
+                        )
+                        _draw_handwritten_text(
+                            canvas, stroke_engine, ped_lbl, px0 - sp * 0.25, py + sp * 0.15,
+                            sp * 0.90, ink_rgb, style, np_rng, italic=True, sp=sp,
+                        )
+                    if p_ends_here:
+                        expressive_glyphs.draw_ornate_pedal_rosette(
+                            canvas, px1, py + _pd_dy1 - sp * 0.08, sp, ink_rgb, style, np_rng
+                        )
+                        layer3_counts["ornate_pedal_rosettes"] += 1
+                    continue
                 if ped_mode in ("pure_bracket", "retake_notch", "dashed_bracket"):
                     # M7 Pedal modes: pure bracket (└────┘), retake-notch (└─∧─┘), or dashed bracket (└ - - ┘)
                     hk_h = sp * 0.65
@@ -6539,7 +6633,7 @@ def render_score_handwritten(
             if _prev_active_sys_bot_y is not None and _sys_divider_mode in ("left", "left_right"):
                 sp_div = float(sys_lay.staves[0].sp)
                 div_y = 0.5 * (_prev_active_sys_bot_y + cur_top_y)
-                div_w = max(1.0, sp_div * 0.16 * stroke_scale)
+                div_w = max(1.4, sp_div * 0.24 * stroke_scale) if _sys_divider_bold else max(1.0, sp_div * 0.16 * stroke_scale)
                 sides = [float(sys_lay.x_left) - sp_div * 0.65]
                 if _sys_divider_mode == "left_right":
                     sides.append(float(sys_lay.x_right) + sp_div * 0.25)
@@ -6609,6 +6703,50 @@ def render_score_handwritten(
                         canvas, stroke_engine, _rh_tok, _dx_d, _dy_d, _sp_d * 0.85, ink_rgb, style, np_rng, italic=True, sp=_sp_d
                     )
                 _m10_distractors_drawn.append(_dk_m10)
+
+    # v6.5 Copyist bottom-right italic 'V.S.' + page-turn arrow distractor (100% GT-invariant)
+    _vs_turn_prob = float(np.clip(style.get("vs_page_turn_prob", 0.0) or 0.0, 0.0, 1.0))
+    if (
+        _vs_turn_prob > 0.0
+        and "volti_subito" not in _m10_distractors_drawn
+        and _active_sys_list
+        and float(np_rng.random()) < _vs_turn_prob
+    ):
+        _last_sys_vs = _active_sys_list[-1]
+        _sp_vs = float(_last_sys_vs.staves[-1].sp)
+        _vs_x = min(float(page_w) - _sp_vs * 5.2, float(_last_sys_vs.x_right) - _sp_vs * 2.4)
+        _vs_y = min(float(page_h) - _sp_vs * 1.4, float(_last_sys_vs.staves[-1].y_center) + _sp_vs * 4.4)
+        _vs_end_x = _draw_handwritten_text(
+            canvas, stroke_engine, "V.S.", _vs_x, _vs_y, _sp_vs * 0.95, ink_rgb, style, np_rng, italic=True, sp=_sp_vs
+        )
+        # Draw curved copyist page-turn arrow to the right of 'V.S.'
+        _ar_x0 = _vs_end_x + _sp_vs * 0.28
+        _ar_x1 = min(float(page_w) - _sp_vs * 0.5, _ar_x0 + _sp_vs * 1.35)
+        if _ar_x1 > _ar_x0 + _sp_vs * 0.45:
+            _ar_y0 = _vs_y - _sp_vs * 0.12
+            _ar_y1 = _vs_y - _sp_vs * 0.58
+            _ar_lw = max(0.85, _sp_vs * 0.11 * stroke_scale)
+            _ar_curve = np.array(
+                [
+                    [_ar_x0, _ar_y0],
+                    [0.5 * (_ar_x0 + _ar_x1), _ar_y0 + _sp_vs * 0.10],
+                    [_ar_x1, _ar_y1],
+                ],
+                dtype=np.float64,
+            )
+            stroke_engine.draw_calligraphic_polyline(canvas, _ar_curve, ink_rgb, _ar_lw, style, kind="annotation")
+            # Arrowhead barbs
+            _ar_tip = np.array(
+                [
+                    [_ar_x1 - _sp_vs * 0.36, _ar_y1 + _sp_vs * 0.04],
+                    [_ar_x1, _ar_y1],
+                    [_ar_x1 - _sp_vs * 0.08, _ar_y1 + _sp_vs * 0.38],
+                ],
+                dtype=np.float64,
+            )
+            stroke_engine.draw_calligraphic_polyline(canvas, _ar_tip, ink_rgb, _ar_lw, style, kind="annotation")
+        _m10_distractors_drawn.append("volti_subito")
+        layer3_counts["vs_page_turns"] += 1
 
     # Post-notation living-manuscript overlays, corrections, chords, measure numbers, smears & wear
     # Dial back stray ink-blot splatter confetti on dense 18c fair-copy / archival pages.
@@ -6828,6 +6966,15 @@ def render_score_handwritten(
         "cross_staff_beam_count": int(_xstaff_beams_drawn),
         "allow_deep_interstaff_piercing": bool(style.get("allow_deep_interstaff_piercing", False)),
         "interstaff_pierce_sp": round(float(style.get("interstaff_pierce_sp", 0.0) or 0.0), 4),
+        "wavy_tacet_prob": round(float(style.get("wavy_tacet_prob", 0.0) or 0.0), 4),
+        "winged_repeat_prob": round(float(style.get("winged_repeat_prob", 0.0) or 0.0), 4),
+        "system_divider_prob": round(float(style.get("system_divider_prob", 0.0) or 0.0), 4),
+        "old_quarter_rest_prob": round(float(style.get("old_quarter_rest_prob", 0.0) or 0.0), 4),
+        "ornate_pedal_rosette_prob": round(float(style.get("ornate_pedal_rosette_prob", 0.0) or 0.0), 4),
+        "courtesy_accidental_prob": round(float(style.get("courtesy_accidental_prob", 0.0) or 0.0), 4),
+        "vs_page_turn_prob": round(float(style.get("vs_page_turn_prob", 0.0) or 0.0), 4),
+        "boxed_bar_num_prob": round(float(style.get("boxed_bar_num_prob", 0.0) or 0.0), 4),
+        "crossed_out_margin_bar_prob": round(float(style.get("crossed_out_margin_bar_prob", 0.0) or 0.0), 4),
     }
     style_metadata = {k: v for k, v in style_metadata.items() if v is not None}
 

@@ -615,6 +615,157 @@ def draw_in_bar_crossout(
     return False
 
 
+def draw_crossed_out_margin_bar(
+    canvas: StrokeCanvas,
+    active_systems: Sequence[Any],
+    guard: SafeZoneGuard,
+    style: dict,
+    rng: np.random.Generator,
+    marks_out: List[Dict[str, Any]],
+    persona: str = "scribe",
+    allow_non_gt_text: bool = False,
+) -> bool:
+    """Draw a lightly crossed-out extra bar stub strictly in an unoccupied margin (never touching real GT bars)."""
+    if not active_systems:
+        return False
+
+    page_w = float(guard.page_w)
+    page_h = float(guard.page_h)
+    candidates: List[Tuple[float, float, float, float, int]] = []
+
+    # Candidate 1: right margin beside active systems
+    for sys_lay in active_systems:
+        if not sys_lay.staves:
+            continue
+        st = sys_lay.staves[0]
+        sp = float(st.sp)
+        x0 = float(sys_lay.x_right) + sp * 0.55
+        x1 = min(page_w - sp * 0.35, x0 + sp * float(rng.uniform(2.6, 4.2)))
+        if x1 - x0 >= sp * 1.65:
+            candidates.append((x0, float(st.y_center), x1 - x0, sp, int(sys_lay.system_index)))
+
+    # Candidate 2: bottom margin below the last active system
+    last_sys = active_systems[-1]
+    if last_sys.staves:
+        st_b = last_sys.staves[-1]
+        sp_b = float(st_b.sp)
+        y_bot = float(st_b.y_center) + sp_b * 5.2
+        if y_bot + 2.3 * sp_b < page_h - sp_b * 0.4:
+            span_w = min(sp_b * float(rng.uniform(3.6, 5.4)), max(sp_b * 2.2, (last_sys.x_right - last_sys.x_left) * 0.24))
+            x0_b = float(last_sys.x_left) + sp_b * 0.6
+            if x0_b + span_w < page_w - sp_b * 0.4:
+                candidates.append((x0_b, y_bot, span_w, sp_b, int(last_sys.system_index)))
+
+    # Candidate 3: top-right margin above first active system
+    first_sys = active_systems[0]
+    if first_sys.staves:
+        st_t = first_sys.staves[0]
+        sp_t = float(st_t.sp)
+        y_top = float(st_t.y_center) - sp_t * 5.2
+        if y_top - 2.3 * sp_t > sp_t * 0.4:
+            span_w = min(sp_t * float(rng.uniform(3.2, 4.8)), max(sp_t * 2.0, (first_sys.x_right - first_sys.x_left) * 0.22))
+            x0_t = max(sp_t * 0.5, float(first_sys.x_right) - span_w)
+            if x0_t + span_w < page_w - sp_t * 0.4:
+                candidates.append((x0_t, y_top, span_w, sp_t, int(first_sys.system_index)))
+
+    if not candidates:
+        return False
+
+    order = rng.permutation(len(candidates))
+    for idx in order:
+        x0, yc, span_w, sp, sys_idx = candidates[int(idx)]
+        x1 = x0 + span_w
+        pad = 0.22 * sp
+        bbox = (x0 - pad, yc - 2.25 * sp, x1 + pad, yc + 2.25 * sp)
+        if not guard.is_safe(*bbox):
+            continue
+
+        # Light/faded ink so it reads unmistakably as a rejected margin sketch
+        base_ink = style.get("ink_rgb", (0.14, 0.12, 0.10))
+        stub_style = dict(style)
+        base_op = float(style.get("stroke_opacity", style.get("opacity", 0.90)))
+        stub_style["stroke_opacity"] = float(np.clip(base_op * float(rng.uniform(0.36, 0.54)), 0.22, 0.58))
+        stub_style["opacity"] = stub_style["stroke_opacity"]
+
+        # 5 short faint staff lines
+        staff_w = max(0.65, sp * 0.085)
+        for ln in range(-2, 3):
+            ly = yc + ln * sp
+            pts_ln = np.array(
+                [
+                    [x0, ly + float(rng.normal(0.0, 0.03 * sp))],
+                    [0.5 * (x0 + x1), ly + float(rng.normal(0.0, 0.04 * sp))],
+                    [x1, ly + float(rng.normal(0.0, 0.03 * sp))],
+                ],
+                dtype=np.float64,
+            )
+            draw_calligraphic_polyline(canvas, pts_ln, base_ink, staff_w, stub_style, kind="staff")
+
+        # Short closing barline on the right of the stub
+        bar_w = max(0.8, sp * 0.11)
+        draw_calligraphic_polyline(
+            canvas,
+            np.array([[x1, yc - 2.0 * sp], [x1, yc + 2.0 * sp]], dtype=np.float64),
+            base_ink,
+            bar_w,
+            stub_style,
+            kind="barline",
+        )
+
+        # 1-2 faint dummy sketched notehead+stem marks inside the stub
+        n_dummy = 1 if span_w < sp * 2.8 else 2
+        for di in range(n_dummy):
+            frac = (di + 1.0) / float(n_dummy + 1.0)
+            nx = x0 + frac * span_w
+            ny = yc + float(rng.choice([-1.0, -0.5, 0.0, 0.5, 1.0])) * sp
+            rx = max(1.3, sp * 0.36)
+            ry = max(1.0, sp * 0.26)
+            draw_filled_blob(canvas, nx, ny, rx, ry, -24.0, base_ink, stub_style, hollow=False)
+            draw_calligraphic_polyline(
+                canvas,
+                np.array([[nx + rx * 0.8, ny], [nx + rx * 0.8, ny - sp * 2.2]], dtype=np.float64),
+                base_ink,
+                max(0.75, sp * 0.095),
+                stub_style,
+                kind="stem",
+            )
+
+        # Light diagonal cross-out X across the stub
+        cross_w = max(0.95, sp * 0.125)
+        draw_calligraphic_polyline(
+            canvas,
+            np.array([[x0 + 0.1 * sp, yc - 1.9 * sp], [x1 - 0.1 * sp, yc + 1.9 * sp]], dtype=np.float64),
+            base_ink,
+            cross_w,
+            stub_style,
+            kind="annotation",
+        )
+        draw_calligraphic_polyline(
+            canvas,
+            np.array([[x0 + 0.1 * sp, yc + 1.9 * sp], [x1 - 0.1 * sp, yc - 1.9 * sp]], dtype=np.float64),
+            base_ink,
+            cross_w,
+            stub_style,
+            kind="annotation",
+        )
+
+        guard.reserve(*bbox)
+        _log_mark(
+            marks_out,
+            layer="cancellation",
+            persona=persona,
+            kind="crossed_out_margin_bar",
+            bbox_xyxy=bbox,
+            tool="scribe_ink",
+            color_rgb=base_ink,
+            text=None,
+            system_index=sys_idx,
+            allow_non_gt_text=allow_non_gt_text,
+        )
+        return True
+    return False
+
+
 def draw_inline_bar_crossout(
     canvas: StrokeCanvas,
     active_systems: Sequence[Any],
@@ -1822,10 +1973,17 @@ def apply_post_notation_manuscript_marks(
                               system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx,
                               allow_non_gt_text=allow_non_gt_text)
 
-    # Layer 4: Measure Numbers (when not allow_non_gt_text, disallow boxed/circled; allow only plain/italic_underlined/none)
+    # Layer 4: Measure Numbers (when not allow_non_gt_text, disallow boxed/circled; allow only plain/italic_underlined/none,
+    # unless explicitly activated via v6.5 boxed_bar_num_prob which emits GT-safe boxed measure numbers)
     mnum_prob = float(np.clip(style.get("measure_numbers_prob", 0.0), 0.0, 1.0))
     mnum_style = str(style.get("measure_number_style") or "none")
-    if not allow_non_gt_text and mnum_style not in ("none", "plain", "italic_underlined"):
+    boxed_bar_num_prob = float(np.clip(style.get("boxed_bar_num_prob", 0.0) or 0.0, 0.0, 1.0))
+    _v65_boxed_active = False
+    if boxed_bar_num_prob > 0.0 and float(rng.random()) < boxed_bar_num_prob:
+        mnum_style = "boxed"
+        mnum_prob = 1.0 if boxed_bar_num_prob >= 0.999 else max(mnum_prob, 0.85)
+        _v65_boxed_active = True
+    if not _v65_boxed_active and not allow_non_gt_text and mnum_style not in ("none", "plain", "italic_underlined"):
         mnum_style = "plain" if mnum_style in ("boxed", "circled") else "none"
     if mnum_prob > 0.0 and mnum_style != "none" and mnum_style in MEASURE_NUMBER_STYLES and active_systems:
         ink_rgb = style.get("ink_rgb", (0.14, 0.12, 0.10))
@@ -1915,6 +2073,20 @@ def apply_post_notation_manuscript_marks(
     inline_bar_prob = float(np.clip(style.get("inline_bar_crossout_prob", 0.0), 0.0, 1.0))
     if inline_bar_prob > 0.0 and float(rng.random()) < inline_bar_prob and active_systems:
         draw_inline_bar_crossout(canvas, active_systems, guard, style, rng, marks_out)
+
+    # Layer 2d (v6.5): Lightly crossed-out extra bar stub in unoccupied margin (never touches real GT bars)
+    margin_bar_prob = float(np.clip(style.get("crossed_out_margin_bar_prob", 0.0) or 0.0, 0.0, 1.0))
+    if margin_bar_prob > 0.0 and float(rng.random()) < margin_bar_prob and active_systems:
+        draw_crossed_out_margin_bar(
+            canvas,
+            active_systems,
+            guard,
+            style,
+            rng,
+            marks_out,
+            persona=persona,
+            allow_non_gt_text=allow_non_gt_text,
+        )
 
     # Layer 6: Caret ^ Insertions & Marginal Callouts (hard-skipped when not allow_non_gt_text)
     caret_prob = float(np.clip(style.get("caret_callout_prob", 0.0), 0.0, 1.0))

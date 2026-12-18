@@ -1433,6 +1433,57 @@ def draw_courtesy_brackets_variant(
         draw_calligraphic_polyline(canvas, pts, color_rgb, w, style, kind="accidental")
 
 
+def draw_ornate_pedal_rosette(
+    canvas: StrokeCanvas,
+    cx: float,
+    cy: float,
+    sp: float,
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw a classic ornate floral rosette '*' piano pedal release mark."""
+    rad = sp * float(rng.uniform(0.50, 0.64))
+    diag_rad = rad * float(rng.uniform(0.68, 0.82))
+    stroke_scale = float(style.get("stroke_scale", 1.0))
+    lw_main = max(0.85, sp * 0.105 * stroke_scale)
+    lw_diag = max(0.75, sp * 0.085 * stroke_scale)
+    rot0 = float(rng.uniform(-0.14, 0.14))
+
+    # 4 cardinal floral spokes (+ subtle petal bulbs at tips)
+    for k in range(4):
+        ang = rot0 + k * (math.pi * 0.5)
+        tx = cx + rad * math.cos(ang) + float(rng.normal(0.0, 0.02 * sp))
+        ty = cy + rad * math.sin(ang) + float(rng.normal(0.0, 0.02 * sp))
+        pts = np.array([[cx, cy], [tx, ty]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, pts, color_rgb, lw_main, style, kind="articulation")
+        # Outer floral petal bulb / dot
+        r_pet = max(0.95, sp * float(rng.uniform(0.11, 0.15)))
+        draw_filled_blob(
+            canvas,
+            cx + (rad * 0.92) * math.cos(ang),
+            cy + (rad * 0.92) * math.sin(ang),
+            r_pet,
+            r_pet * 0.85,
+            math.degrees(ang),
+            color_rgb,
+            style,
+            hollow=False,
+        )
+
+    # 4 diagonal rays (8-point rosette)
+    for k in range(4):
+        ang = rot0 + math.pi * 0.25 + k * (math.pi * 0.5)
+        tx = cx + diag_rad * math.cos(ang) + float(rng.normal(0.0, 0.02 * sp))
+        ty = cy + diag_rad * math.sin(ang) + float(rng.normal(0.0, 0.02 * sp))
+        pts = np.array([[cx, cy], [tx, ty]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, pts, color_rgb, lw_diag, style, kind="articulation")
+
+    # Small central hub dot
+    r_hub = max(1.0, sp * float(rng.uniform(0.13, 0.17)))
+    draw_filled_blob(canvas, cx, cy, r_hub, r_hub, 0.0, color_rgb, style, hollow=False)
+
+
 def draw_brace_variant(
     canvas: StrokeCanvas, x: float, y_top: float, y_bot: float, sp: float,
     color_rgb: RGBLike, style: dict, rng: np.random.Generator,

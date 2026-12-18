@@ -810,6 +810,15 @@ def _extract_style_metadata(style_dict: Dict[str, Any], display_name: str) -> Di
         "pedal_style",
         "system_divider_mode",
         "hw_spacing_mode",
+        "wavy_tacet_prob",
+        "winged_repeat_prob",
+        "system_divider_prob",
+        "old_quarter_rest_prob",
+        "ornate_pedal_rosette_prob",
+        "courtesy_accidental_prob",
+        "vs_page_turn_prob",
+        "boxed_bar_num_prob",
+        "crossed_out_margin_bar_prob",
     )
     meta: Dict[str, Any] = {"name": display_name}
     for k in keys:

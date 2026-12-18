@@ -1149,6 +1149,16 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "edge_crispness": (0.0, 1.0),
     "ink_mass": (0.0, 1.0),
     "rastrum_curve_var": (0.0, 0.35),
+    # v6.5 Tier-1/Tier-2 BigBand, Copyist Shorthand & Micro-Engraving Style Options
+    "wavy_tacet_prob": (0.0, 1.0),
+    "winged_repeat_prob": (0.0, 1.0),
+    "system_divider_prob": (0.0, 1.0),
+    "old_quarter_rest_prob": (0.0, 1.0),
+    "ornate_pedal_rosette_prob": (0.0, 1.0),
+    "courtesy_accidental_prob": (0.0, 1.0),
+    "vs_page_turn_prob": (0.0, 1.0),
+    "boxed_bar_num_prob": (0.0, 1.0),
+    "crossed_out_margin_bar_prob": (0.0, 1.0),
 }
 
 _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
@@ -1231,7 +1241,62 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "edge_crispness": 0.0,
     "ink_mass": 0.0,
     "rastrum_curve_var": 0.0,
+    # v6.5 Tier-1/Tier-2 neutral defaults (off unless explicitly set or sampled)
+    "wavy_tacet_prob": 0.0,
+    "winged_repeat_prob": 0.0,
+    "system_divider_prob": 0.0,
+    "old_quarter_rest_prob": 0.0,
+    "ornate_pedal_rosette_prob": 0.0,
+    "courtesy_accidental_prob": 0.0,
+    "vs_page_turn_prob": 0.0,
+    "boxed_bar_num_prob": 0.0,
+    "crossed_out_margin_bar_prob": 0.0,
 }
+
+# Conservative default probabilities for VARIANCE.md v6.5 Tier-1/Tier-2
+# BigBand, copyist shorthand & micro-engraving style options (100% GT-invariant).
+VARIANCE_V65_STYLE_DEFAULTS: dict[str, float] = {
+    "wavy_tacet_prob": 0.14,
+    "winged_repeat_prob": 0.18,
+    "system_divider_prob": 0.16,
+    "old_quarter_rest_prob": 0.12,
+    "ornate_pedal_rosette_prob": 0.18,
+    "courtesy_accidental_prob": 0.15,
+    "vs_page_turn_prob": 0.12,
+    "boxed_bar_num_prob": 0.14,
+    "crossed_out_margin_bar_prob": 0.08,
+}
+
+
+def sample_v65_style_options(
+    style: dict[str, Any],
+    rng: np.random.Generator,
+) -> dict[str, float]:
+    """Sample conservative, era/genre-aware v6.5 style probabilities for unset keys."""
+    era = str(style.get("era", "")).lower()
+    name = str(style.get("name", "")).lower()
+    is_jazz = any(k in era or k in name for k in ("jazz", "bigband", "studio", "copyist", "realbook", "pop"))
+    is_hist = any(k in era or k in name for k in ("baroque", "classical", "romantic", "18c", "19c", "renaissance"))
+
+    mults: dict[str, float] = {k: 1.0 for k in VARIANCE_V65_STYLE_DEFAULTS}
+    if is_jazz:
+        mults["wavy_tacet_prob"] = 1.65
+        mults["winged_repeat_prob"] = 1.60
+        mults["boxed_bar_num_prob"] = 1.45
+        mults["old_quarter_rest_prob"] = 0.45
+    elif is_hist:
+        mults["old_quarter_rest_prob"] = 1.65
+        mults["ornate_pedal_rosette_prob"] = 1.50
+        mults["wavy_tacet_prob"] = 0.55
+
+    out: dict[str, float] = {}
+    for k, base_p in VARIANCE_V65_STYLE_DEFAULTS.items():
+        if k in style and style[k] is not None:
+            out[k] = float(np.clip(float(style[k]), 0.0, 1.0))
+        else:
+            jitter_scale = float(rng.uniform(0.65, 1.35))
+            out[k] = round(float(np.clip(base_p * mults[k] * jitter_scale, 0.0, 0.65)), 4)
+    return out
 
 LIGATURE_PATTERNS: tuple[str, ...] = (
     "notehead_to_notehead_swoop",
@@ -2022,6 +2087,11 @@ def sample_random_scribe(
     if base_style is None or (j > 0.0 and rng.random() < 0.55):
         ductus_names = tuple(SPACING_DUCTUS_PROFILES.keys())
         scribe["spacing_ductus_profile"] = str(ductus_names[int(rng.integers(0, len(ductus_names)))])
+
+    # Populate conservative v6.5 BigBand, copyist shorthand & micro-engraving style probabilities
+    for k_v65, v_v65 in sample_v65_style_options(scribe, rng).items():
+        if k_v65 not in scribe:
+            scribe[k_v65] = v_v65
 
     token = int(rng.integers(0, 16**6))
     scribe["name"] = f"sampled_scribe_{token:06x}"
