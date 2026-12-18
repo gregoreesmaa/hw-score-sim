@@ -267,3 +267,60 @@ def test_safe_non_text_rehearsal_marks_and_hw_meta_export(tmp_path: Path) -> Non
     assert tab_hw_meta["preset"] == "modern_tablet_stylus"
     assert tab_hw_meta["subera"] == "contemporary_1960_2026"
     assert tab_hw_meta["implement"] == "tablet_stylus"
+
+
+def test_mixed_g2_slash_part_and_perc_3line_part_no_clef_bleed(tmp_path: Path) -> None:
+    """Explicit clef-G2 part with slash/unpitched slash bar must NOT bleed into percussion-2."""
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list>
+    <score-part id="P1"><part-name>Part 1</part-name></score-part>
+    <score-part id="P2"><part-name>Percussion</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions>
+        <key><fifths>5</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+        <measure-style><slash type="start" use-stems="yes"/></measure-style>
+      </attributes>
+      <note>
+        <unpitched><display-step>B</display-step><display-octave>4</display-octave></unpitched>
+        <duration>16</duration><voice>1</voice><type>whole</type><notehead>slash</notehead>
+      </note>
+    </measure>
+    <measure number="2">
+      <attributes><measure-style><slash type="stop"/></measure-style></attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+  </part>
+  <part id="P2">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions>
+        <key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>percussion</sign><line>2</line></clef>
+        <staff-details><staff-lines>3</staff-lines></staff-details>
+      </attributes>
+      <note>
+        <unpitched><display-step>C</display-step><display-octave>5</display-octave></unpitched>
+        <duration>16</duration><voice>1</voice><type>whole</type>
+      </note>
+    </measure>
+    <measure number="2">
+      <note><rest measure="yes"/><duration>16</duration><voice>1</voice></note>
+    </measure>
+  </part>
+</score-partwise>
+"""
+    xml_path = tmp_path / "mixed_g2_perc3.musicxml"
+    xml_path.write_text(xml, encoding="utf-8")
+    parsed = musescore_compat.parse_score(xml_path)
+    assert len(parsed.parts) == 2
+    assert [m.clef for m in parsed.parts[0].measures] == ["G-2", "G-2"]
+    assert parsed.parts[0].measures[0].key_fifths == 5
+    assert [m.clef for m in parsed.parts[1].measures] == ["percussion-2", "percussion-2"]
+    assert parsed.parts[1].staff_lines == 3

@@ -970,6 +970,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
         active_measure_repeat: Dict[int, int] = {s: 0 for s in range(1, n_staves + 1)}
         active_slash: Dict[int, bool] = {s: False for s in range(1, n_staves + 1)}
         staff_has_unpitched: Dict[int, bool] = {s: False for s in range(1, n_staves + 1)}
+        explicit_clef_seen: Dict[int, bool] = {s: False for s in range(1, n_staves + 1)}
         # Per-staff voice normalization map: (staff, raw_voice_id) -> normalized voice in 1..4
         staff_voice_map: Dict[Tuple[int, int], int] = {}
 
@@ -1100,6 +1101,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         s = int(c_num) if (c_num and c_num.isdigit()) else 1
                         if s not in active_clef:
                             continue
+                        explicit_clef_seen[s] = True
                         new_clef = _mxml_clef_code(clef_el, staff_lines=active_staff_lines.get(s, 5))
                         if seen_any_note_or_rest and beat_cursor > 1e-4:
                             if new_clef != active_clef[s]:
@@ -1723,22 +1725,6 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             beat_cursor += dur_beats
                         continue
 
-                    if pitch_el is not None:
-                        letter = (pitch_el.findtext("step") or "C").strip().upper()
-                        octave = int(pitch_el.findtext("octave") or "4")
-                        alter_txt = pitch_el.findtext("alter")
-                        alter = int(round(float(alter_txt))) if alter_txt else 0
-                        is_unpitched = False
-                    else:
-                        letter = (unpitched_el.findtext("display-step") or "B").strip().upper()
-                        octave = int(unpitched_el.findtext("display-octave") or "4")
-                        alter = 0
-                        is_unpitched = True
-                        staff_has_unpitched[s] = True
-                        if active_clef[s] == "G-2":
-                            active_clef[s] = "percussion-2"
-                    st_step = _diatonic_to_staff_step(letter, octave, active_clef[s])
-
                     # Explicit notehead shape (e.g. 'x' / 'circle-x' for hi-hat/cymbals)
                     nh_el = child.find("notehead")
                     nh_str: Optional[str] = None
@@ -1752,6 +1738,24 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             nh_str = nh_raw
                     if active_slash.get(s, False) and (nh_str is None or nh_str == "normal"):
                         nh_str = "slash"
+
+                    if pitch_el is not None:
+                        letter = (pitch_el.findtext("step") or "C").strip().upper()
+                        octave = int(pitch_el.findtext("octave") or "4")
+                        alter_txt = pitch_el.findtext("alter")
+                        alter = int(round(float(alter_txt))) if alter_txt else 0
+                        is_unpitched = False
+                    else:
+                        letter = (unpitched_el.findtext("display-step") or "B").strip().upper()
+                        octave = int(unpitched_el.findtext("display-octave") or "4")
+                        alter = 0
+                        is_unpitched = True
+                        is_slash_note = (nh_str == "slash") or active_slash.get(s, False)
+                        if not explicit_clef_seen.get(s, False) and not is_slash_note:
+                            staff_has_unpitched[s] = True
+                            if active_clef[s] == "G-2":
+                                active_clef[s] = "percussion-2"
+                    st_step = _diatonic_to_staff_step(letter, octave, active_clef[s])
 
                     # Accidental & courtesy
                     acc_el = child.find("accidental")
