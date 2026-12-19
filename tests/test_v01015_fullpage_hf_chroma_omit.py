@@ -115,12 +115,12 @@ def test_v01015_archival_ink_warmth_and_dense_omitted_clef_realism(tmp_path: Pat
 
     base_q = styles.get_style("mozart_flowing_cursive")
     st_q = profile_resolver.apply_dense_archival_profile(base_q, layout_profile="dense_quartet")
-    assert float(st_q["omit_cont_header_prob"]) >= 0.60
+    assert float(st_q["omit_cont_header_prob"]) == 0.0
     st_q_override = profile_resolver.apply_dense_archival_profile(
-        {**base_q, "omit_cont_header_prob": 0.0},
+        {**base_q, "omit_cont_header_prob": 0.65},
         layout_profile="dense_quartet",
     )
-    assert float(st_q_override["omit_cont_header_prob"]) == 0.0
+    assert float(st_q_override["omit_cont_header_prob"]) == 0.65
 
     xml_path = tmp_path / "quartet.musicxml"
     xml_path.write_text(_make_two_part_xml(24), encoding="utf-8")

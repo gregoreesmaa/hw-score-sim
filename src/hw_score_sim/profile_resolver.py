@@ -280,7 +280,7 @@ def sanitize_historical_clean_style(
     out["intra_gap_mult"] = float(np.clip(out.get("intra_gap_mult", 0.90), 0.80, 1.00))
     out["blank_prerule_prob"] = max(float(out.get("blank_prerule_prob", 0.65)), 0.65)
     if "omit_cont_header_prob" not in out or out["omit_cont_header_prob"] is None:
-        out["omit_cont_header_prob"] = 0.35
+        out["omit_cont_header_prob"] = 0.0
     else:
         out["omit_cont_header_prob"] = float(np.clip(out["omit_cont_header_prob"], 0.0, 1.0))
     out["historical_clean"] = True
@@ -557,7 +557,7 @@ def apply_dense_landscape_profile(
         out["paper_binding_mode"] = "none"
     out["dog_ear_prob"] = 0.0  # avoid painting corner fold over dark scanner-bed border
     if "omit_cont_header_prob" not in style or style.get("omit_cont_header_prob") is None:
-        out["omit_cont_header_prob"] = 0.50
+        out["omit_cont_header_prob"] = 0.0
     if "colla_parte_prob" not in style or style.get("colla_parte_prob") is None:
         out["colla_parte_prob"] = round(float(0.04 + 0.04 * _u01("dl_colla_parte", name, era)), 4)
 
@@ -1020,10 +1020,9 @@ def apply_dense_archival_profile(
     if str(out.get("paper_binding_mode") or "none").strip().lower() in _MODERN_ONLY_BINDINGS:
         out["paper_binding_mode"] = "none"
     out["dog_ear_prob"] = 0.0
-    # Plan-09 T4 omitted-clef realism: dense multi-staff archival layouts omit redundant
-    # opening clefs/keys on System 2+ at realistic historical rates unless explicitly overridden.
+    # Always draw active clefs & key signatures at every system start by default (explicit opt-in only).
     if "omit_cont_header_prob" not in style or style.get("omit_cont_header_prob") is None:
-        out["omit_cont_header_prob"] = 0.65 if prof_name.startswith("dense_") else 0.35
+        out["omit_cont_header_prob"] = 0.0
 
     # Enable in-bar crossouts (0.02-0.06, VARIANCE.md v4 §3.2 cap) on non-fair-copy draft/sketch archival regimes
     is_fair_copy = prof_name == "fair_copy_8" or "fair_copy" in name.lower()
@@ -2249,7 +2248,7 @@ def resolve_page_and_expressive_profile(
     _set("chord_x_stagger_sp", float(np.clip(0.18 * chaos, 0.0, 0.24)))
     _set("accidental_x_offset_sp", _jitter(1.25, 1.02, 1.55, 0.24, "accoff", name, raw_era))
     _set("accidental_x_jitter_sp", float(np.clip(0.20 * chaos, 0.0, 0.28)))
-    _set("omit_cont_header_prob", 0.35 if historical_clean else 0.0)
+    _set("omit_cont_header_prob", 0.0)
 
     # ------------------------------------------------------------------
     # Physical Ink Mass, Contrast & Capillary Edge Realism Floor (Round 1)

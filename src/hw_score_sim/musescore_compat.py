@@ -47,6 +47,8 @@ CLEF_BOTTOM_DIATONIC: Dict[str, int] = {
     "G-2": 30,      # E4 on line 1 (G4 on line 2)
     "G-2-8vb": 23,  # E3 on line 1 (treble 8vb)
     "G-2-8va": 37,  # E5 on line 1 (treble 8va)
+    "G-2-15mb": 16,  # E2 on line 1 (treble 15mb)
+    "G-2-15ma": 44,  # E6 on line 1 (treble 15ma)
     "G-3": 28,      # C4 on line 1 (G4 on line 3)
     "G-4": 26,      # A3 on line 1 (G4 on line 4)
     "G-5": 24,      # F3 on line 1 (G4 on line 5)
@@ -56,11 +58,16 @@ CLEF_BOTTOM_DIATONIC: Dict[str, int] = {
     "F-4": 18,      # G2 on line 1 (F3 on line 4)
     "F-4-8vb": 11,  # G1 on line 1 (bass 8vb)
     "F-4-8va": 25,  # G3 on line 1 (bass 8va)
+    "F-4-15mb": 4,  # G0 on line 1 (bass 15mb)
+    "F-4-15ma": 32,  # G4 on line 1 (bass 15ma)
     "F-5": 16,      # E2 on line 1 (F3 on line 5, sub-bass clef)
     "C-1": 28,      # C4 on line 1 (soprano clef)
     "C-2": 26,      # A3 on line 1 (C4 on line 2, mezzo-soprano clef)
     "C-3": 24,      # F3 on line 1 (C4 on line 3, alto clef)
     "C-3-8vb": 17,  # F2 on line 1 (alto 8vb)
+    "C-3-8va": 31,  # F4 on line 1 (alto 8va)
+    "C-3-15mb": 10,  # F1 on line 1 (alto 15mb)
+    "C-3-15ma": 38,  # F5 on line 1 (alto 15ma)
     "C-4": 22,      # D3 on line 1 (C4 on line 4, tenor clef)
     "C-5": 20,      # B2 on line 1 (C4 on line 5, baritone C clef)
     "percussion-1": 30,  # Neutral percussion clef (uses treble display-step convention)
@@ -482,17 +489,23 @@ class ParsedScore:
 
 
 def base_clef_code(clef: str) -> str:
-    """Return base clef ('G-2', 'F-4', 'C-3', 'C-4', 'percussion-2', 'T-6') stripping '-8vb'/'-8va'."""
+    """Return base clef ('G-2', 'F-4', 'C-3', 'C-4', 'percussion-2', 'T-6') stripping octave suffixes."""
     c = (clef or "G-2").strip()
-    if c.endswith("-8vb") or c.endswith("-8va"):
-        c = c[:-4]
+    for suf in ("-15mb", "-15ma", "-8vb", "-8va"):
+        if c.endswith(suf):
+            c = c[: -len(suf)]
+            break
     if c.lower() in ("clef-p-2", "p-2"):
         return "percussion-2"
     return c
 
 
 def clef_octave_shift(clef: str) -> int:
-    """Return -1 for 8vb, +1 for 8va, else 0."""
+    """Return -2 for 15mb, +2 for 15ma, -1 for 8vb, +1 for 8va, else 0."""
+    if clef.endswith("-15mb"):
+        return -2
+    if clef.endswith("-15ma"):
+        return 2
     if clef.endswith("-8vb"):
         return -1
     if clef.endswith("-8va"):
@@ -568,6 +581,63 @@ def _staff_step_to_letter_octave(step: int, clef: str) -> Tuple[str, int]:
     octave = diatonic // 7
     letter = DIATONIC_TO_LETTER[diatonic % 7]
     return letter, octave
+
+
+def _ottava_step_delta(ottavas: Sequence[OttavaSpan], m_idx: int, beat: float) -> int:
+    """Return visual diatonic staff-step shift for active OttavaSpans at (m_idx, beat).
+
+    MusicXML / MuseScore standard engraving:
+      - type='down', size=8  (8va)  -> -7  (drawn 1 octave lower than sounding pitch)
+      - type='down', size=15 (15ma) -> -14 (drawn 2 octaves lower than sounding pitch)
+      - type='up',   size=8  (8vb)  -> +7  (drawn 1 octave higher than sounding pitch)
+      - type='up',   size=15 (15mb) -> +14 (drawn 2 octaves higher than sounding pitch)
+    """
+    if not ottavas:
+        return 0
+    eps = 1e-4
+    delta = 0
+    for ot in ottavas:
+        after_start = (m_idx > ot.start_measure) or (
+            m_idx == ot.start_measure and beat >= ot.start_beat - eps
+        )
+        before_end = (m_idx < ot.end_measure) or (
+            m_idx == ot.end_measure and beat < ot.end_beat - eps
+        )
+        if after_start and before_end:
+            octaves = max(1, (int(ot.size or 8) - 1) // 7)
+            if ot.kind == "down":
+                delta -= 7 * octaves
+            elif ot.kind == "up":
+                delta += 7 * octaves
+    return delta
+
+
+def _apply_ottava_visual_transposition(
+    measures: Sequence[MeasureData],
+    ottavas: Sequence[OttavaSpan],
+    glissandos: Sequence[GlissandoSpan] = (),
+) -> None:
+    """Apply active <octave-shift> visual diatonic transposition to pitched NoteEvent.staff_steps.
+
+    Sounding pitches in NoteEvent.pitches_info are preserved untouched for lossless MusicXML export.
+    """
+    if not ottavas:
+        return
+    shifted_by_ev: Dict[Tuple[int, int], int] = {}
+    for m_idx, md in enumerate(measures):
+        for ev_idx, ev in enumerate(md.events):
+            if isinstance(ev, NoteEvent) and not getattr(ev, "unpitched", False) and ev.staff_steps:
+                delta = _ottava_step_delta(ottavas, m_idx, float(ev.beat_offset))
+                if delta != 0:
+                    ev.staff_steps = [s + delta for s in ev.staff_steps]
+                    shifted_by_ev[(m_idx, ev_idx)] = delta
+    for gl in glissandos:
+        d_start = shifted_by_ev.get((gl.start_measure, gl.start_event_idx), 0)
+        if d_start:
+            gl.start_step += d_start
+        d_end = shifted_by_ev.get((gl.end_measure, gl.end_event_idx), 0)
+        if d_end:
+            gl.end_step += d_end
 
 
 def _mscx_pitch_tpc_to_letter_octave_alter(pitch: int, tpc: Optional[int]) -> Tuple[str, int, int]:
@@ -848,6 +918,10 @@ def _mxml_clef_code(clef_el: ET.Element, staff_lines: int = 5) -> str:
     if oct_txt:
         try:
             oct_ch = int(oct_txt.strip())
+            if oct_ch <= -2 and f"{base}-15mb" in CLEF_BOTTOM_DIATONIC:
+                return f"{base}-15mb"
+            if oct_ch >= 2 and f"{base}-15ma" in CLEF_BOTTOM_DIATONIC:
+                return f"{base}-15ma"
             if oct_ch < 0 and f"{base}-8vb" in CLEF_BOTTOM_DIATONIC:
                 return f"{base}-8vb"
             if oct_ch > 0 and f"{base}-8va" in CLEF_BOTTOM_DIATONIC:
@@ -2223,7 +2297,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                 resolve_polyphony_and_collisions(md)
                 staff_measures[s].append(md)
 
-        # Close any dangling open pedals at the end of the part
+        # Close any dangling open pedals / ottavas at the end of the part
         last_m_idx = max(0, len(xml_measures) - 1)
         for s_ped, (okind, sm, sb, oline, osign) in list(open_pedals.items()):
             last_ts = active_ts.get(s_ped, (4, 4))
@@ -2241,7 +2315,27 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
             )
         open_pedals.clear()
 
+        for (s_ot, _onum), (okind, osize_open, sm, sb, opl) in list(open_ottavas.items()):
+            last_ts = active_ts.get(s_ot, (4, 4))
+            end_beat = last_ts[0] * (4.0 / max(1, last_ts[1]))
+            staff_ottavas[s_ot].append(
+                OttavaSpan(
+                    kind=okind,
+                    size=osize_open,
+                    start_measure=sm,
+                    start_beat=sb,
+                    end_measure=last_m_idx,
+                    end_beat=end_beat,
+                    placement=opl,
+                )
+            )
+        open_ottavas.clear()
+
         for s in range(1, n_staves + 1):
+            if staff_ottavas[s]:
+                _apply_ottava_visual_transposition(staff_measures[s], staff_ottavas[s], staff_glissandos[s])
+                for md in staff_measures[s]:
+                    resolve_polyphony_and_collisions(md)
             staff_measures[s] = _collapse_multi_bar_rests(staff_measures[s])
             if staff_has_unpitched.get(s, False):
                 for md in staff_measures[s]:
@@ -2350,6 +2444,10 @@ def _mscx_clef_code(raw: Optional[str], staff_lines: int = 5) -> str:
         return f"T-{max(4, min(6, int(staff_lines)))}"
     if "PERC" in r:
         return "percussion-2"
+    if "15MB" in r:
+        return "F-4-15mb" if r.startswith("F") else "G-2-15mb"
+    if "15MA" in r:
+        return "F-4-15ma" if r.startswith("F") else "G-2-15ma"
     if "8VB" in r:
         return "F-4-8vb" if r.startswith("F") else "G-2-8vb"
     if "8VA" in r:
@@ -3027,6 +3125,29 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                 )
             )
             open_pedal = None
+
+        if open_ottava is not None and measures_out:
+            okind, osize, sm, sb, opl = open_ottava
+            last_m = len(measures_out) - 1
+            last_ts = measures_out[last_m].time_sig
+            last_beats = last_ts[0] * (4.0 / max(1, last_ts[1]))
+            part_ottavas.append(
+                OttavaSpan(
+                    kind=okind,
+                    size=osize,
+                    start_measure=sm,
+                    start_beat=sb,
+                    end_measure=last_m,
+                    end_beat=last_beats,
+                    placement=opl,
+                )
+            )
+            open_ottava = None
+
+        if part_ottavas:
+            _apply_ottava_visual_transposition(measures_out, part_ottavas)
+            for md in measures_out:
+                resolve_polyphony_and_collisions(md)
 
         pd = PartData(
             name=part_name,

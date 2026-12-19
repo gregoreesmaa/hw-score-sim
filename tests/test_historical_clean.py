@@ -226,12 +226,12 @@ class TestHistoricalCleanMode(unittest.TestCase):
             self.assertLess(float(arr[2, 2].mean()), 60.0)
 
     def test_omit_cont_header_prob_suppresses_sys2_clef_key_preserving_gt(self) -> None:
-        # Default prob: 0.0 when historical_clean=False, 0.35 when historical_clean=True
+        # Default prob: 0.0 (always draw active clefs & key signatures on every system unless explicitly opted in)
         base_st = get_style("baroque_quill_neat")
         res_off = profile_resolver.resolve_page_and_expressive_profile(base_st, historical_clean=False)
         res_hc = profile_resolver.resolve_page_and_expressive_profile(base_st, historical_clean=True)
         self.assertEqual(res_off["omit_cont_header_prob"], 0.0)
-        self.assertAlmostEqual(res_hc["omit_cont_header_prob"], 0.35, places=6)
+        self.assertEqual(res_hc["omit_cont_header_prob"], 0.0)
 
         xml = _make_multi_measure_xml(n_measures=24, two_staves=False)
         with tempfile.TemporaryDirectory() as td:

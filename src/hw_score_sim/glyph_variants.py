@@ -1171,14 +1171,15 @@ def draw_notehead(
         return
 
     if nh_shape_norm in ("slash", "nh-slash"):
-        # Bold diagonal parallelogram comping slash (~55 deg): filled for quarter/shorter, hollow for half/whole.
-        size_s = float(rng.uniform(0.90, 1.10)) * float(style.get("notehead_scale", 1.0))
+        # Bold diagonal parallelogram rhythmic slash (~1.0-1.2 sp wide, ~1.7-1.8 sp tall):
+        # filled for quarter/shorter, bold hollow parallelogram for half/whole.
+        size_s = float(rng.uniform(0.94, 1.08)) * float(style.get("notehead_scale", 1.0))
         nx_s = cx + float(rng.normal(0.0, 0.025 * sp))
         ny_s = cy + float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
-        h_half = sp * 0.56 * size_s
-        ang_rad = math.radians(float(rng.normal(55.0, 3.0)))
-        dx_slant = h_half / max(0.5, math.tan(ang_rad))
-        w_bar = sp * (0.34 if dk in ("half", "whole") else 0.28) * size_s
+        h_half = sp * 0.88 * size_s
+        ang_rad = math.radians(float(rng.normal(60.0, 2.5)))
+        dx_slant = h_half / max(0.6, math.tan(ang_rad))
+        w_bar = sp * (0.42 if dk in ("half", "whole") else 0.36) * size_s
         verts = np.array(
             [
                 [-w_bar + dx_slant, -h_half],
@@ -1192,25 +1193,38 @@ def draw_notehead(
         verts += rng.normal(0.0, sp * 0.02, size=verts.shape)
         verts[:, 0] += nx_s
         verts[:, 1] += ny_s
+        local_s = dict(style)
+        local_s["taper_start"] = 0.03
+        local_s["taper_end"] = 0.03
+        local_s["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.90)
         if dk in ("half", "whole"):
             draw_calligraphic_polyline(
-                canvas, verts, color_rgb, max(0.9, sp * 0.17 * size_s), style, kind="hollow_notehead"
+                canvas, verts, color_rgb, max(1.3, sp * 0.24 * size_s), local_s, kind="hollow_notehead"
             )
-            _enforce_hollow_counter_contrast(canvas, nx_s, ny_s, max(w_bar, sp * 0.30), max(h_half * 0.7, sp * 0.28), 0.0)
+            # Bold top & bottom horizontal bars so hollow slash reads clearly at a glance
+            top_cap = np.array([verts[0], verts[1]], dtype=np.float64)
+            bot_cap = np.array([verts[2], verts[3]], dtype=np.float64)
+            draw_calligraphic_polyline(
+                canvas, top_cap, color_rgb, max(1.5, sp * 0.28 * size_s), local_s, kind="hollow_notehead"
+            )
+            draw_calligraphic_polyline(
+                canvas, bot_cap, color_rgb, max(1.5, sp * 0.28 * size_s), local_s, kind="hollow_notehead"
+            )
+            _enforce_hollow_counter_contrast(canvas, nx_s, ny_s, max(w_bar * 0.75, sp * 0.26), max(h_half * 0.55, sp * 0.36), 0.0)
         else:
-            local_s = dict(style)
-            local_s["taper_start"] = 0.04
-            local_s["taper_end"] = 0.04
-            local_s["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.78)
-            core = np.array(
-                [[nx_s - dx_slant, ny_s + h_half * 0.92], [nx_s + dx_slant, ny_s - h_half * 0.92]],
-                dtype=np.float64,
-            )
+            # 3 overlapping parallel diagonal fill passes + perimeter so the slash is unmistakably bold
+            fill_w = max(1.6, sp * 0.44 * size_s)
+            for frac in (-0.52, 0.0, 0.52):
+                ox = frac * w_bar
+                stroke = np.array(
+                    [[nx_s + ox - dx_slant, ny_s + h_half * 0.94], [nx_s + ox + dx_slant, ny_s - h_half * 0.94]],
+                    dtype=np.float64,
+                )
+                draw_calligraphic_polyline(
+                    canvas, stroke, color_rgb, fill_w, local_s, kind="notehead_slash"
+                )
             draw_calligraphic_polyline(
-                canvas, core, color_rgb, max(1.2, sp * 0.44 * size_s), local_s, kind="notehead_slash"
-            )
-            draw_calligraphic_polyline(
-                canvas, verts, color_rgb, max(0.85, sp * 0.16 * size_s), local_s, kind="notehead_slash"
+                canvas, verts, color_rgb, max(1.1, sp * 0.20 * size_s), local_s, kind="notehead_slash"
             )
         return
 

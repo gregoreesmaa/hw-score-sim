@@ -2847,8 +2847,64 @@ def _draw_ditto_repeat(
     style: Dict[str, Any],
     np_rng: np.random.Generator,
 ) -> None:
-    """Render handwritten 1-bar ('%', mrep-1) or 2-bar ('//', mrep-2) ditto repeat shorthand."""
+    """Render handwritten 1-bar ('%', mrep-1), 2-bar ('//', mrep-2), or 4-bar ('//4', mrep-4) ditto repeat shorthand."""
     glyph_variants.draw_measure_repeat(canvas, cx, cy, sp, bars, ink_rgb, style, np_rng)
+
+
+def _plan_measure_repeat_anchors(
+    measures: Sequence[Any],
+    sys_lo: int,
+    sys_hi: int,
+) -> Dict[int, Tuple[int, bool]]:
+    """Map measure index -> (mrep_bars, on_right_barline) for bars that should draw a measure-repeat symbol.
+
+    - 1-bar repeat (size=1): draw centered inside every repeated bar (on_right_barline=False).
+    - 2-bar repeat (size=2): partition consecutive size=2 bars into 2-bar blocks; draw ONCE
+      on the barline between bar 1 and bar 2 (right barline of bar 1) when both are on this system,
+      or centered in bar 1 if split across a system break.
+    - 4-bar repeat (size=4): partition consecutive size=4 bars into 4-bar blocks; draw ONCE
+      on the center barline between bar 2 and bar 3 (right barline of bar 2) when both are on
+      this system, or centered in the middle bar if split across a system break.
+    """
+    anchors: Dict[int, Tuple[int, bool]] = {}
+    n = len(measures)
+    i = 0
+    while i < n:
+        mrep = int(getattr(measures[i], "measure_repeat", 0) or 0)
+        if mrep <= 0 or int(getattr(measures[i], "multi_bar_rest", 0) or 0) > 1:
+            i += 1
+            continue
+        if mrep == 1:
+            if sys_lo <= i < sys_hi:
+                anchors[i] = (1, False)
+            i += 1
+            continue
+        # Contiguous run of identical multi-bar repeat size (2 or 4)
+        j = i + 1
+        while (
+            j < n
+            and int(getattr(measures[j], "measure_repeat", 0) or 0) == mrep
+            and int(getattr(measures[j], "multi_bar_rest", 0) or 0) <= 1
+        ):
+            j += 1
+        # Chunk the contiguous run into blocks of size `mrep`
+        pos = i
+        while pos < j:
+            blk_end = min(j, pos + mrep)
+            blk_len = blk_end - pos
+            if blk_len >= 2:
+                half = blk_len // 2
+                anchor_idx = pos + half - 1
+                next_idx = pos + half
+                if sys_lo <= anchor_idx < sys_hi:
+                    on_right_barline = (sys_lo <= next_idx < sys_hi)
+                    anchors[anchor_idx] = (mrep, on_right_barline)
+            else:
+                if sys_lo <= pos < sys_hi:
+                    anchors[pos] = (mrep, False)
+            pos = blk_end
+        i = j
+    return anchors
 
 
 def _draw_dynamic_marking(
@@ -3959,7 +4015,7 @@ def render_score_handwritten(
             eff_omit_cont_prob = float(np.clip(omit_cont_header_prob, 0.0, 1.0))
         else:
             eff_omit_cont_prob = float(
-                np.clip(style.get("omit_cont_header_prob", 0.35 if eff_hist_clean else 0.0), 0.0, 1.0)
+                np.clip(style.get("omit_cont_header_prob", 0.0), 0.0, 1.0)
             )
         omit_cont_header_active = bool(
             eff_omit_cont_prob > 0.0
@@ -4489,6 +4545,7 @@ def render_score_handwritten(
             # (m_idx, ev_idx) -> (ex, {step: ny}, stem_dir, min_y, max_y)
             rendered_notes: Dict[Tuple[int, int], Tuple[float, Dict[int, float], int, float, float]] = {}
             measure_beat_to_x: Dict[int, Callable[[float], float]] = {}
+            mrep_anchors = _plan_measure_repeat_anchors(part.measures, sys_lay.measure_start, sys_lay.measure_end)
 
             for rel_m, m_idx in enumerate(range(sys_lay.measure_start, sys_lay.measure_end)):
                 if m_idx >= len(part.measures):
@@ -4673,19 +4730,24 @@ def render_score_handwritten(
                     measure_beat_to_x[m_idx] = (lambda _b, x=0.5 * (cursor_x + bx1): x)
                 elif mrep_bars > 0:
                     # Measure-repeat shorthand ('%' / '//' / '4'): skip drawing notes & render repeat symbol
+                    # once per multi-bar repeat block (on the center barline for 2-bar/4-bar repeats).
                     cx_rep = 0.5 * (cursor_x + bx1)
-                    _draw_ditto_repeat(
-                        canvas,
-                        stroke_engine,
-                        cx_rep,
-                        y_mid(cx_rep),
-                        sp,
-                        mrep_bars,
-                        ink_rgb,
-                        style,
-                        np_rng,
-                    )
-                    layer3_counts["ditto_repeats"] += 1
+                    anchor_info = mrep_anchors.get(m_idx)
+                    if anchor_info is not None:
+                        anchor_bars, on_right_barline = anchor_info
+                        rep_x = bx1 if on_right_barline else cx_rep
+                        _draw_ditto_repeat(
+                            canvas,
+                            stroke_engine,
+                            rep_x,
+                            y_mid(rep_x),
+                            sp,
+                            anchor_bars,
+                            ink_rgb,
+                            style,
+                            np_rng,
+                        )
+                        layer3_counts["ditto_repeats"] += 1
                     measure_beat_to_x[m_idx] = (lambda _b, x=cx_rep: x)
                     for dyn in meas.dynamics:
                         dy = y_mid(cx_rep) + (sp * 3.25 if dyn.placement != "above" else -sp * 3.15)

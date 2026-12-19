@@ -251,7 +251,15 @@ def _parse_clef_spec(clef_kind: str) -> Tuple[str, int, int]:
     """Return (sign, line, octave_shift) where sign in {'G', 'F', 'C', 'P', 'T'} and line in 1..6."""
     raw = str(clef_kind).strip().upper().replace("_", "-")
     shift = 0
-    if "8VB" in raw:
+    if "15MB" in raw:
+        shift = -2
+    elif "15MA" in raw:
+        shift = 2
+    elif raw.endswith("-15") or "-15-" in raw:
+        shift = -2
+    elif raw.endswith("+15") or "+15-" in raw:
+        shift = 2
+    elif "8VB" in raw:
         shift = -1
     elif "8VA" in raw:
         shift = 1
@@ -276,7 +284,7 @@ def _parse_clef_spec(clef_kind: str) -> Tuple[str, int, int]:
     cleaned = raw
     if cleaned.startswith("CLEF-"):
         cleaned = cleaned[5:]
-    for suf in ("-8VB", "8VB", "-8VA", "8VA", "-8", "+8"):
+    for suf in ("-15MB", "15MB", "-15MA", "15MA", "-15", "+15", "-8VB", "8VB", "-8VA", "8VA", "-8", "+8"):
         cleaned = cleaned.replace(suf, "")
     cleaned = cleaned.strip("-")
 
@@ -565,6 +573,54 @@ def _draw_small_octave_8(
     path = _eval_catmull_rom(pts, 6) if cfg["smooth"] else pts
     w = max(1.15, sp * 0.175 * cfg["w_mult"])
     draw_calligraphic_polyline(canvas, path, color_rgb, w, local_style, kind="clef")
+
+
+def _draw_small_octave_15(
+    canvas: StrokeCanvas,
+    cx: float,
+    cy: float,
+    sp: float,
+    color_rgb: RGBLike,
+    local_style: dict,
+    cfg: dict,
+    rng: np.random.Generator,
+) -> None:
+    """Draw a small hand-drawn '15' above (15ma, +2) or below (15mb, -2) a clef."""
+    sx = 0.88 * cfg["sx"]
+    w = max(1.15, sp * 0.17 * cfg["w_mult"])
+    # Digit '1' on left (cx - 0.44 * sp * sx)
+    cx1 = cx - 0.44 * sp * sx
+    ctrl_1 = np.array([
+        [-0.22, -0.34],
+        [0.02, -0.58],
+        [0.02, 0.56],
+    ], dtype=np.float64)
+    pts_1 = _transform_pts(ctrl_1, cx1, cy, sp, rng, sx=sx, sy=0.92, slant_deg=cfg["slant"], jitter_sp=0.02)
+    draw_calligraphic_polyline(canvas, pts_1, color_rgb, w, local_style, kind="clef")
+    ctrl_1_base = np.array([[-0.18, 0.56], [0.20, 0.56]], dtype=np.float64)
+    pts_1b = _transform_pts(ctrl_1_base, cx1, cy, sp, rng, sx=sx, sy=0.92, slant_deg=cfg["slant"], jitter_sp=0.015)
+    draw_calligraphic_polyline(canvas, pts_1b, color_rgb, w * 0.90, local_style, kind="clef")
+
+    # Digit '5' on right (cx + 0.36 * sp * sx)
+    cx5 = cx + 0.36 * sp * sx
+    ctrl_5_top = np.array([
+        [0.28, -0.56],
+        [-0.22, -0.56],
+        [-0.26, -0.06],
+    ], dtype=np.float64)
+    pts_5t = _transform_pts(ctrl_5_top, cx5, cy, sp, rng, sx=sx, sy=0.92, slant_deg=cfg["slant"], jitter_sp=0.02)
+    draw_calligraphic_polyline(canvas, pts_5t, color_rgb, w, local_style, kind="clef")
+    ctrl_5_belly = np.array([
+        [-0.26, -0.06],
+        [0.04, -0.14],
+        [0.32, 0.08],
+        [0.24, 0.44],
+        [-0.04, 0.58],
+        [-0.30, 0.44],
+    ], dtype=np.float64)
+    pts_5b = _transform_pts(ctrl_5_belly, cx5, cy, sp, rng, sx=sx, sy=0.92, slant_deg=cfg["slant"], jitter_sp=0.02)
+    path_5b = _eval_catmull_rom(pts_5b, 5) if cfg["smooth"] else pts_5b
+    draw_calligraphic_polyline(canvas, path_5b, color_rgb, w, local_style, kind="clef")
 
 
 def _draw_g_clef_arch(
@@ -1263,7 +1319,10 @@ def draw_clef_variant(
                         draw_calligraphic_polyline(canvas, st_pts, ink, w_clef, local_style, kind="clef")
                     if octave_shift != 0:
                         y8 = y_draw + (sp * 2.95 * cfg["sy"] if octave_shift < 0 else -sp * 3.95 * cfg["sy"])
-                        _draw_small_octave_8(canvas, x, y8, sp, ink, local_style, cfg, rng)
+                        if abs(octave_shift) >= 2:
+                            _draw_small_octave_15(canvas, x, y8, sp, ink, local_style, cfg, rng)
+                        else:
+                            _draw_small_octave_8(canvas, x, y8, sp, ink, local_style, cfg, rng)
                     return
 
     if sign == "G":
@@ -1283,10 +1342,13 @@ def draw_clef_variant(
         _draw_c_clef_arch(canvas, x, y_draw, sp_clef, arch, ink, local_style, cfg, rng)
 
     if octave_shift != 0:
-        # Place 8va cleanly ABOVE G-clef top finial (-3.95*sp) so it never embeds inside the finial;
-        # place 8vb cleanly BELOW clef (+2.95*sp).
+        # Place 8va/15ma cleanly ABOVE G-clef top finial (-3.95*sp) so it never embeds inside the finial;
+        # place 8vb/15mb cleanly BELOW clef (+2.95*sp).
         y8 = y_draw + (sp * 2.95 * cfg["sy"] if octave_shift < 0 else -sp * 3.95 * cfg["sy"])
-        _draw_small_octave_8(canvas, x, y8, sp, ink, local_style, cfg, rng)
+        if abs(octave_shift) >= 2:
+            _draw_small_octave_15(canvas, x, y8, sp, ink, local_style, cfg, rng)
+        else:
+            _draw_small_octave_8(canvas, x, y8, sp, ink, local_style, cfg, rng)
 
 
 # ---------------------------------------------------------------------------
