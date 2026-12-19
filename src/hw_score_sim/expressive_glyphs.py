@@ -42,6 +42,25 @@ SLUR_ARCHETYPES: Tuple[str, ...] = (
     "overshoot_whip_slur",       # Wild romantic/jazz ends whipping past noteheads
 )
 
+# Wave C: Independent tie archetypes (never inherit dashed_editorial_slur or overshoot_whip_slur)
+TIE_ARCHETYPES: Tuple[str, ...] = (
+    "classic_tapered_arc",       # Balanced low tie arc
+    "ultra_flat_tie",            # Ultra-low 0.35-0.55*sp modern/copyist tie
+    "shallow_arc_tie",           # Gentle shallow arc tie
+    "flat_hurried_bridge",       # Low straight-topped hurried tie bridge
+)
+
+CHORD_TIE_DIRECTION_MODES: Tuple[str, ...] = (
+    "outer_opposing",            # Upper chord ties arch up (-1), lower chord ties arch down (+1)
+    "uniform_stem_opp",          # All chord ties arch uniformly opposite stem direction
+)
+
+TUPLET_BEAMED_BRACKET_POLICIES: Tuple[str, ...] = (
+    "always",                    # Always draw tuplet bracket per tuplet_archetype
+    "omit_beamed_only",          # Omit bracket on fully-beamed tuplets; keep on unbeamed/rest-mixed
+    "never",                     # Omit tuplet bracket on all tuplets (bare numeral only)
+)
+
 TIMESIG_ARCHETYPES: Tuple[str, ...] = (
     "classic_engraved",          # Balanced numerals centered on lines 2 & 4
     "common_cut_c_symbol",       # Activates 4/4 -> 'C', 2/2 -> 'C|' alla breve
@@ -397,6 +416,23 @@ def _st(style: dict, **overrides: Any) -> dict:
 # 1. Slurs & Ties (10 Archetypes)
 # ---------------------------------------------------------------------------
 
+def resolve_tie_archetype(style: dict) -> str:
+    """Resolve an independent tie archetype (never dashed_editorial_slur or overshoot_whip_slur)."""
+    explicit = style.get("tie_archetype")
+    if isinstance(explicit, str) and explicit in TIE_ARCHETYPES:
+        return explicit
+    name = str(style.get("name", "default")).lower()
+    era = str(style.get("era", "")).lower()
+    tag = f"{name} {era}"
+    if any(k in tag for k in ("beethoven", "sketch", "hurried")):
+        return "flat_hurried_bridge"
+    if any(k in tag for k in ("jazz", "bigband", "studio", "copyist", "realbook", "modern")):
+        return "ultra_flat_tie"
+    if any(k in tag for k in ("romantic", "chopin", "liszt", "debussy", "ravel")):
+        return "shallow_arc_tie"
+    return _stable_pick(f"{name}|tie_archetype", TIE_ARCHETYPES)
+
+
 def draw_slur_variant(
     canvas: StrokeCanvas,
     x0: float, y0: float, x1: float, y1: float,
@@ -404,7 +440,12 @@ def draw_slur_variant(
     sp: float, color_rgb: RGBLike, style: dict, rng: np.random.Generator,
     is_tie: bool = False, archetype: Optional[str] = None,
 ) -> None:
-    arch = archetype or resolve_expressive_archetype(style, "slur_archetype")
+    if is_tie:
+        arch = archetype or resolve_tie_archetype(style)
+        if arch in ("dashed_editorial_slur", "overshoot_whip_slur"):
+            arch = "classic_tapered_arc"
+    else:
+        arch = archetype or resolve_expressive_archetype(style, "slur_archetype")
     dx, dy = x1 - x0, y1 - y0
     span = max(sp * 0.8, math.hypot(dx, dy))
     h_base = (min(sp * 1.15, max(sp * 0.55, span * 0.16)) if is_tie
@@ -479,6 +520,12 @@ def draw_slur_variant(
     elif arch == "flat_hurried_bridge":
         h *= 0.48
         lst = _st(lst, taper_start=0.10, taper_end=0.10)
+    elif arch == "ultra_flat_tie":
+        h = sp * float(rng.uniform(0.35, 0.55))
+        lst = _st(lst, taper_start=0.14, taper_end=0.14)
+    elif arch == "shallow_arc_tie":
+        h = min(sp * 0.78, max(sp * 0.46, span * 0.12)) * float(rng.uniform(0.92, 1.08))
+        lst = _st(lst, taper_start=0.18, taper_end=0.18)
 
     # Round 19A/19B: Era-conditioned calligraphic off-center slur/tie apex
     # Historical (ac_clef > 0): t_peak in [0.38, 0.62]; Modern non-tablet (m_jit > 0): [0.43, 0.57]; Tablet: exact 0.50.
@@ -1570,8 +1617,11 @@ def draw_tuplet_variant(
     num: int, above: bool, sp: float, color_rgb: RGBLike,
     style: dict, rng: np.random.Generator, archetype: Optional[str] = None,
     normal_num: Optional[int] = None,
+    is_beamed: bool = False,
 ) -> None:
     arch = archetype or resolve_expressive_archetype(style, "tuplet_archetype")
+    policy = str(style.get("tuplet_beamed_bracket_policy", "always") or "always")
+    omit_bracket = (policy == "never") or (policy == "omit_beamed_only" and bool(is_beamed))
     digit_arch = resolve_expressive_archetype(style, "timesig_archetype")
     w = max(0.9, sp * 0.11)
     hdir = 1.0 if above else -1.0
@@ -1611,7 +1661,9 @@ def draw_tuplet_variant(
     size_ratio = num_scale / 0.62
     gap = sp * (0.45 * len(label) + 0.35) * size_ratio
 
-    if arch == "slur_arc_tuplet":
+    if omit_bracket:
+        pass
+    elif arch == "slur_arc_tuplet":
         draw_slur_variant(canvas, x0, y0, x1, y1, -1 if above else 1, sp, color_rgb, style, rng, is_tie=True, archetype="classic_tapered_arc")
         ym = ym - hdir * sp * 0.82
     elif arch == "continuous_over_bar":

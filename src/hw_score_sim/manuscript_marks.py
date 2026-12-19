@@ -1425,6 +1425,132 @@ def apply_whiteout_or_erased_ghost(
     )
 
 
+def apply_on_staff_whiteout_patches(
+    canvas: StrokeCanvas,
+    sys_lay: Any,
+    staff_curves: Sequence[Tuple[Any, ...]],
+    style: Dict[str, Any],
+    rng: np.random.Generator,
+    paper_rgb: Sequence[float],
+    staff_rgb: Sequence[float],
+    staff_lw: float = 1.0,
+    marks_out: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Paint 1-2 opaque white-out / correction-tape patches intersecting staff lines BEFORE GT notes are drawn.
+
+    100% GT-preserving: runs right after staff lines are drawn and before GT notes are rendered on top.
+    """
+    prob = float(np.clip(style.get("on_staff_whiteout_prob", 0.0) or 0.0, 0.0, 1.0))
+    if prob <= 0.0 or not sys_lay.staves or not staff_curves:
+        return []
+    img = canvas.buf
+    h, w = int(img.shape[0]), int(img.shape[1])
+    if h < 64 or w < 64:
+        return []
+    if float(rng.random()) >= prob:
+        return []
+
+    p_rgb = np.asarray(paper_rgb, dtype=np.float32)
+    s_rgb = np.asarray(staff_rgb, dtype=np.float32)
+    n_patches = int(rng.integers(1, 3))  # 1-2 patches
+    emitted: List[Dict[str, Any]] = []
+
+    for _ in range(n_patches):
+        st_idx = int(rng.integers(0, len(sys_lay.staves)))
+        st_lay = sys_lay.staves[st_idx]
+        if st_idx >= len(staff_curves):
+            continue
+        y_fn_2 = staff_curves[st_idx][0]
+        sp = float(st_lay.sp)
+        x_lo = float(st_lay.x_left) + sp * 4.2
+        x_hi = float(st_lay.x_right) - sp * 2.2
+        if x_hi <= x_lo + sp * 1.8:
+            x_lo = float(st_lay.x_left) + sp * 1.5
+            x_hi = float(st_lay.x_right) - sp * 1.0
+        if x_hi <= x_lo + sp * 1.0:
+            continue
+
+        pw = float(rng.uniform(1.6, 3.4)) * sp
+        ph = float(rng.uniform(1.3, 2.5)) * sp
+        cx = float(rng.uniform(x_lo, max(x_lo + 1.0, x_hi - pw))) + 0.5 * pw
+        line_pick = int(rng.integers(-2, 3))
+        cy = float(y_fn_2(cx, line_pick)) + float(rng.uniform(-0.25, 0.25)) * sp
+
+        x0 = max(0, int(round(cx - 0.5 * pw)))
+        x1 = min(w, int(round(cx + 0.5 * pw)))
+        y0 = max(0, int(round(cy - 0.5 * ph)))
+        y1 = min(h, int(round(cy + 0.5 * ph)))
+        if x1 <= x0 + 3 or y1 <= y0 + 3:
+            continue
+
+        # Opaque bright correction-fluid dab or correction-tape strip
+        wo_rgb = np.clip(p_rgb + np.array([0.04, 0.042, 0.048], dtype=np.float32), 0.90, 0.996)
+        is_tape = bool(float(rng.random()) < 0.50)
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        nx = (xx - 0.5 * (x0 + x1)) / max(1.0, 0.5 * (x1 - x0))
+        ny = (yy - 0.5 * (y0 + y1)) / max(1.0, 0.5 * (y1 - y0))
+        if is_tape:
+            # Crisp correction-tape strip with subtle edge shadow
+            mask = np.clip(1.0 - (nx**8 + ny**8), 0.0, 1.0)[..., None] * np.float32(0.93)
+            img[y0:y1, x0:x1, :] = img[y0:y1, x0:x1, :] * (1.0 - mask) + wo_rgb[None, None, :] * mask
+            img[max(y0, y1 - 1) : y1, x0:x1, :] *= np.float32(0.92)
+        else:
+            # Liquid white-out dab with slightly softer organic superellipse border
+            mask = np.clip(1.0 - (nx**4 + ny**4), 0.0, 1.0)[..., None] * np.float32(0.92)
+            img[y0:y1, x0:x1, :] = img[y0:y1, x0:x1, :] * (1.0 - mask) + wo_rgb[None, None, :] * mask
+
+        # Optional faint hand-redrawn staff bridge across the white-out patch (~55% of patches)
+        has_bridge = bool(float(rng.random()) < 0.55)
+        if has_bridge:
+            bridge_rgb = tuple(
+                float(np.clip(0.55 * float(s_rgb[c]) + 0.45 * float(wo_rgb[c]), 0.0, 1.0))
+                for c in range(3)
+            )
+            bridge_style = dict(style)
+            bridge_style["wobble_px"] = max(float(style.get("wobble_px", 0.6)), 0.85)
+            bridge_w = max(0.55, float(staff_lw) * float(rng.uniform(0.65, 0.90)))
+            for li in (-2, -1, 0, 1, 2):
+                ly_c = float(y_fn_2(cx, li))
+                if (y0 + 1.0) <= ly_c <= (y1 - 1.0):
+                    bx0 = float(x0) - 0.10 * sp
+                    bx1 = float(x1) + 0.10 * sp
+                    bm = 0.5 * (bx0 + bx1)
+                    pts_b = np.array(
+                        [
+                            [bx0, float(y_fn_2(bx0, li)) + float(rng.uniform(-0.35, 0.35))],
+                            [bm, ly_c + float(rng.uniform(-0.45, 0.45))],
+                            [bx1, float(y_fn_2(bx1, li)) + float(rng.uniform(-0.35, 0.35))],
+                        ],
+                        dtype=np.float64,
+                    )
+                    draw_calligraphic_polyline(canvas, pts_b, bridge_rgb, bridge_w, bridge_style, kind="staff")
+
+        rec = {
+            "layer": "physical_edit_non_gt",
+            "persona": "none",
+            "kind": "on_staff_whiteout_patch",
+            "variant": "correction_tape" if is_tape else "liquid_whiteout",
+            "has_staff_bridge": has_bridge,
+            "bbox_xyxy": (float(x0), float(y0), float(x1), float(y1)),
+            "system_index": int(sys_lay.system_index),
+            "staff_index": int(st_idx),
+        }
+        emitted.append(rec)
+        if marks_out is not None:
+            _log_mark(
+                marks_out,
+                layer="physical_edit_non_gt",
+                persona="none",
+                kind="on_staff_whiteout_patch",
+                bbox_xyxy=(float(x0), float(y0), float(x1), float(y1)),
+                tool="correction_tape" if is_tape else "liquid_whiteout",
+                color_rgb=tuple(float(c) for c in wo_rgb),
+                system_index=sys_lay.system_index,
+            )
+
+    return emitted
+
+
 def _rasterize_segments_mask(
     h: int,
     w: int,

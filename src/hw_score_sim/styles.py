@@ -1178,6 +1178,11 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "eyeglasses_prob": (0.0, 1.0),
     "breath_mark_prob": (0.0, 1.0),
     "conductor_arrow_prob": (0.0, 1.0),
+    # Wave C Structural & Real-World Manuscript Liberties numeric knobs
+    "ledger_merge_prob": (0.0, 1.0),
+    "beam_over_rest_prob": (0.0, 1.0),
+    "beam_rest_stemlet_prob": (0.0, 1.0),
+    "on_staff_whiteout_prob": (0.0, 1.0),
 }
 
 _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
@@ -1251,6 +1256,11 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "eyeglasses_prob": 0.0,
     "breath_mark_prob": 0.0,
     "conductor_arrow_prob": 0.0,
+    # Wave C Structural & Real-World Manuscript Liberties neutral defaults
+    "ledger_merge_prob": 0.0,
+    "beam_over_rest_prob": 0.0,
+    "beam_rest_stemlet_prob": 0.0,
+    "on_staff_whiteout_prob": 0.0,
     "colla_parte_prob": 0.0,
     "ditto_repeat_prob": 0.0,
     "whiteout_pasteover_prob": 0.0,
@@ -1911,6 +1921,8 @@ def interpolate_styles(
         "eyeglasses_style", "conductor_arrow_kind",
         "measure_number_position", "measure_number_align", "measure_number_frame",
         "chord_shorthand_dialect",
+        # Wave C Structural & Real-World Manuscript Liberties discrete keys
+        "tie_archetype", "chord_tie_direction_mode", "tuplet_beamed_bracket_policy",
     ):
         va = sa.get(opt_disc_key)
         vb = sb.get(opt_disc_key)
@@ -2356,6 +2368,44 @@ def sample_random_scribe(
         scribe["sp_drift_per_system"] = 0.0 if _is_tablet else round(float(rng.uniform(-0.025, 0.025)), 5)
     if "system_gap_jitter_frac" not in scribe:
         scribe["system_gap_jitter_frac"] = 0.0 if _is_tablet else round(float(rng.uniform(0.0, 0.12)), 4)
+
+    # Wave C: High-ROI Structural & Real-World Manuscript Liberties
+    from .expressive_glyphs import (
+        CHORD_TIE_DIRECTION_MODES,
+        TIE_ARCHETYPES,
+        TUPLET_BEAMED_BRACKET_POLICIES,
+    )
+
+    if "tie_archetype" not in scribe or _explore_ab:
+        if _is_jazz:
+            scribe["tie_archetype"] = _pick_weighted(TIE_ARCHETYPES, [0.22, 0.42, 0.22, 0.14])
+        elif _is_hist:
+            scribe["tie_archetype"] = _pick_weighted(TIE_ARCHETYPES, [0.40, 0.16, 0.28, 0.16])
+        else:
+            scribe["tie_archetype"] = _pick_weighted(TIE_ARCHETYPES, [0.30, 0.30, 0.24, 0.16])
+    if "chord_tie_direction_mode" not in scribe or _explore_ab:
+        scribe["chord_tie_direction_mode"] = _pick_weighted(CHORD_TIE_DIRECTION_MODES, [0.74, 0.26])
+    if "tuplet_beamed_bracket_policy" not in scribe or _explore_ab:
+        if _is_jazz:
+            scribe["tuplet_beamed_bracket_policy"] = _pick_weighted(
+                TUPLET_BEAMED_BRACKET_POLICIES, [0.24, 0.64, 0.12]
+            )
+        else:
+            scribe["tuplet_beamed_bracket_policy"] = _pick_weighted(
+                TUPLET_BEAMED_BRACKET_POLICIES, [0.34, 0.56, 0.10]
+            )
+    if "ledger_merge_prob" not in scribe:
+        scribe["ledger_merge_prob"] = 0.0 if _is_tablet else round(float(rng.uniform(0.0, 0.55)), 4)
+    if "beam_over_rest_prob" not in scribe:
+        scribe["beam_over_rest_prob"] = round(
+            float(rng.uniform(0.05, 0.40) if (_is_jazz or not _is_hist) else rng.uniform(0.0, 0.22)), 4
+        )
+    if "beam_rest_stemlet_prob" not in scribe:
+        scribe["beam_rest_stemlet_prob"] = round(float(rng.uniform(0.0, 0.60)), 4)
+    if "on_staff_whiteout_prob" not in scribe:
+        scribe["on_staff_whiteout_prob"] = (
+            0.0 if (_is_hist or _is_tablet) else round(float(rng.uniform(0.0, 0.12)), 4)
+        )
 
     token = int(rng.integers(0, 16**6))
     scribe["name"] = f"sampled_scribe_{token:06x}"

@@ -1600,10 +1600,11 @@ def _draw_ledger_lines(
     style: Dict[str, Any],
     rng: Any,
     glyph_mod: Any = None,
+    skip_ledger_steps: Optional[set[int]] = None,
 ) -> None:
     if not steps:
         return
-    if glyph_mod is not None and hasattr(glyph_mod, "draw_ledger_lines"):
+    if not skip_ledger_steps and glyph_mod is not None and hasattr(glyph_mod, "draw_ledger_lines"):
         np_r = rng if isinstance(rng, np.random.Generator) else np.random.default_rng(int(rng.randrange(0, 2**31)))
         glyph_mod.draw_ledger_lines(
             canvas=canvas,
@@ -1618,16 +1619,27 @@ def _draw_ledger_lines(
         return
     min_s = min(steps)
     max_s = max(steps)
-    half_w = sp * 0.95
-    draw_poly = getattr(stroke_mod, "draw_calligraphic_polyline", None)
-    if draw_poly is None:
-        return
-
     ledger_steps: List[int] = []
     if min_s <= -2:
         ledger_steps.extend(range(-2, min_s - 1, -2))
     if max_s >= 10:
         ledger_steps.extend(range(10, max_s + 1, 2))
+    if skip_ledger_steps:
+        ledger_steps = [ls for ls in ledger_steps if ls not in skip_ledger_steps]
+    if not ledger_steps:
+        return
+
+    if glyph_mod is not None and hasattr(glyph_mod, "draw_ledger_line"):
+        np_r = rng if isinstance(rng, np.random.Generator) else np.random.default_rng(int(rng.randrange(0, 2**31)))
+        for ls in ledger_steps:
+            ly = y_center - (ls - 4) * (sp * 0.5)
+            glyph_mod.draw_ledger_line(canvas, x, ly, sp, ink_rgb, style, np_r)
+        return
+
+    half_w = sp * 0.95
+    draw_poly = getattr(stroke_mod, "draw_calligraphic_polyline", None)
+    if draw_poly is None:
+        return
 
     ledger_w_scale = float(np.clip(style.get("ledger_weight_scale", 1.0) or 1.0, 0.45, 2.60))
     w_px = max(0.55, sp * 0.09 * float(style.get("stroke_scale", 1.0)) * ledger_w_scale)
@@ -1856,10 +1868,12 @@ def _draw_tuplet_bracket(
     style: Dict[str, Any],
     np_rng: np.random.Generator,
     normal_num: Optional[int] = None,
+    is_beamed: bool = False,
 ) -> None:
     """Draw a hand-drawn tuplet bracket with centered handwritten numeral (6 archetypes)."""
     expressive_glyphs.draw_tuplet_variant(
-        canvas, x0, y0, x1, y1, num, above, sp, ink_rgb, style, np_rng, normal_num=normal_num
+        canvas, x0, y0, x1, y1, num, above, sp, ink_rgb, style, np_rng,
+        normal_num=normal_num, is_beamed=is_beamed,
     )
 
 
@@ -3268,6 +3282,7 @@ def plan_measure_beam_groups(
     """
     mode = styles.resolve_beam_grouping_mode(style)
     split_prob = float(np.clip(style.get("beam_split_to_flag_prob", 0.0), 0.0, 1.0))
+    beam_over_rest_prob = float(np.clip(style.get("beam_over_rest_prob", 0.0) or 0.0, 0.0, 1.0))
 
     n = len(events)
     beamable_kinds = ("eighth", "16th", "32nd", "64th", "128th")
@@ -3282,10 +3297,67 @@ def plan_measure_beam_groups(
         else None
         for ev in events
     ]
+
+    def _bridge_interior_rests(arr: List[Optional[int]], start_gid: int) -> List[Optional[int]]:
+        """Wave C: optionally bridge an interior 8th/16th RestEvent between two beamable notes."""
+        if beam_over_rest_prob <= 0.0:
+            return arr
+        cur_gid = start_gid
+        voices_r = sorted({getattr(ev, "voice", 1) for ev in events if isinstance(ev, (NoteEvent, RestEvent))})
+        for v in voices_r:
+            v_indices = [
+                idx for idx, ev in enumerate(events)
+                if isinstance(ev, (NoteEvent, RestEvent)) and getattr(ev, "voice", 1) == v
+            ]
+            for pos in range(1, len(v_indices) - 1):
+                idx = v_indices[pos]
+                ev = events[idx]
+                if not isinstance(ev, RestEvent) or ev.duration_kind not in ("eighth", "16th"):
+                    continue
+                if getattr(ev, "is_cue", False):
+                    continue
+                prev_i = v_indices[pos - 1]
+                next_i = v_indices[pos + 1]
+                prev_ev = events[prev_i]
+                next_ev = events[next_i]
+                if not (
+                    isinstance(prev_ev, NoteEvent)
+                    and isinstance(next_ev, NoteEvent)
+                    and not prev_ev.is_grace
+                    and not next_ev.is_grace
+                    and getattr(prev_ev, "xstaff_beam_id", None) is None
+                    and getattr(next_ev, "xstaff_beam_id", None) is None
+                    and prev_ev.duration_kind in beamable_kinds
+                    and next_ev.duration_kind in beamable_kinds
+                ):
+                    continue
+                if float(next_ev.beat_offset) - float(prev_ev.beat_offset) > 2.5:
+                    continue
+                if float(rng.random()) < beam_over_rest_prob:
+                    g_left = arr[prev_i]
+                    g_right = arr[next_i]
+                    if g_left is not None and g_right is not None:
+                        if g_left != g_right:
+                            for k_i in range(len(arr)):
+                                if arr[k_i] == g_right:
+                                    arr[k_i] = g_left
+                    elif g_left is not None:
+                        arr[next_i] = g_left
+                    elif g_right is not None:
+                        arr[prev_i] = g_right
+                    else:
+                        arr[prev_i] = cur_gid
+                        arr[next_i] = cur_gid
+                        cur_gid += 1
+        return arr
+
     # Preserve explicit MusicXML <beam> groups across all default styles unless caller explicitly overrode beam_grouping_mode
     if any(isinstance(ev, NoteEvent) and getattr(ev, "explicit_beam", False) for ev in events) and not bool(
         style.get("_explicit_beam_mode_override", False)
     ):
+        if beam_over_rest_prob > 0.0:
+            _ng = max((g for g in eff if g is not None), default=0) + 1
+            eff = _bridge_interior_rests(eff, _ng)
         return eff
     if mode == "all_flags_vocal":
         # Bug 2-7: Never unbeam dense lyric-free 32nd runs or tuplets into colliding 3-hook scribbles!
@@ -3427,6 +3499,9 @@ def plan_measure_beam_groups(
                 chunks.append(cur)
             _assign_chunks(new_eff, chunks)
         eff = new_eff
+
+    if beam_over_rest_prob > 0.0:
+        eff = _bridge_interior_rests(eff, next_gid)
 
     return eff
 
@@ -4380,6 +4455,20 @@ def render_score_handwritten(
         cur_active_sys_idx = active_sys_idx
         active_sys_idx += 1
 
+        # Wave C: On-staff white-out / correction-tape patches right AFTER staff lines and BEFORE GT notes
+        if float(style.get("on_staff_whiteout_prob", 0.0) or 0.0) > 0.0 and sys_lay.staves:
+            manuscript_marks.apply_on_staff_whiteout_patches(
+                canvas=canvas,
+                sys_lay=sys_lay,
+                staff_curves=staff_curves,
+                style=style,
+                rng=np_rng,
+                paper_rgb=paper_rgb,
+                staff_rgb=staff_contrast_info["staff_rgb"],
+                staff_lw=float(sys_lay.staves[0].sp) * staff_lw_ratio * stroke_scale,
+                marks_out=manuscript_marks_log,
+            )
+
         # Draw system-left connecting barline & grand-staff braces
         if len(sys_lay.staves) >= 2:
             top_st = sys_lay.staves[0]
@@ -5137,6 +5226,7 @@ def render_score_handwritten(
                         beam_group_dir[bg_id] = -1 if avg_s >= 4.0 else 1
 
                     beam_groups: Dict[int, List[Tuple[float, float, float, int, str]]] = {}
+                    beam_group_rests: Dict[int, List[Tuple[float, float, str]]] = {}
                     tuplet_groups: Dict[int, List[Tuple[float, float, float, int, int, Optional[int], bool]]] = {}
                     prev_note_by_voice: Dict[int, Dict[str, Any]] = {}
                     open_hopo: Dict[int, Tuple[float, float, str]] = {}
@@ -5199,6 +5289,117 @@ def render_score_handwritten(
                         return _c, _pr
 
                     meas_ink_rgb, meas_pressure = _eval_x_wave(0.5 * (bx0 + bx1))
+
+                    # Wave C: Merged / continuous multi-note ledger lines for consecutive close out-of-staff notes
+                    merged_ledger_skip: set[Tuple[int, int]] = set()
+                    _ledger_merge_prob = float(np.clip(style.get("ledger_merge_prob", 0.0) or 0.0, 0.0, 1.0))
+                    if _ledger_merge_prob > 0.0 and not is_tab_measure and len(meas.events) >= 2:
+                        _ev_ledger_sets: List[set[int]] = []
+                        _all_ls: set[int] = set()
+                        for _ei_l, _ev_l in enumerate(meas.events):
+                            _s_set: set[int] = set()
+                            if (
+                                isinstance(_ev_l, NoteEvent)
+                                and not _ev_l.is_grace
+                                and _ev_l.staff_steps
+                                and not (n_staff_lines_m == 6 and any(f is not None for f in (getattr(_ev_l, "frets", ()) or ())))
+                            ):
+                                _min_sl = min(_ev_l.staff_steps)
+                                _max_sl = max(_ev_l.staff_steps)
+                                if _min_sl <= -2:
+                                    _s_set.update(range(-2, _min_sl - 1, -2))
+                                if _max_sl >= 10:
+                                    _s_set.update(range(10, _max_sl + 1, 2))
+                            _ev_ledger_sets.append(_s_set)
+                            _all_ls.update(_s_set)
+
+                        _ledger_w_scale = float(np.clip(style.get("ledger_weight_scale", 1.0) or 1.0, 0.45, 2.60))
+                        _merged_lw = max(0.60, sp * 0.095 * float(style.get("stroke_scale", 1.0)) * _ledger_w_scale)
+                        for _ls in sorted(_all_ls):
+                            _run: List[int] = []
+                            for _ei_l in range(len(meas.events)):
+                                if _ls in _ev_ledger_sets[_ei_l]:
+                                    if _run and (ev_xs[_ei_l] - ev_xs[_run[-1]]) <= sp * 2.4:
+                                        _run.append(_ei_l)
+                                    else:
+                                        if len(_run) >= 2 and float(np_rng.random()) < _ledger_merge_prob:
+                                            for _ri in _run:
+                                                merged_ledger_skip.add((_ri, _ls))
+                                            _xa = float(ev_xs[_run[0]]) - sp * 0.92
+                                            _xb = float(ev_xs[_run[-1]]) + sp * 0.92
+                                            _xm = 0.5 * (_xa + _xb)
+                                            _ya = float(y_mid(_xa)) - (_ls - 4) * (sp * 0.5)
+                                            _ym = float(y_mid(_xm)) - (_ls - 4) * (sp * 0.5)
+                                            _yb = float(y_mid(_xb)) - (_ls - 4) * (sp * 0.5)
+                                            _pts_ml = np.array(
+                                                [
+                                                    [_xa, _ya + float(np_rng.uniform(-0.35, 0.35))],
+                                                    [_xm, _ym + float(np_rng.uniform(-0.45, 0.45))],
+                                                    [_xb, _yb + float(np_rng.uniform(-0.35, 0.35))],
+                                                ],
+                                                dtype=np.float64,
+                                            )
+                                            stroke_engine.draw_calligraphic_polyline(
+                                                canvas=canvas,
+                                                pts=_pts_ml,
+                                                color_rgb=ink_rgb,
+                                                base_width=_merged_lw,
+                                                style=style,
+                                                kind="ledger",
+                                            )
+                                        _run = [_ei_l]
+                                else:
+                                    if len(_run) >= 2 and float(np_rng.random()) < _ledger_merge_prob:
+                                        for _ri in _run:
+                                            merged_ledger_skip.add((_ri, _ls))
+                                        _xa = float(ev_xs[_run[0]]) - sp * 0.92
+                                        _xb = float(ev_xs[_run[-1]]) + sp * 0.92
+                                        _xm = 0.5 * (_xa + _xb)
+                                        _ya = float(y_mid(_xa)) - (_ls - 4) * (sp * 0.5)
+                                        _ym = float(y_mid(_xm)) - (_ls - 4) * (sp * 0.5)
+                                        _yb = float(y_mid(_xb)) - (_ls - 4) * (sp * 0.5)
+                                        _pts_ml = np.array(
+                                            [
+                                                [_xa, _ya + float(np_rng.uniform(-0.35, 0.35))],
+                                                [_xm, _ym + float(np_rng.uniform(-0.45, 0.45))],
+                                                [_xb, _yb + float(np_rng.uniform(-0.35, 0.35))],
+                                            ],
+                                            dtype=np.float64,
+                                        )
+                                        stroke_engine.draw_calligraphic_polyline(
+                                            canvas=canvas,
+                                            pts=_pts_ml,
+                                            color_rgb=ink_rgb,
+                                            base_width=_merged_lw,
+                                            style=style,
+                                            kind="ledger",
+                                        )
+                                    _run = []
+                            if len(_run) >= 2 and float(np_rng.random()) < _ledger_merge_prob:
+                                for _ri in _run:
+                                    merged_ledger_skip.add((_ri, _ls))
+                                _xa = float(ev_xs[_run[0]]) - sp * 0.92
+                                _xb = float(ev_xs[_run[-1]]) + sp * 0.92
+                                _xm = 0.5 * (_xa + _xb)
+                                _ya = float(y_mid(_xa)) - (_ls - 4) * (sp * 0.5)
+                                _ym = float(y_mid(_xm)) - (_ls - 4) * (sp * 0.5)
+                                _yb = float(y_mid(_xb)) - (_ls - 4) * (sp * 0.5)
+                                _pts_ml = np.array(
+                                    [
+                                        [_xa, _ya + float(np_rng.uniform(-0.35, 0.35))],
+                                        [_xm, _ym + float(np_rng.uniform(-0.45, 0.45))],
+                                        [_xb, _yb + float(np_rng.uniform(-0.35, 0.35))],
+                                    ],
+                                    dtype=np.float64,
+                                )
+                                stroke_engine.draw_calligraphic_polyline(
+                                    canvas=canvas,
+                                    pts=_pts_ml,
+                                    color_rgb=ink_rgb,
+                                    base_width=_merged_lw,
+                                    style=style,
+                                    kind="ledger",
+                                )
 
                     for ev_idx, (ev, ex) in enumerate(zip(meas.events, ev_xs)):
                         yc = y_mid(ex)
@@ -5285,6 +5486,19 @@ def render_score_handwritten(
                                 tuplet_groups.setdefault(ev.tuplet_id, []).append(
                                     (ex, yc - sp * 2.4, yc + sp * 2.4, ev.tuplet_actual, 1 if ev.voice % 2 == 1 else -1, getattr(ev, "tuplet_normal", None), False)
                                 )
+                            # Wave C: Track interior 8th/16th rests bridged by a beam group for optional stemlets
+                            if ev.duration_kind in ("eighth", "16th"):
+                                _prev_bg: Optional[int] = None
+                                for _pi in range(ev_idx - 1, -1, -1):
+                                    if getattr(meas.events[_pi], "voice", 1) == ev.voice:
+                                        _prev_bg = eff_beam_groups[_pi]
+                                        break
+                                if _prev_bg is not None:
+                                    for _qi in range(ev_idx + 1, len(meas.events)):
+                                        if getattr(meas.events[_qi], "voice", 1) == ev.voice:
+                                            if eff_beam_groups[_qi] == _prev_bg:
+                                                beam_group_rests.setdefault(_prev_bg, []).append((ex, ry, ev.duration_kind))
+                                            break
                             continue
 
                         # NoteEvent / Chord / Grace Note / TAB Event
@@ -5296,8 +5510,10 @@ def render_score_handwritten(
                             continue
                         eff_sp = sp * (0.64 if ev.is_grace else (0.70 if getattr(ev, "is_cue", False) else 1.0))
                         if not is_tab_ev:
+                            _ev_skip_ls = {ls for (ei_m, ls) in merged_ledger_skip if ei_m == ev_idx} if merged_ledger_skip else None
                             _draw_ledger_lines(
-                                canvas, stroke_engine, ex, yc, sp, ev.staff_steps, ink_rgb, style, np_rng, glyph_mod=glyph_variants
+                                canvas, stroke_engine, ex, yc, sp, ev.staff_steps, ink_rgb, style, np_rng,
+                                glyph_mod=glyph_variants, skip_ledger_steps=_ev_skip_ls,
                             )
 
                         eff_bg = eff_beam_groups[ev_idx]
@@ -5938,7 +6154,8 @@ def render_score_handwritten(
                         )
 
                     # Draw beamed stems + beams
-                    for grp_ord, grp_items in enumerate(beam_groups.values()):
+                    _stemlet_prob = float(np.clip(style.get("beam_rest_stemlet_prob", 0.0) or 0.0, 0.0, 1.0))
+                    for grp_ord, (bg_id_draw, grp_items) in enumerate(beam_groups.items()):
                         # Bug 2-3: sort by x and fall back to individual flags if collapsed span < 0.25*sp
                         grp_items = sorted(grp_items, key=lambda it: it[0])
                         if len(grp_items) == 1 or (grp_items[-1][0] - grp_items[0][0]) < sp * 0.25:
@@ -6020,6 +6237,31 @@ def render_score_handwritten(
                                 scale_length=False,
                                 beam_tip_dx=beam_dx,
                             )
+
+                        # Wave C: Optional short stemlets from beam toward bridged interior rests
+                        if _stemlet_prob > 0.0 and bg_id_draw in beam_group_rests:
+                            for rx_st, ry_st, _rdur_st in beam_group_rests[bg_id_draw]:
+                                if x0 < rx_st < x1 and float(np_rng.random()) < _stemlet_prob:
+                                    t_rst = float(np.clip((rx_st - x0) / dx_span, 0.02, 0.98))
+                                    by_rst = _beam_y(t_rst)
+                                    avail_rst = abs(ry_st - by_rst) - sp * 0.72
+                                    slen_rst = min(max(sp * 0.45, avail_rst), sp * float(np_rng.uniform(0.65, 1.05)))
+                                    if slen_rst >= sp * 0.35:
+                                        glyph_variants.draw_stem_and_flag(
+                                            canvas=canvas,
+                                            x=rx_st,
+                                            y0=by_rst + sdir * slen_rst,
+                                            y1=by_rst,
+                                            sp=sp,
+                                            flags=0,
+                                            stem_up=(sdir == 1),
+                                            color_rgb=ink_rgb,
+                                            style=style,
+                                            rng=np_rng,
+                                            beamed=True,
+                                            scale_length=False,
+                                            beam_tip_dx=beam_dx,
+                                        )
 
                         beam_draw_style = dict(style)
                         beam_draw_style["sub_beam_thinning"] = sub_beam_thin
@@ -6178,9 +6420,10 @@ def render_score_handwritten(
                         tx0, ty0, tx1, ty1, above = _compute_tuplet_bracket_geometry(t_items, sp, np_rng)
                         t_num = t_items[0][3]
                         t_normal = t_items[0][5] if len(t_items[0]) > 5 else None
+                        t_fully_beamed = all(len(it) > 6 and bool(it[6]) for it in t_items)
                         _draw_tuplet_bracket(
                             canvas, stroke_engine, glyph_variants, tx0, ty0, tx1, ty1, t_num, above, sp, ink_rgb, style, np_rng,
-                            normal_num=t_normal,
+                            normal_num=t_normal, is_beamed=t_fully_beamed,
                         )
 
                     # Dynamics (push clear of low/high local rendered notes so dyn_* never collides with C4/ledger notes)
@@ -6391,6 +6634,38 @@ def render_score_handwritten(
 
             # Draw Ties & Slurs for this staff within this system
             m_lo, m_hi = sys_lay.measure_start, sys_lay.measure_end
+            _chord_tie_mode = str(style.get("chord_tie_direction_mode", "outer_opposing") or "outer_opposing")
+            _tie_start_steps: Dict[Tuple[int, int], List[int]] = {}
+            _tie_end_steps: Dict[Tuple[int, int], List[int]] = {}
+            for _tsp in part.ties:
+                _sk = (_tsp.start_measure, _tsp.start_event_idx)
+                _tie_start_steps.setdefault(_sk, []).append(int(_tsp.start_step))
+                _ek = (_tsp.end_measure, _tsp.end_event_idx)
+                _tie_end_steps.setdefault(_ek, []).append(int(_tsp.end_step))
+            for _k_ts in _tie_start_steps:
+                _tie_start_steps[_k_ts] = sorted(set(_tie_start_steps[_k_ts]))
+            for _k_te in _tie_end_steps:
+                _tie_end_steps[_k_te] = sorted(set(_tie_end_steps[_k_te]))
+
+            def _resolve_tie_arch_dir(sp_obj: Any, default_dir: int, use_end: bool = False) -> int:
+                if _chord_tie_mode == "uniform_stem_opp":
+                    return default_dir
+                if use_end:
+                    c_steps = _tie_end_steps.get((sp_obj.end_measure, sp_obj.end_event_idx))
+                    step_val = int(sp_obj.end_step)
+                else:
+                    c_steps = _tie_start_steps.get((sp_obj.start_measure, sp_obj.start_event_idx))
+                    step_val = int(sp_obj.start_step)
+                if not c_steps or len(c_steps) < 2 or step_val not in c_steps:
+                    return default_dir
+                pos = c_steps.index(step_val)
+                mid = 0.5 * (len(c_steps) - 1)
+                if pos > mid:
+                    return -1  # Upper chord tie arches upward
+                if pos < mid:
+                    return 1   # Lower chord tie arches downward
+                return default_dir
+
             for span in part.ties + part.slurs:
                 is_tie = span.kind == "tie"
                 s_in = m_lo <= span.start_measure < m_hi
@@ -6408,6 +6683,7 @@ def render_score_handwritten(
                     ex, emap, edir, emin_y, emax_y = p_end
                     arch_dir = 1 if sdir == 1 else -1
                     if is_tie:
+                        arch_dir = _resolve_tie_arch_dir(span, arch_dir, use_end=False)
                         sy = smap.get(span.start_step, y_mid(sx)) + arch_dir * sp * 0.42
                         ey = emap.get(span.end_step, y_mid(ex)) + arch_dir * sp * 0.42
                         sx += sp * 0.42
@@ -6422,6 +6698,8 @@ def render_score_handwritten(
                     # Crosses right system edge: draw outgoing half-arc
                     sx, smap, sdir, smin_y, smax_y = p_start
                     arch_dir = 1 if sdir == 1 else -1
+                    if is_tie:
+                        arch_dir = _resolve_tie_arch_dir(span, arch_dir, use_end=False)
                     sy = smap.get(span.start_step, y_mid(sx)) + arch_dir * sp * 0.45
                     _draw_slur_or_tie(
                         canvas, stroke_engine, sx + sp * 0.35, sy, sys_lay.x_right, sy, arch_dir, sp, ink_rgb, style, np_rng, is_tie=is_tie
@@ -6430,6 +6708,8 @@ def render_score_handwritten(
                     # Crosses left system edge: draw incoming half-arc
                     ex, emap, edir, emin_y, emax_y = p_end
                     arch_dir = 1 if edir == 1 else -1
+                    if is_tie:
+                        arch_dir = _resolve_tie_arch_dir(span, arch_dir, use_end=True)
                     ey = emap.get(span.end_step, y_mid(ex)) + arch_dir * sp * 0.45
                     _draw_slur_or_tie(
                         canvas, stroke_engine, sys_lay.x_left + sp * 2.6, ey, ex - sp * 0.35, ey, arch_dir, sp, ink_rgb, style, np_rng, is_tie=is_tie
