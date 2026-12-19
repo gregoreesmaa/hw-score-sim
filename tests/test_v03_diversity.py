@@ -48,7 +48,7 @@ class TestExpressiveGlyphs(unittest.TestCase):
     def test_88_archetypes_registered(self) -> None:
         total = sum(len(v) for v in expressive_glyphs.EXPRESSIVE_REGISTRIES.values())
         self.assertEqual(len(expressive_glyphs.EXPRESSIVE_REGISTRIES), 13)
-        self.assertEqual(total, 88)
+        self.assertEqual(total, 92)
 
     def test_resolve_expressive_explicit_override_and_determinism(self) -> None:
         st = styles.get_style("hero_vivaldi_turin_concerto_rush")

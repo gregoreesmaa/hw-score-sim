@@ -52,6 +52,7 @@ NEW_QUARTER_REST_ARCHETYPES: Tuple[str, ...] = (
     "hairline_needle_s",
     "open_double_loop_r",
     "pinprick_minimal_v",
+    "crossed_z_copyist",
 )
 
 FLAGGED_REST_ARCHETYPES: Tuple[str, ...] = (
@@ -61,6 +62,8 @@ FLAGGED_REST_ARCHETYPES: Tuple[str, ...] = (
     "baroque_curved_flag",
     "detached_dot_tick",
     "heavy_marker_7",
+    "continuous_cursive_ribbon",
+    "upright_vertical_77",
 )
 
 BAR_REST_ARCHETYPES: Tuple[str, ...] = (
@@ -70,6 +73,8 @@ BAR_REST_ARCHETYPES: Tuple[str, ...] = (
     "hollow_box_sketch",
     "slanted_wedge_bar",
     "double_pass_scribble_bar",
+    "vertical_hanging_tick",
+    "compact_square_blot",
 )
 
 ALL_NEW_PAUSE_ARCHETYPES: Tuple[str, ...] = (
@@ -96,20 +101,25 @@ PAUSE_ARCHETYPE_DESCRIPTIONS: Dict[str, str] = {
     "hairline_needle_s": "Ultra-slim 0.25mm needle-thin S-curve",
     "open_double_loop_r": "Baroque ornate double-looped figure",
     "pinprick_minimal_v": "Microscopic V-tick shorthand",
-    # 6 flagged rests
+    "crossed_z_copyist": "European/studio copyist Z quarter rest with horizontal crossbar",
+    # 8 flagged rests
     "classic_dot_slash": "Standard bulb + diagonal stem",
     "hurried_7_stroke": "Rapid single-stroke figure-7 without bulb",
     "open_loop_bulb": "Open circular loop + sweeping diagonal tail",
     "baroque_curved_flag": "Calligraphic curved S-stem with broad-nib flag",
     "detached_dot_tick": "Tiny separate dot floating left of thin slash",
     "heavy_marker_7": "Bold thick chisel-marker 7",
-    # 6 bar rests & fermatas
+    "continuous_cursive_ribbon": "Single continuous pen-down cursive ribbon sweeping through all hooks",
+    "upright_vertical_77": "Upright vertical stem with crisp stacked horizontal 7-flags",
+    # 8 bar rests & fermatas
     "crisp_engraved_block": "Tidy rectangular hanging/sitting bar",
     "thick_ink_smudge_bar": "Heavy rounded ink-blotted bar",
     "hurried_horizontal_dash": "Quick thin horizontal pen-slash",
     "hollow_box_sketch": "Outlined hollow/half-filled sketch rectangle",
     "slanted_wedge_bar": "Angled calligraphic wedge bar",
     "double_pass_scribble_bar": "Back-and-forth scribbled bar rest",
+    "vertical_hanging_tick": "Short stubby vertical pen-tick hanging from or sitting on line",
+    "compact_square_blot": "Compact nearly-square inked blot bar rest",
 }
 
 
@@ -680,6 +690,27 @@ def _draw_quarter_rest_variant(
         draw_calligraphic_polyline(canvas, pts, color_rgb, max(0.75, base_w * 0.72), st, kind="rest")
         return
 
+    if archetype == "crossed_z_copyist":
+        # Studio/European copyist crisp Z quarter rest with a horizontal crossbar through the middle.
+        z_ctrl = np.array([
+            [-0.46, -1.10],
+            [0.48, -1.12],
+            [-0.48, 1.08],
+            [0.50, 1.06],
+        ], dtype=np.float64)
+        bar_ctrl = np.array([
+            [-0.42, -0.02],
+            [0.44, -0.04],
+        ], dtype=np.float64)
+        pts = _transform_local(
+            np.vstack((z_ctrl, bar_ctrl)), cx, cy, sp, rng, style,
+            jitter_sp=0.045, scale_x_range=(0.92, 1.10), scale_y_range=(0.92, 1.10),
+        )
+        st = _local_style(style, nib_angle_deg=30.0, nib_min_ratio=0.48, taper_start=0.06, taper_end=0.08)
+        draw_calligraphic_polyline(canvas, pts[:4], color_rgb, base_w * 1.18, st, kind="rest")
+        draw_calligraphic_polyline(canvas, pts[4:], color_rgb, base_w * 0.96, st, kind="rest")
+        return
+
     raise ValueError(f"Unknown quarter rest archetype: {archetype!r}")
 
 
@@ -826,6 +857,36 @@ def _draw_flagged_rest_variant(
             draw_calligraphic_polyline(canvas, np.vstack((bar_left, attach)), color_rgb, base_w * 1.85, st, kind="rest")
         return
 
+    if archetype == "continuous_cursive_ribbon":
+        # Single continuous pen-down cursive ribbon looping through all hooks into a sweeping tail.
+        ribbon_ctrl: List[np.ndarray] = []
+        for k in range(n_hooks):
+            frac = 0.06 + k * hook_stride
+            attach = stem_top * (1.0 - frac) + stem_bot * frac
+            left_tip = attach + np.array([-(0.62 + rng.uniform(-0.05, 0.07)) * sp, (-0.12 + rng.uniform(-0.04, 0.04)) * sp])
+            dip = 0.5 * (left_tip + attach) + np.array([0.04 * sp, 0.24 * sp])
+            ribbon_ctrl.extend([left_tip, dip, attach])
+        ribbon_ctrl.append(0.5 * (ribbon_ctrl[-1] + stem_bot) + np.array([0.06 * sp, 0.04 * sp]))
+        ribbon_ctrl.append(stem_bot)
+        curve = _eval_catmull_rom(np.asarray(ribbon_ctrl, dtype=np.float64), samples_per_seg=7)
+        st = _local_style(style, nib_angle_deg=26.0, nib_min_ratio=0.35, taper_start=0.14, taper_end=0.24)
+        draw_calligraphic_polyline(canvas, curve, color_rgb, base_w * 1.02, st, kind="rest")
+        return
+
+    if archetype == "upright_vertical_77":
+        # Nearly upright vertical stem with crisp stacked horizontal '7'-style flags (7 / 77 / 777).
+        v_top = np.array([cx + 0.16 * sp + rng.normal(0.0, 0.03 * sp), top_y], dtype=np.float64)
+        v_bot = np.array([v_top[0] - 0.06 * sp + rng.normal(0.0, 0.03 * sp), bot_y], dtype=np.float64)
+        st = _local_style(style, nib_min_ratio=0.70, taper_start=0.06, taper_end=0.10)
+        draw_calligraphic_polyline(canvas, np.vstack((v_top, v_bot)), color_rgb, base_w * 1.08, st, kind="rest")
+        for k in range(n_hooks):
+            frac = 0.04 + k * hook_stride
+            attach = v_top * (1.0 - frac) + v_bot * frac
+            bar_left = attach + np.array([-(0.62 + rng.uniform(-0.05, 0.06)) * sp, float(rng.normal(0.02 * sp, 0.03 * sp))])
+            tick_down = bar_left + np.array([0.08 * sp, 0.18 * sp])
+            draw_calligraphic_polyline(canvas, np.vstack((tick_down, bar_left, attach)), color_rgb, base_w * 1.02, st, kind="rest")
+        return
+
     raise ValueError(f"Unknown flagged rest archetype: {archetype!r}")
 
 
@@ -941,6 +1002,36 @@ def _draw_fermata_variant(
             [fx + 0.14 * sp, fy + 0.08 * sp],
         ]) + rng.normal(0.0, 0.03 * sp, size=(4, 2))
         draw_calligraphic_polyline(canvas, dot_z, color_rgb, base_w * 0.80, style, kind="rest")
+        return
+
+    if archetype == "vertical_hanging_tick":
+        # Narrow tall pointed arch + short vertical tick dot.
+        rx = sp * float(rng.uniform(0.76, 0.90))
+        ry = sp * float(rng.uniform(0.84, 0.98))
+        p0 = np.array([fx - rx, fy + 0.16 * sp])
+        p1 = np.array([fx, fy - ry * 1.12])
+        p2 = np.array([fx + rx, fy + 0.16 * sp])
+        arch = _eval_quad(p0, p1, p2, n=14)
+        st = _local_style(style, nib_min_ratio=0.58, taper_start=0.16, taper_end=0.16)
+        draw_calligraphic_polyline(canvas, arch, color_rgb, base_w * 1.05, st, kind="rest")
+        vtick = np.array([[fx, fy - 0.24 * sp], [fx, fy + 0.12 * sp]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, vtick, color_rgb, base_w * 1.10, st, kind="rest")
+        return
+
+    if archetype == "compact_square_blot":
+        # Compact squared-off arch + compact square blot dot.
+        rx = sp * float(rng.uniform(0.82, 0.94))
+        ry = sp * float(rng.uniform(0.64, 0.76))
+        arch = np.array([
+            [fx - rx, fy + 0.16 * sp],
+            [fx - rx * 0.86, fy - ry],
+            [fx + rx * 0.86, fy - ry],
+            [fx + rx, fy + 0.16 * sp],
+        ], dtype=np.float64) + rng.normal(0.0, 0.025 * sp, size=(4, 2))
+        st = _local_style(style, nib_min_ratio=0.78, ink_pooling=0.45)
+        draw_calligraphic_polyline(canvas, arch, color_rgb, base_w * 1.45, st, kind="rest")
+        r = max(1.5, sp * float(rng.uniform(0.20, 0.25)))
+        draw_filled_blob(canvas, fx, fy - 0.04 * sp, r, r, 0.0, color_rgb, st, hollow=False)
         return
 
     raise ValueError(f"Unknown fermata/bar archetype: {archetype!r}")
@@ -1085,6 +1176,38 @@ def _draw_bar_rest_variant(
         ctrl += rng.normal(0.0, 0.03 * sp, size=ctrl.shape)
         st = _local_style(style, nib_min_ratio=0.68, taper_start=0.08, taper_end=0.14)
         draw_calligraphic_polyline(canvas, ctrl, color_rgb, max(0.95, sp * 0.16), st, kind="rest")
+        return
+
+    if archetype == "vertical_hanging_tick":
+        # Short stubby vertical pen-tick hanging down from (whole) or sticking up from (half) the line.
+        h = sp * float(rng.uniform(0.46, 0.60))
+        y_line = cy + float(rng.normal(0.0, 0.02 * sp))
+        y_tip = y_line + sign * h
+        tilt_dx = float(rng.normal(0.0, 0.06 * sp))
+        pts = np.array([
+            [xc - tilt_dx * 0.3, y_line],
+            [xc + tilt_dx, y_tip],
+        ], dtype=np.float64)
+        st = _local_style(style, nib_min_ratio=0.72, taper_start=0.06, taper_end=0.14)
+        draw_calligraphic_polyline(canvas, pts, color_rgb, max(1.4, sp * 0.28), st, kind="rest")
+        return
+
+    if archetype == "compact_square_blot":
+        # Compact nearly-square inked blot hanging below or sitting above the staff line.
+        w = sp * float(rng.uniform(0.46, 0.58))
+        h = sp * float(rng.uniform(0.42, 0.50))
+        st = _local_style(
+            style,
+            nib_min_ratio=0.88,
+            ink_pooling=0.52,
+            taper_start=0.02,
+            taper_end=0.02,
+        )
+        strip_w = h / 2.0
+        for frac in (-0.28, 0.0, 0.28):
+            yy = yc + frac * h
+            pts = np.array([[xc - 0.5 * w, yy], [xc + 0.5 * w, yy]], dtype=np.float64)
+            draw_calligraphic_polyline(canvas, pts, color_rgb, strip_w, st, kind="beam")
         return
 
     raise ValueError(f"Unknown bar rest archetype: {archetype!r}")

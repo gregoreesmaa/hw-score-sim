@@ -53,6 +53,9 @@ CLEF_ARCHETYPES: Tuple[str, ...] = (
     "calligraphic_broad_nib",
     "tremor_shaky_clef",
     "backslant_lefty_clef",
+    "historical_h_c_clef",
+    "closed_loop_bass",
+    "vertical_slash_bass",
 )
 
 KEYSIG_ARCHETYPES: Tuple[str, ...] = (
@@ -542,6 +545,12 @@ def _clef_style_params(archetype: str, style: dict) -> Tuple[dict, dict]:
     elif archetype == "backslant_lefty_clef":
         cfg.update(sx=1.02, sy=1.02, slant=-20.0, w_mult=1.06, jitter=0.04)
         local["nib_angle_deg"] = -36.0
+    elif archetype == "historical_h_c_clef":
+        cfg.update(sx=1.02, sy=1.04, slant=2.0, w_mult=1.10, jitter=0.035)
+    elif archetype == "closed_loop_bass":
+        cfg.update(sx=1.04, sy=1.02, slant=3.0, w_mult=1.08, jitter=0.035)
+    elif archetype == "vertical_slash_bass":
+        cfg.update(sx=0.96, sy=1.06, slant=6.0, w_mult=1.12, jitter=0.04)
     return local, cfg
 
 
@@ -893,6 +902,25 @@ def _draw_f_clef_arch(
         ], dtype=np.float64)
         _emit(body, 1.15, smooth=False)
 
+    elif archetype == "closed_loop_bass":
+        # Cursive bass clef whose upper head forms a distinct closed loop before sweeping down into the tail.
+        loop_head = np.array([
+            [-0.44, -0.08], [-0.56, -0.68], [-0.08, -0.96], [0.36, -0.62],
+            [0.22, -0.02], [-0.36, 0.08], [-0.44, -0.08],
+        ], dtype=np.float64)
+        tail = np.array([
+            [0.34, -0.64], [0.64, 0.05], [0.24, 1.05], [-0.62, 2.02],
+        ], dtype=np.float64)
+        _emit(loop_head, 1.06)
+        _emit(tail, 1.16)
+
+    elif archetype == "vertical_slash_bass":
+        # Rapid orchestral/jazz bass clef: near-vertical downward slash with crisp top hook + dots.
+        slash = np.array([
+            [-0.26, -0.82], [0.14, -1.02], [-0.04, 0.35], [-0.36, 1.92],
+        ], dtype=np.float64)
+        _emit(slash, 1.24, smooth=False)
+
     else:
         body = np.array([
             [-0.48, -0.05],
@@ -964,6 +992,18 @@ def _draw_c_clef_arch(
         path = _eval_catmull_rom(pts, 8) if (use_smooth and len(pts) >= 3) else pts
         draw_calligraphic_polyline(canvas, path, color_rgb, base_w * width_mult, local_style, kind="clef")
         return pts
+
+    if archetype == "historical_h_c_clef":
+        # Authentic 18c-19c historical 'H' / '|=|' C-clef: twin vertical posts bridged by two horizontal crossbars.
+        left_post = np.array([[-0.58, -1.85], [-0.58, 1.85]], dtype=np.float64)
+        right_post = np.array([[0.52, -1.85], [0.52, 1.85]], dtype=np.float64)
+        cross_top = np.array([[-0.56, -0.44], [0.50, -0.44]], dtype=np.float64)
+        cross_bot = np.array([[-0.56, 0.44], [0.50, 0.44]], dtype=np.float64)
+        _emit(left_post, 1.55, smooth=False)
+        _emit(right_post, 1.25, smooth=False)
+        _emit(cross_top, 1.18, smooth=False)
+        _emit(cross_bot, 1.18, smooth=False)
+        return
 
     if archetype == "bracket_c_clef":
         # Square architectural `[` outer bar + angular `>` central pointer.
@@ -1132,14 +1172,63 @@ def _draw_percussion_clef_arch(
     cfg: dict,
     rng: np.random.Generator,
 ) -> None:
-    """Draw a hand-drawn neutral percussion clef ('clef-p-2'): two vertical parallel bars."""
+    """Draw a hand-drawn neutral percussion clef ('clef-p-2').
+
+    Supports ``percussion_clef_style`` in ``{"double_bar", "hollow_box", "double_slash", "heavy_block"}``.
+    """
     sx = float(cfg.get("sx", 1.0))
     sy = float(cfg.get("sy", 1.0))
     slant = float(cfg.get("slant", 0.0))
     w_mult = float(cfg.get("w_mult", 1.0))
+    pstyle = str(local_style.get("percussion_clef_style") or "double_bar").strip().lower()
+    half_h = 1.02 * sy
+
+    if pstyle == "hollow_box":
+        half_w = 0.46 * sx
+        box_w = max(1.2, sp * 0.20 * w_mult)
+        ctrl = np.array(
+            [
+                [-half_w, -half_h],
+                [half_w, -half_h],
+                [half_w, half_h],
+                [-half_w, half_h],
+                [-half_w, -half_h],
+            ],
+            dtype=np.float64,
+        )
+        pts = _transform_pts(ctrl, cx, cy, sp, rng, sx=1.0, sy=1.0, slant_deg=slant, jitter_sp=0.02)
+        draw_calligraphic_polyline(canvas, pts, color_rgb, box_w, local_style, kind="clef")
+        return
+
+    if pstyle == "double_slash":
+        slash_w = max(1.5, sp * 0.26 * w_mult)
+        for ox in (-0.28 * sx, 0.28 * sx):
+            ctrl = np.array(
+                [
+                    [ox - 0.30 * sx, half_h * 0.92],
+                    [ox, 0.0],
+                    [ox + 0.30 * sx, -half_h * 0.92],
+                ],
+                dtype=np.float64,
+            )
+            pts = _transform_pts(ctrl, cx, cy, sp, rng, sx=1.0, sy=1.0, slant_deg=slant, jitter_sp=0.02)
+            draw_calligraphic_polyline(canvas, pts, color_rgb, slash_w, local_style, kind="clef")
+        return
+
+    if pstyle == "heavy_block":
+        block_w = max(3.0, sp * 0.78 * w_mult)
+        st_b = dict(local_style)
+        st_b["taper_start"] = 0.0
+        st_b["taper_end"] = 0.0
+        st_b["nib_min_ratio"] = max(float(local_style.get("nib_min_ratio", 0.35)), 0.92)
+        ctrl = np.array([[0.0, -half_h * 0.96], [0.0, half_h * 0.96]], dtype=np.float64)
+        pts = _transform_pts(ctrl, cx, cy, sp, rng, sx=1.0, sy=1.0, slant_deg=slant, jitter_sp=0.015)
+        draw_calligraphic_polyline(canvas, pts, color_rgb, block_w, st_b, kind="clef")
+        return
+
+    # Default: "double_bar"
     bar_w = max(1.8, sp * 0.34 * w_mult)
     half_gap = 0.34 * sx
-    half_h = 1.02 * sy
     for side in (-1.0, 1.0):
         bx = side * half_gap + float(rng.uniform(-0.03, 0.03))
         top_y = -half_h + float(rng.uniform(-0.05, 0.05))
@@ -1318,7 +1407,12 @@ def draw_clef_variant(
                     for st_pts in ss_strokes:
                         draw_calligraphic_polyline(canvas, st_pts, ink, w_clef, local_style, kind="clef")
                     if octave_shift != 0:
-                        y8 = y_draw + (sp * 2.95 * cfg["sy"] if octave_shift < 0 else -sp * 3.95 * cfg["sy"])
+                        if sign == "G":
+                            y8 = y_draw + (sp * 2.95 * cfg["sy"] if octave_shift < 0 else -sp * 3.95 * cfg["sy"])
+                        else:
+                            # F-clef and C-clef stay within the 5-line staff (y_center ± 2*sp);
+                            # place 8va/15ma cleanly above line 5 (-2.85*sp) and 8vb/15mb cleanly below line 1 (+2.85*sp).
+                            y8 = y_center + (sp * 2.85 if octave_shift < 0 else -sp * 2.85)
                         if abs(octave_shift) >= 2:
                             _draw_small_octave_15(canvas, x, y8, sp, ink, local_style, cfg, rng)
                         else:
@@ -1343,8 +1437,13 @@ def draw_clef_variant(
 
     if octave_shift != 0:
         # Place 8va/15ma cleanly ABOVE G-clef top finial (-3.95*sp) so it never embeds inside the finial;
-        # place 8vb/15mb cleanly BELOW clef (+2.95*sp).
-        y8 = y_draw + (sp * 2.95 * cfg["sy"] if octave_shift < 0 else -sp * 3.95 * cfg["sy"])
+        # place 8vb/15mb cleanly BELOW G-clef (+2.95*sp).
+        # For F-clef / C-clef (which stay within y_center ± 2*sp), place 8va/15ma cleanly above line 5
+        # (-2.85*sp) and 8vb/15mb cleanly below line 1 (+2.85*sp) so F-4-8va never floats into the upper staff.
+        if sign == "G":
+            y8 = y_draw + (sp * 2.95 * cfg["sy"] if octave_shift < 0 else -sp * 3.95 * cfg["sy"])
+        else:
+            y8 = y_center + (sp * 2.85 if octave_shift < 0 else -sp * 2.85)
         if abs(octave_shift) >= 2:
             _draw_small_octave_15(canvas, x, y8, sp, ink, local_style, cfg, rng)
         else:
@@ -1514,11 +1613,31 @@ def draw_accidental_variant(
         return _transform_pts(arr, x, y, sp, rng, sx=sx, sy=sy, slant_deg=slant, jitter_sp=jit * _acc_jit_boost)
 
     if kind == "double_sharp":
-        r = 0.46
+        ds_style = str(local_style.get("double_sharp_style") or "classic_blobs").strip().lower()
+        if ds_style == "double_hash":
+            dx = sp * 0.34 * sx
+            draw_accidental_variant(canvas, x - dx, y, sp * 0.86, "sharp", arch, style, rng, color_rgb=ink)
+            draw_accidental_variant(canvas, x + dx, y, sp * 0.86, "sharp", arch, style, rng, color_rgb=ink)
+            return
+        r = 0.50 if ds_style == "bare_x" else 0.46
         s1 = _xform(np.array([[-r, -r], [r, r]], dtype=np.float64))
         s2 = _xform(np.array([[-r, r], [r, -r]], dtype=np.float64))
-        _emit_acc_stroke(canvas, s1, ink, base_w * 1.10, local_style, cfg, sp, rng)
-        _emit_acc_stroke(canvas, s2, ink, base_w * 1.10, local_style, cfg, sp, rng)
+        w_mult_x = 1.24 if ds_style == "bare_x" else 1.10
+        _emit_acc_stroke(canvas, s1, ink, base_w * w_mult_x, local_style, cfg, sp, rng)
+        _emit_acc_stroke(canvas, s2, ink, base_w * w_mult_x, local_style, cfg, sp, rng)
+        if ds_style == "bare_x":
+            return
+        if ds_style == "serif_cross":
+            serif_w = 0.22
+            for cy_s in (-r, r):
+                for cx_s in (-r, r):
+                    bar = _xform(
+                        np.array([[cx_s - serif_w * 0.55, cy_s], [cx_s + serif_w * 0.55, cy_s]], dtype=np.float64),
+                        jit=0.015,
+                    )
+                    _emit_acc_stroke(canvas, bar, ink, base_w * 0.92, local_style, cfg, sp, rng)
+            return
+        # Default: "classic_blobs"
         dr = max(0.9, sp * 0.14 * min(sx, sy) * (1.2 if cfg["w_mult"] > 1.3 else 1.0))
         for cx_s in (-r * 0.85, r * 0.85):
             for cy_s in (-r * 0.85, r * 0.85):
@@ -1527,12 +1646,29 @@ def draw_accidental_variant(
         return
 
     if kind == "double_flat":
-        dx = sp * 0.34 * sx
+        if local_style.get("double_flat_kerning_sp") is not None:
+            kern = float(np.clip(float(local_style["double_flat_kerning_sp"]), 0.18, 0.44))
+        else:
+            kern = 0.34
+        dx = sp * kern * sx
         draw_accidental_variant(canvas, x - dx, y, sp * 0.96, "flat", arch, style, rng, color_rgb=ink)
         draw_accidental_variant(canvas, x + dx * 0.72, y, sp * 0.96, "flat", arch, style, rng, color_rgb=ink)
         return
 
+    micro_style = str(local_style.get("microtone_style") or "stein_zimmermann").strip().lower()
+
     if kind == "quarter_sharp":
+        if micro_style == "arrowed":
+            # Arrowed quarter-sharp: crisp sharp-like stem + crossbars + upward arrowhead at top
+            v1 = _xform(np.array([[0.0, -1.48], [0.0, 1.18]], dtype=np.float64))
+            h1 = _xform(np.array([[-0.44, -0.18], [0.44, -0.42]], dtype=np.float64))
+            h2 = _xform(np.array([[-0.44, 0.42], [0.44, 0.18]], dtype=np.float64))
+            arr = _xform(np.array([[-0.26, -1.16], [0.0, -1.56], [0.26, -1.16]], dtype=np.float64))
+            _emit_acc_stroke(canvas, v1, ink, base_w * 0.96, local_style, cfg, sp, rng)
+            _emit_acc_stroke(canvas, h1, ink, base_w * 1.38, local_style, cfg, sp, rng)
+            _emit_acc_stroke(canvas, h2, ink, base_w * 1.38, local_style, cfg, sp, rng)
+            _emit_acc_stroke(canvas, arr, ink, base_w * 1.05, local_style, cfg, sp, rng)
+            return
         # Stein-Zimmermann half-sharp: single vertical stem + 2 slanted crossbars
         v1 = _xform(np.array([[0.0, -1.24], [0.0, 1.24]], dtype=np.float64))
         h1 = _xform(np.array([[-0.46, -0.18], [0.46, -0.44]], dtype=np.float64))
@@ -1543,6 +1679,14 @@ def draw_accidental_variant(
         return
 
     if kind == "three_quarters_sharp":
+        if micro_style == "arrowed":
+            # Arrowed 3/4-sharp: standard sharp with upward arrow extending above the right stem
+            draw_accidental_variant(canvas, x, y, sp, "sharp", arch, style, rng, color_rgb=ink)
+            ext = _xform(np.array([[0.25, -1.16], [0.25, -1.78]], dtype=np.float64))
+            arr = _xform(np.array([[0.0, -1.46], [0.25, -1.84], [0.50, -1.46]], dtype=np.float64))
+            _emit_acc_stroke(canvas, ext, ink, base_w * 0.94, local_style, cfg, sp, rng)
+            _emit_acc_stroke(canvas, arr, ink, base_w * 1.05, local_style, cfg, sp, rng)
+            return
         # Stein-Zimmermann sesquisharp: 3 parallel vertical stems + 2 slanted crossbars
         for vx in (-0.38, 0.0, 0.38):
             v = _xform(np.array([[vx, -1.24], [vx, 1.24]], dtype=np.float64))
@@ -1554,6 +1698,18 @@ def draw_accidental_variant(
         return
 
     if kind == "quarter_flat":
+        if micro_style == "arrowed":
+            # Arrowed quarter-flat: standard flat with upward arrowhead at top of stem
+            draw_accidental_variant(canvas, x, y, sp, "flat", arch, style, rng, color_rgb=ink)
+            arr = _xform(np.array([[-0.50, -1.48], [-0.24, -1.94], [0.02, -1.48]], dtype=np.float64))
+            _emit_acc_stroke(canvas, arr, ink, base_w * 1.04, local_style, cfg, sp, rng)
+            return
+        if micro_style == "slashed_flat":
+            # European 20c slashed-flat quarter-flat: standard flat with diagonal slash across upper stem
+            draw_accidental_variant(canvas, x, y, sp, "flat", arch, style, rng, color_rgb=ink)
+            slash = _xform(np.array([[-0.58, -0.78], [0.18, -1.32]], dtype=np.float64))
+            _emit_acc_stroke(canvas, slash, ink, base_w * 1.18, local_style, cfg, sp, rng)
+            return
         # Stein-Zimmermann half-flat: reversed (mirrored) flat 'd'-belly on left of stem
         stem = _xform(np.array([[0.18, -1.68], [0.18, 0.62]], dtype=np.float64))
         belly = _eval_cubic(
@@ -1568,6 +1724,20 @@ def draw_accidental_variant(
         return
 
     if kind == "three_quarters_flat":
+        if micro_style == "arrowed":
+            # Arrowed 3/4-flat: standard flat with downward arrow extending below the stem
+            draw_accidental_variant(canvas, x, y, sp, "flat", arch, style, rng, color_rgb=ink)
+            ext = _xform(np.array([[-0.24, 0.56], [-0.24, 1.18]], dtype=np.float64))
+            arr = _xform(np.array([[-0.50, 0.88], [-0.24, 1.24], [0.02, 0.88]], dtype=np.float64))
+            _emit_acc_stroke(canvas, ext, ink, base_w * 0.96, local_style, cfg, sp, rng)
+            _emit_acc_stroke(canvas, arr, ink, base_w * 1.04, local_style, cfg, sp, rng)
+            return
+        if micro_style == "slashed_flat":
+            # Slashed double-flat: slashed flat + standard flat
+            dx = sp * 0.32 * sx
+            draw_accidental_variant(canvas, x - dx, y, sp * 0.96, "quarter_flat", arch, style, rng, color_rgb=ink)
+            draw_accidental_variant(canvas, x + dx * 0.78, y, sp * 0.96, "flat", arch, style, rng, color_rgb=ink)
+            return
         # Stein-Zimmermann sesquiflat: reversed flat (d) + standard flat (b)
         dx = sp * 0.32 * sx
         draw_accidental_variant(canvas, x - dx, y, sp * 0.96, "quarter_flat", arch, style, rng, color_rgb=ink)
@@ -1575,12 +1745,15 @@ def draw_accidental_variant(
         return
 
     if kind == "sharp":
+        has_custom_tilt = local_style.get("sharp_crossbar_tilt_deg") is not None
+        custom_tilt_deg = float(np.clip(float(local_style["sharp_crossbar_tilt_deg"]), -4.0, 22.0)) if has_custom_tilt else 0.0
         if cfg["hurried_x"]:
             # Fast X-crossed hurried sharp
             v1 = _xform(np.array([[-0.38, -1.12], [0.22, 1.14]], dtype=np.float64))
             v2 = _xform(np.array([[0.36, -1.18], [-0.24, 1.08]], dtype=np.float64))
-            h1 = _xform(np.array([[-0.60, -0.18], [0.62, -0.52]], dtype=np.float64))
-            h2 = _xform(np.array([[-0.62, 0.50], [0.60, 0.16]], dtype=np.float64))
+            ht_hx = (2.0 * 0.61 * math.tan(math.radians(custom_tilt_deg))) if has_custom_tilt else 0.34
+            h1 = _xform(np.array([[-0.60, -0.35 + ht_hx * 0.5], [0.62, -0.35 - ht_hx * 0.5]], dtype=np.float64))
+            h2 = _xform(np.array([[-0.62, 0.33 + ht_hx * 0.5], [0.60, 0.33 - ht_hx * 0.5]], dtype=np.float64))
             _emit_acc_stroke(canvas, v1, ink, base_w * 0.96, local_style, cfg, sp, rng)
             _emit_acc_stroke(canvas, v2, ink, base_w * 0.96, local_style, cfg, sp, rng)
             _emit_acc_stroke(canvas, h1, ink, base_w * 1.45, local_style, cfg, sp, rng)
@@ -1602,9 +1775,12 @@ def draw_accidental_variant(
             _emit_acc_stroke(canvas, seg, ink, base_w * 0.92, local_style, cfg, sp, rng)
         w_h = 0.58 if not cfg["open_loop"] else 0.44
         dy_h = 0.36
-        tilt = 0.24 if not cfg["baroque_upright"] else 0.10
+        if has_custom_tilt:
+            tilt = 2.0 * w_h * math.tan(math.radians(custom_tilt_deg))
+        else:
+            tilt = 0.24 if not cfg["baroque_upright"] else 0.10
         for sign in (-1.0, 1.0):
-            h_tilt = tilt + float(rng.normal(0.0, 0.07))
+            h_tilt = tilt + float(rng.normal(0.0, 0.04 if has_custom_tilt else 0.07))
             over_l = float(rng.uniform(-0.08, 0.12))
             over_r = float(rng.uniform(-0.08, 0.12))
             bar = _xform(
@@ -1622,7 +1798,10 @@ def draw_accidental_variant(
         return
 
     if kind == "flat":
-        stem_top = -1.68 if not cfg["baroque_upright"] else -1.85
+        if local_style.get("flat_stem_height_sp") is not None:
+            stem_top = -float(np.clip(float(local_style["flat_stem_height_sp"]), 1.05, 1.95))
+        else:
+            stem_top = -1.68 if not cfg["baroque_upright"] else -1.85
         stem_bot = 0.62
         # 3-point gently bowed vertical stem + optional top entry flick
         stem_bow = float(rng.normal(0.0, 0.065))
@@ -1679,6 +1858,22 @@ def draw_accidental_variant(
             ], dtype=np.float64))
             curve = _eval_cubic(cpts[0], cpts[1], cpts[2], cpts[3], 14) if not cfg["jagged"] else cpts
             _emit_acc_stroke(canvas, curve, ink, base_w * 1.16, local_style, cfg, sp, rng)
+
+        # Wave A-3: optional ink-pooled / filled flat belly (realistic range 0..0.25)
+        belly_fill_p = float(np.clip(local_style.get("flat_belly_fill_prob", 0.0) or 0.0, 0.0, 1.0))
+        if belly_fill_p > 0.0 and float(rng.random()) < belly_fill_p:
+            pt_fill = _xform(np.array([[0.10, 0.08]], dtype=np.float64), jit=0.015)[0]
+            draw_filled_blob(
+                canvas,
+                pt_fill[0],
+                pt_fill[1],
+                max(1.1, sp * 0.26 * sx),
+                max(1.0, sp * 0.22 * sy),
+                slant,
+                ink,
+                local_style,
+                hollow=False,
+            )
         return
 
     # "natural": 4 readable allograph variants
@@ -2039,9 +2234,14 @@ def _draw_repeat_dots_arch(
     ym = 0.5 * (y_top + y_bot)
     r = max(0.85, sp * cfg["dot_r_sp"])
     ac_clef = float(np.clip(local_style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
-    for sign in (-1.0, 1.0):
+    four_p = float(np.clip(local_style.get("repeat_four_dots_prob", 0.0) or 0.0, 0.0, 1.0))
+    if four_p > 0.0 and float(rng.random()) < four_p:
+        y_offsets: Tuple[float, ...] = (-1.5, -0.5, 0.5, 1.5)
+    else:
+        y_offsets = (-0.5, 0.5)
+    for y_off in y_offsets:
         px = dx + float(rng.normal(0.0, 0.025 * sp))
-        py = ym + sign * 0.5 * sp + float(rng.normal(0.0, 0.025 * sp))
+        py = ym + y_off * sp + float(rng.normal(0.0, 0.025 * sp))
         if cfg["dot_style"] == "slash":
             slash = np.array([
                 [px - sp * 0.22, py + sp * 0.20],
@@ -2076,7 +2276,11 @@ def _draw_repeat_barline_wings(
     style: dict,
     rng: np.random.Generator,
 ) -> None:
-    """Draw diagonal serif horns (wings) at top/bottom tips of repeat barlines."""
+    """Draw serif wings at top/bottom tips of repeat barlines.
+
+    Supports ``repeat_wing_style`` in ``{"curved_horn", "square_bracket", "filled_wedge"}``.
+    """
+    wing_mode = str(style.get("repeat_wing_style") or "curved_horn").strip().lower()
     wing_dx = sp * float(rng.uniform(0.68, 0.96))
     wing_dy = sp * float(rng.uniform(0.55, 0.85))
     wing_w = max(1.0, thick_w * float(rng.uniform(0.65, 0.82)))
@@ -2091,31 +2295,73 @@ def _draw_repeat_barline_wings(
         dirs.append(-1.0)
 
     for sgn in dirs:
-        # Top horn curving outward & upward
-        mid_top_x = x + sgn * wing_dx * 0.52 + float(rng.normal(0.0, 0.03 * sp))
-        mid_top_y = y_top - wing_dy * 0.36 + float(rng.normal(0.0, 0.03 * sp))
-        pts_top = np.array(
-            [
-                [x, y_top + 0.04 * sp],
-                [mid_top_x, mid_top_y],
-                [x + sgn * wing_dx, y_top - wing_dy],
-            ],
-            dtype=np.float64,
-        )
-        draw_calligraphic_polyline(canvas, pts_top, ink, wing_w, wing_style, kind="barline")
+        if wing_mode == "square_bracket":
+            sq_style = dict(style)
+            sq_style["taper_start"] = 0.02
+            sq_style["taper_end"] = 0.02
+            pts_top = np.array(
+                [
+                    [x, y_top + 0.04 * sp],
+                    [x, y_top - wing_dy * 0.72],
+                    [x + sgn * wing_dx, y_top - wing_dy * 0.72],
+                ],
+                dtype=np.float64,
+            )
+            pts_bot = np.array(
+                [
+                    [x, y_bot - 0.04 * sp],
+                    [x, y_bot + wing_dy * 0.72],
+                    [x + sgn * wing_dx, y_bot + wing_dy * 0.72],
+                ],
+                dtype=np.float64,
+            )
+            draw_calligraphic_polyline(canvas, pts_top, ink, wing_w * 0.95, sq_style, kind="barline")
+            draw_calligraphic_polyline(canvas, pts_bot, ink, wing_w * 0.95, sq_style, kind="barline")
+        elif wing_mode == "filled_wedge":
+            wedge_style = dict(style)
+            wedge_style["taper_start"] = 0.02
+            wedge_style["taper_end"] = 0.35
+            for y_anchor, vdir in ((y_top, -1.0), (y_bot, 1.0)):
+                tip_pt = np.array([x + sgn * wing_dx * 1.05, y_anchor + vdir * wing_dy * 0.92], dtype=np.float64)
+                base_inner = np.array([x, y_anchor - vdir * 0.06 * sp], dtype=np.float64)
+                base_outer = np.array([x, y_anchor + vdir * 0.36 * sp], dtype=np.float64)
+                base_mid = 0.5 * (base_inner + base_outer)
+                draw_calligraphic_polyline(canvas, np.vstack((base_inner, tip_pt)), ink, wing_w * 0.95, wedge_style, kind="barline")
+                draw_calligraphic_polyline(canvas, np.vstack((base_outer, tip_pt)), ink, wing_w * 0.95, wedge_style, kind="barline")
+                draw_calligraphic_polyline(
+                    canvas,
+                    np.vstack((base_mid, tip_pt)),
+                    ink,
+                    wing_w * 1.45,
+                    wedge_style,
+                    kind="barline",
+                    width_profile=lambda t_arr: 1.25 - 0.90 * t_arr,
+                )
+        else:
+            # Default: "curved_horn"
+            mid_top_x = x + sgn * wing_dx * 0.52 + float(rng.normal(0.0, 0.03 * sp))
+            mid_top_y = y_top - wing_dy * 0.36 + float(rng.normal(0.0, 0.03 * sp))
+            pts_top = np.array(
+                [
+                    [x, y_top + 0.04 * sp],
+                    [mid_top_x, mid_top_y],
+                    [x + sgn * wing_dx, y_top - wing_dy],
+                ],
+                dtype=np.float64,
+            )
+            draw_calligraphic_polyline(canvas, pts_top, ink, wing_w, wing_style, kind="barline")
 
-        # Bottom horn curving outward & downward
-        mid_bot_x = x + sgn * wing_dx * 0.52 + float(rng.normal(0.0, 0.03 * sp))
-        mid_bot_y = y_bot + wing_dy * 0.36 + float(rng.normal(0.0, 0.03 * sp))
-        pts_bot = np.array(
-            [
-                [x, y_bot - 0.04 * sp],
-                [mid_bot_x, mid_bot_y],
-                [x + sgn * wing_dx, y_bot + wing_dy],
-            ],
-            dtype=np.float64,
-        )
-        draw_calligraphic_polyline(canvas, pts_bot, ink, wing_w, wing_style, kind="barline")
+            mid_bot_x = x + sgn * wing_dx * 0.52 + float(rng.normal(0.0, 0.03 * sp))
+            mid_bot_y = y_bot + wing_dy * 0.36 + float(rng.normal(0.0, 0.03 * sp))
+            pts_bot = np.array(
+                [
+                    [x, y_bot - 0.04 * sp],
+                    [mid_bot_x, mid_bot_y],
+                    [x + sgn * wing_dx, y_bot + wing_dy],
+                ],
+                dtype=np.float64,
+            )
+            draw_calligraphic_polyline(canvas, pts_bot, ink, wing_w, wing_style, kind="barline")
 
 
 def draw_barline_variant(
@@ -2169,6 +2415,8 @@ def draw_barline_variant(
             return c_i
         return cfg
 
+    rep_bar_style = str(local_style.get("repeat_bar_style") or "standard").strip().lower()
+
     if kind == "single":
         _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
     elif kind == "double":
@@ -2178,19 +2426,59 @@ def draw_barline_variant(
         _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
         _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, _bar_cfg(), rng)
     elif kind == "repeat_start":
-        _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, _bar_cfg(), rng)
-        _draw_single_bar_stroke(canvas, x + gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
-        _draw_repeat_dots_arch(canvas, x + gap + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        if rep_bar_style == "single_bar":
+            _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, max(thin_w * 1.45, thick_w * 0.72), ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        elif rep_bar_style == "double_thin":
+            _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_single_bar_stroke(canvas, x + gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x + gap + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        elif rep_bar_style == "heavy_center":
+            _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w * 1.45, ink, local_style, _bar_cfg(), rng)
+            _draw_single_bar_stroke(canvas, x + gap * 1.15, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x + gap * 1.15 + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        else:
+            _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, _bar_cfg(), rng)
+            _draw_single_bar_stroke(canvas, x + gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x + gap + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
     elif kind == "repeat_end":
-        _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
-        _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, _bar_cfg(), rng)
-        _draw_repeat_dots_arch(canvas, x - gap - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        if rep_bar_style == "single_bar":
+            _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, max(thin_w * 1.45, thick_w * 0.72), ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        elif rep_bar_style == "double_thin":
+            _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x - gap - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        elif rep_bar_style == "heavy_center":
+            _draw_single_bar_stroke(canvas, x - gap * 1.15, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w * 1.45, ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x - gap * 1.15 - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        else:
+            _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x - gap - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
     elif kind == "repeat_both":
-        _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
-        _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, _bar_cfg(), rng)
-        _draw_single_bar_stroke(canvas, x + gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
-        _draw_repeat_dots_arch(canvas, x - gap - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
-        _draw_repeat_dots_arch(canvas, x + gap + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        if rep_bar_style == "single_bar":
+            _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, max(thin_w * 1.45, thick_w * 0.72), ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+            _draw_repeat_dots_arch(canvas, x + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        elif rep_bar_style == "double_thin":
+            _draw_single_bar_stroke(canvas, x - 0.5 * gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_single_bar_stroke(canvas, x + 0.5 * gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x - 0.5 * gap - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+            _draw_repeat_dots_arch(canvas, x + 0.5 * gap + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        elif rep_bar_style == "heavy_center":
+            _draw_single_bar_stroke(canvas, x - gap * 1.15, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w * 1.45, ink, local_style, _bar_cfg(), rng)
+            _draw_single_bar_stroke(canvas, x + gap * 1.15, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x - gap * 1.15 - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+            _draw_repeat_dots_arch(canvas, x + gap * 1.15 + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+        else:
+            _draw_single_bar_stroke(canvas, x - gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thick_w, ink, local_style, _bar_cfg(), rng)
+            _draw_single_bar_stroke(canvas, x + gap, y_top, y_bot, sp, thin_w, ink, local_style, _bar_cfg(), rng)
+            _draw_repeat_dots_arch(canvas, x - gap - dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
+            _draw_repeat_dots_arch(canvas, x + gap + dot_off, y_top, y_bot, sp, ink, local_style, cfg, rng)
     else:
         _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
 

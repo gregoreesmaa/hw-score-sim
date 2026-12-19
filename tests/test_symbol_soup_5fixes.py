@@ -220,7 +220,7 @@ def test_clef_15ma_15mb_parsing_and_glyph_rendering(tmp_path: Path) -> None:
     cx, yc = 120.0, 160.0
 
     def _render_clef_arr(clef_code: str) -> np.ndarray:
-        c = StrokeCanvas(240, 320, bg_rgb=(1.0, 1.0, 1.0))
+        c = StrokeCanvas(240, 320, bg_rgb=(1.0, 1.0, 1.0), rng=np.random.default_rng(7))
         structural_glyphs.draw_clef_variant(
             c, cx, yc, sp, clef_code, "classic_engraved", st, np.random.default_rng(7), color_rgb=(0.05, 0.05, 0.05)
         )

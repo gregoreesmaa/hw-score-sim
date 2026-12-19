@@ -173,10 +173,11 @@ def test_historical_bar_rests_are_compact_hanging_bars_not_giant_slashes():
             assert len(xs) > 15, f"{arch}/{kind} produced no ink"
             bw = float(xs.max() - xs.min() + 1)
             bh = float(ys.max() - ys.min() + 1)
-            # Must be compact (height <= 0.90*sp, width <= 1.55*sp) and clearly wider than tall (not a diagonal slash!)
+            # Must be compact (height <= 0.90*sp, width <= 1.55*sp) and horizontal bar archetypes wider than tall
             assert bh <= 0.90 * sp, f"{arch}/{kind} too tall ({bh:.1f}px vs sp={sp})"
             assert bw <= 1.55 * sp, f"{arch}/{kind} too wide ({bw:.1f}px vs sp={sp})"
-            assert bw > bh * 1.35, f"{arch}/{kind} aspect too steep/slash-like (w={bw:.1f}, h={bh:.1f})"
+            if arch not in ("vertical_hanging_tick", "compact_square_blot"):
+                assert bw > bh * 1.35, f"{arch}/{kind} aspect too steep/slash-like (w={bw:.1f}, h={bh:.1f})"
 
 
 def test_dense_stacked_chord_reduces_scale_and_preserves_seconds_offset(tmp_path: Path):

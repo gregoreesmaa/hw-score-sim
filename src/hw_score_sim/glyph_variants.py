@@ -71,6 +71,22 @@ EIGHTH_REST_ARCHETYPES: Tuple[str, ...] = (
     "quick_tick_hook",
 )
 
+MEASURE_REPEAT_ARCHETYPES: Tuple[str, ...] = (
+    "classic_percent",
+    "dotless_slash",
+    "hollow_ring_percent",
+    "heavy_jazz_marker",
+    "four_dot_archival",
+    "curved_s_slash",
+)
+
+MREP_NUMERAL_MODES: Tuple[str, ...] = (
+    "always",
+    "unnumbered_2bar",
+    "bracketed_above",
+    "circled_numeral",
+)
+
 NOTEHEAD_ARCHETYPES: Tuple[str, ...] = (
     "oval",
     "slash",
@@ -1129,24 +1145,52 @@ def draw_notehead(
         dk = "whole"
 
     if is_breve and not str(notehead_shape or style.get("notehead_shape") or "").strip():
-        # Breve (double-whole): draw hollow whole notehead flanked by double vertical side-bars (|| o ||)
+        # Breve (double-whole): supports "double_bar_oval" (default), "single_bar_oval", "box_rect"
+        breve_st = str(style.get("breve_style") or "double_bar_oval").strip().lower()
+        if breve_st == "box_rect":
+            size_b = float(rng.uniform(0.94, 1.06)) * float(style.get("notehead_scale", 1.0))
+            rx_b = sp * 0.72 * size_b
+            ry_b = sp * 0.44 * size_b
+            ext_y = sp * 0.62 * size_b
+            top_bar = np.array([[cx - rx_b, cy - ry_b], [cx + rx_b, cy - ry_b]], dtype=np.float64)
+            bot_bar = np.array([[cx - rx_b, cy + ry_b], [cx + rx_b, cy + ry_b]], dtype=np.float64)
+            left_bar = np.array([[cx - rx_b, cy - ext_y], [cx - rx_b, cy + ext_y]], dtype=np.float64)
+            right_bar = np.array([[cx + rx_b, cy - ext_y], [cx + rx_b, cy + ext_y]], dtype=np.float64)
+            local_b = dict(style)
+            local_b["taper_start"] = 0.02
+            local_b["taper_end"] = 0.02
+            draw_calligraphic_polyline(canvas, top_bar, color_rgb, max(1.3, sp * 0.22 * size_b), local_b, kind="hollow_notehead")
+            draw_calligraphic_polyline(canvas, bot_bar, color_rgb, max(1.3, sp * 0.22 * size_b), local_b, kind="hollow_notehead")
+            draw_calligraphic_polyline(canvas, left_bar, color_rgb, max(0.9, sp * 0.14 * size_b), local_b, kind="stem")
+            draw_calligraphic_polyline(canvas, right_bar, color_rgb, max(0.9, sp * 0.14 * size_b), local_b, kind="stem")
+            _enforce_hollow_counter_contrast(canvas, cx, cy, rx_b * 0.78, ry_b * 0.72, 0.0)
+            return
         draw_notehead(canvas, "whole", cx, cy, sp, color_rgb, style, rng, notehead_shape=None)
-        bar_w = max(0.9, sp * 0.14)
-        bar_hh = sp * 0.62
-        for side in (-1.0, 1.0):
-            for bx_off in (0.76, 0.96):
-                bx = cx + side * sp * bx_off
+        if breve_st == "single_bar_oval":
+            bar_w = max(1.0, sp * 0.16)
+            bar_hh = sp * 0.68
+            for side in (-1.0, 1.0):
+                bx = cx + side * sp * 0.80
                 pts = np.array([[bx, cy - bar_hh], [bx, cy + bar_hh]], dtype=np.float64)
                 draw_calligraphic_polyline(canvas, pts, color_rgb, bar_w, style, kind="stem")
+        else:
+            bar_w = max(0.9, sp * 0.14)
+            bar_hh = sp * 0.62
+            for side in (-1.0, 1.0):
+                for bx_off in (0.76, 0.96):
+                    bx = cx + side * sp * bx_off
+                    pts = np.array([[bx, cy - bar_hh], [bx, cy + bar_hh]], dtype=np.float64)
+                    draw_calligraphic_polyline(canvas, pts, color_rgb, bar_w, style, kind="stem")
         return
 
     nh_shape_norm = str(notehead_shape or style.get("notehead_shape") or "").strip().lower()
     if nh_shape_norm in ("x", "nh-x", "cross", "circle-x", "nh-circle-x", "circled-x"):
         size_j_x = float(rng.uniform(0.92, 1.08)) * float(style.get("notehead_scale", 1.0))
+        x_asp = float(np.clip(style.get("x_head_aspect", 1.0) or 1.0, 0.65, 1.35))
         ox_x = float(rng.normal(0.0, 0.025 * sp))
         oy_x = float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
         nx_x, ny_x = cx + ox_x, cy + oy_x
-        rx_x = sp * 0.54 * size_j_x
+        rx_x = sp * 0.54 * size_j_x * x_asp
         ry_x = sp * 0.46 * size_j_x
         lw_x = max(1.0, sp * 0.19 * size_j_x)
         diag1 = np.array(
@@ -1161,7 +1205,7 @@ def draw_notehead(
         draw_calligraphic_polyline(canvas, diag2, color_rgb, lw_x, style, kind="notehead_x")
         if nh_shape_norm in ("circle-x", "nh-circle-x", "circled-x"):
             th = np.linspace(0.0, 2.0 * math.pi, 22)
-            rx_c = sp * 0.68 * size_j_x
+            rx_c = max(sp * 0.68 * size_j_x * (0.5 + 0.5 * x_asp), rx_x * 1.22)
             ry_c = sp * 0.58 * size_j_x
             circ = np.column_stack((nx_x + rx_c * np.cos(th), ny_x + ry_c * np.sin(th)))
             circ += rng.normal(0.0, sp * 0.02, size=circ.shape)
@@ -1171,14 +1215,65 @@ def draw_notehead(
         return
 
     if nh_shape_norm in ("slash", "nh-slash"):
-        # Bold diagonal parallelogram rhythmic slash (~1.0-1.2 sp wide, ~1.7-1.8 sp tall):
-        # filled for quarter/shorter, bold hollow parallelogram for half/whole.
+        # Bold diagonal rhythmic slash (~1.0-1.2 sp wide, ~1.7-1.8 sp tall):
+        # supports slash_style in {"parallelogram" (default), "single_chisel", "thin_hollow"}.
+        slash_st = str(style.get("slash_style") or "parallelogram").strip().lower()
         size_s = float(rng.uniform(0.94, 1.08)) * float(style.get("notehead_scale", 1.0))
         nx_s = cx + float(rng.normal(0.0, 0.025 * sp))
         ny_s = cy + float(np.clip(rng.normal(0.0, 0.020 * sp), -0.025 * sp, 0.025 * sp))
         h_half = sp * 0.88 * size_s
         ang_rad = math.radians(float(rng.normal(60.0, 2.5)))
         dx_slant = h_half / max(0.6, math.tan(ang_rad))
+        local_s = dict(style)
+        local_s["taper_start"] = 0.03
+        local_s["taper_end"] = 0.03
+        local_s["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.90)
+
+        if slash_st == "single_chisel":
+            local_s["taper_start"] = 0.0
+            local_s["taper_end"] = 0.0
+            if dk in ("half", "whole"):
+                # Open twin-edge chisel rails with bold horizontal caps
+                w_ch = sp * 0.34 * size_s
+                r1 = np.array([[nx_s - w_ch - dx_slant, ny_s + h_half], [nx_s - w_ch + dx_slant, ny_s - h_half]], dtype=np.float64)
+                r2 = np.array([[nx_s + w_ch - dx_slant, ny_s + h_half], [nx_s + w_ch + dx_slant, ny_s - h_half]], dtype=np.float64)
+                top_c = np.array([r1[1], r2[1]], dtype=np.float64)
+                bot_c = np.array([r1[0], r2[0]], dtype=np.float64)
+                draw_calligraphic_polyline(canvas, r1, color_rgb, max(1.2, sp * 0.22 * size_s), local_s, kind="hollow_notehead")
+                draw_calligraphic_polyline(canvas, r2, color_rgb, max(1.2, sp * 0.22 * size_s), local_s, kind="hollow_notehead")
+                draw_calligraphic_polyline(canvas, top_c, color_rgb, max(1.4, sp * 0.26 * size_s), local_s, kind="hollow_notehead")
+                draw_calligraphic_polyline(canvas, bot_c, color_rgb, max(1.4, sp * 0.26 * size_s), local_s, kind="hollow_notehead")
+                _enforce_hollow_counter_contrast(canvas, nx_s, ny_s, max(w_ch * 0.70, sp * 0.22), max(h_half * 0.55, sp * 0.34), 0.0)
+            else:
+                chisel_w = max(2.0, sp * 0.58 * size_s)
+                stroke = np.array(
+                    [[nx_s - dx_slant, ny_s + h_half], [nx_s + dx_slant, ny_s - h_half]],
+                    dtype=np.float64,
+                ) + rng.normal(0.0, sp * 0.018, size=(2, 2))
+                draw_calligraphic_polyline(canvas, stroke, color_rgb, chisel_w, local_s, kind="notehead_slash")
+            return
+
+        if slash_st == "thin_hollow":
+            w_bar = sp * 0.28 * size_s
+            verts = np.array(
+                [
+                    [-w_bar + dx_slant, -h_half],
+                    [w_bar + dx_slant, -h_half],
+                    [w_bar - dx_slant, h_half],
+                    [-w_bar - dx_slant, h_half],
+                    [-w_bar + dx_slant, -h_half],
+                ],
+                dtype=np.float64,
+            )
+            verts += rng.normal(0.0, sp * 0.018, size=verts.shape)
+            verts[:, 0] += nx_s
+            verts[:, 1] += ny_s
+            draw_calligraphic_polyline(
+                canvas, verts, color_rgb, max(1.0, sp * 0.16 * size_s), local_s, kind="hollow_notehead"
+            )
+            _enforce_hollow_counter_contrast(canvas, nx_s, ny_s, max(w_bar * 0.65, sp * 0.18), max(h_half * 0.52, sp * 0.32), 0.0)
+            return
+
         w_bar = sp * (0.42 if dk in ("half", "whole") else 0.36) * size_s
         verts = np.array(
             [
@@ -1193,10 +1288,6 @@ def draw_notehead(
         verts += rng.normal(0.0, sp * 0.02, size=verts.shape)
         verts[:, 0] += nx_s
         verts[:, 1] += ny_s
-        local_s = dict(style)
-        local_s["taper_start"] = 0.03
-        local_s["taper_end"] = 0.03
-        local_s["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.90)
         if dk in ("half", "whole"):
             draw_calligraphic_polyline(
                 canvas, verts, color_rgb, max(1.3, sp * 0.24 * size_s), local_s, kind="hollow_notehead"
@@ -1236,7 +1327,11 @@ def draw_notehead(
         is_hollow_d = dk in ("half", "whole")
         rx_d = sp * (0.66 if is_hollow_d else 0.58) * size_d
         ry_d = sp * (0.48 if is_hollow_d else 0.44) * size_d
-        rad_d = math.radians(float(rng.normal(-14.0, 4.5)))
+        if style.get("diamond_angle_deg") is not None:
+            d_ang = float(np.clip(float(style["diamond_angle_deg"]), -20.0, 5.0))
+            rad_d = math.radians(float(rng.normal(d_ang, 1.8)))
+        else:
+            rad_d = math.radians(float(rng.normal(-14.0, 4.5)))
         verts_d = np.array([[rx_d, 0.0], [0.0, -ry_d], [-rx_d, 0.0], [0.0, ry_d], [rx_d, 0.0]], dtype=np.float64)
         verts_d += rng.normal(0.0, sp * 0.025, size=verts_d.shape)
         pts_d = _rot_pts(verts_d, nx_d, ny_d, rad_d)
@@ -2252,9 +2347,11 @@ def _draw_single_flag_archetype(
     color_rgb: RGBLike,
     style: dict,
     rng: np.random.Generator,
+    flag_x_dir: float = 1.0,
 ) -> None:
     """Draw one of 20 visually distinct handwritten flag archetypes anchored at (fx, fy)."""
     th = float(toward_head)  # +1.0 for stem_up (downward), -1.0 for stem_down (upward)
+    x_dir = -1.0 if float(flag_x_dir) < 0.0 else 1.0
     j = lambda s=0.04: float(rng.normal(0.0, s * sp))
 
     # Round 17A/17B/35: Era-conditioned per-flag tilt, scale & stroke-width micro-warp around stem anchor (fx, fy)
@@ -2289,7 +2386,7 @@ def _draw_single_flag_archetype(
     c_ft, s_ft = math.cos(f_tilt), math.sin(f_tilt)
 
     def _p(dx_sp: float, dy_sp: float) -> np.ndarray:
-        lx = dx_sp * sp * f_scx
+        lx = dx_sp * sp * f_scx * x_dir
         ly = dy_sp * sp * th * f_scy
         rx = lx * c_ft - ly * s_ft
         ry = lx * s_ft + ly * c_ft
@@ -2827,6 +2924,54 @@ def draw_stem_and_flag(
     if n_flags >= 4:
         flag_spacing = min(flag_spacing, max(sp * 0.36, (L * 0.82) / max(1, n_flags)))
 
+    # Wave A-3: optional left-side down-stem flag & connected multi-flag zig-zag/looped stroke
+    flag_left_p = float(np.clip(style.get("flag_left_on_downstem_prob", 0.0) or 0.0, 0.0, 1.0))
+    flag_x_dir = -1.0 if ((not stem_up) and flag_left_p > 0.0 and float(rng.random()) < flag_left_p) else 1.0
+
+    conn_p = float(np.clip(style.get("multi_flag_connected_prob", 0.0) or 0.0, 0.0, 1.0))
+    if n_flags >= 2 and conn_p > 0.0 and float(rng.random()) < conn_p:
+        anchors: List[np.ndarray] = []
+        for i in range(n_flags):
+            frac = min(0.86 if n_flags >= 4 else 0.75, (i * flag_spacing) / max(sp * 1.2, L))
+            anc = _sample_point_along_stem(stem_pts, frac)
+            anchors.append(
+                np.array(
+                    [float(anc[0]) + float(rng.normal(0.0, 0.02 * sp)), float(anc[1]) + float(rng.normal(0.0, 0.02 * sp))],
+                    dtype=np.float64,
+                )
+            )
+        use_looped = bool(rng.random() < 0.5)
+        ctrl_pts: List[np.ndarray] = []
+        for i, anc in enumerate(anchors):
+            outer_dx = sp * float(rng.uniform(0.92, 1.24)) * flag_x_dir
+            drop_y = sp * float(rng.uniform(0.32, 0.56)) * head_dir
+            ctrl_pts.append(anc)
+            ctrl_pts.append(anc + np.array([outer_dx, drop_y], dtype=np.float64))
+            if i < n_flags - 1:
+                nxt = anchors[i + 1]
+                if use_looped:
+                    # Smooth cursive return loop sweeping back toward the next anchor
+                    ctrl_pts.append(
+                        np.array(
+                            [
+                                nxt[0] + outer_dx * 0.42,
+                                0.5 * (anc[1] + drop_y + nxt[1]),
+                            ],
+                            dtype=np.float64,
+                        )
+                    )
+            else:
+                # Final trailing tail flick
+                tail_dx = sp * float(rng.uniform(0.45, 0.78)) * flag_x_dir
+                tail_dy = sp * float(rng.uniform(0.88, 1.26)) * head_dir
+                ctrl_pts.append(anc + np.array([tail_dx, tail_dy], dtype=np.float64))
+        arr_ctrl = np.vstack(ctrl_pts)
+        conn_path = _eval_catmull_rom(arr_ctrl, samples_per_seg=7) if use_looped else arr_ctrl
+        conn_style = dict(style)
+        conn_style["taper_end"] = max(float(style.get("taper_end", 0.12)), 0.22)
+        draw_calligraphic_polyline(canvas, conn_path, color_rgb, flag_w * 0.96, conn_style, kind="flag")
+        return
+
     for i in range(n_flags):
         # Anchor each flag cleanly onto the actual stem polyline (so slanted/bowed stems stay attached)
         frac = min(0.86 if n_flags >= 4 else 0.75, (i * flag_spacing) / max(sp * 1.2, L))
@@ -2844,6 +2989,7 @@ def draw_stem_and_flag(
             color_rgb=color_rgb,
             style=style,
             rng=rng,
+            flag_x_dir=flag_x_dir,
         )
 
 
@@ -3283,6 +3429,9 @@ def draw_ledger_line(
         len_mult *= float(_lg_rng.uniform(0.86, 1.15))
         tilt_extra_rad += math.radians(float(_lg_rng.uniform(-2.2, 2.2)))
 
+    # Wave A-3: optional asymmetric left/right ledger overhang (-0.35..+0.45)
+    ledger_asym = float(np.clip(style.get("ledger_asymmetry", 0.0) or 0.0, -0.35, 0.45))
+
     def _emit_ledger(pts_in: np.ndarray, lw: float) -> None:
         if abs(tilt_extra_rad) > 1e-5:
             pts_use = _rot_pts(pts_in - np.array([[x_eff, y]]), x_eff, y, tilt_extra_rad)
@@ -3292,12 +3441,14 @@ def draw_ledger_line(
 
     if lstyle == "crisp":
         half_w = sp * 0.92 * len_mult
+        left_w = half_w * (1.0 - ledger_asym)
+        right_w = half_w * (1.0 + ledger_asym)
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.40)
         pts = np.array(
             [
-                [x_eff - half_w, y + float(rng.uniform(-0.25, 0.25))],
-                [x_eff, y + float(rng.uniform(-0.20, 0.20))],
-                [x_eff + half_w, y + float(rng.uniform(-0.25, 0.25))],
+                [x_eff - left_w, y + float(rng.uniform(-0.25, 0.25))],
+                [x_eff + 0.5 * (right_w - left_w), y + float(rng.uniform(-0.20, 0.20))],
+                [x_eff + right_w, y + float(rng.uniform(-0.25, 0.25))],
             ],
             dtype=np.float64,
         )
@@ -3305,33 +3456,59 @@ def draw_ledger_line(
 
     elif lstyle == "wide_sweep":
         half_w = sp * 1.48 * len_mult
+        left_w = half_w * (1.0 - ledger_asym)
+        right_w = half_w * (1.0 + ledger_asym)
         bow = float(rng.uniform(-0.10, 0.10)) * sp
         local_style["taper_start"] = 0.20
         local_style["taper_end"] = 0.20
         pts = _eval_quad(
-            np.array([x_eff - half_w, y + bow * 0.4]),
-            np.array([x_eff, y - bow]),
-            np.array([x_eff + half_w, y + bow * 0.4]),
+            np.array([x_eff - left_w, y + bow * 0.4]),
+            np.array([x_eff + 0.5 * (right_w - left_w), y - bow]),
+            np.array([x_eff + right_w, y + bow * 0.4]),
             n=12,
         )
         _emit_ledger(pts, w_base * 1.05)
 
     elif lstyle == "slanted":
         half_w = sp * 1.05 * len_mult
-        tilt_rad = math.radians(float(rng.uniform(-15.0, -10.0)))
-        dx = half_w * math.cos(tilt_rad)
-        dy = half_w * math.sin(tilt_rad)
-        pts = np.array([[x_eff - dx, y - dy], [x_eff, y], [x_eff + dx, y + dy]], dtype=np.float64)
+        left_w = half_w * (1.0 - ledger_asym)
+        right_w = half_w * (1.0 + ledger_asym)
+        if style.get("ledger_slant_deg") is not None:
+            slant_deg_val = float(np.clip(float(style["ledger_slant_deg"]), -18.0, 18.0))
+        elif style.get("ledger_slant_sign") is not None:
+            slant_deg_val = (
+                float(rng.uniform(6.0, 14.0))
+                if float(style["ledger_slant_sign"]) >= 0.0
+                else float(rng.uniform(-15.0, -8.0))
+            )
+        else:
+            slant_deg_val = (
+                float(rng.uniform(-15.0, -8.0))
+                if float(rng.random()) < 0.5
+                else float(rng.uniform(6.0, 14.0))
+            )
+        tilt_rad = math.radians(slant_deg_val)
+        c_t, s_t = math.cos(tilt_rad), math.sin(tilt_rad)
+        pts = np.array(
+            [
+                [x_eff - left_w * c_t, y - left_w * s_t],
+                [x_eff, y],
+                [x_eff + right_w * c_t, y + right_w * s_t],
+            ],
+            dtype=np.float64,
+        )
         _emit_ledger(pts, w_base * 1.05)
 
     elif lstyle == "short_tick":
         half_w = sp * 0.60 * len_mult
+        left_w = half_w * (1.0 - ledger_asym)
+        right_w = half_w * (1.0 + ledger_asym)
         local_style["taper_start"] = 0.04
         local_style["taper_end"] = 0.04
         pts = np.array(
             [
-                [x_eff - half_w, y + float(rng.uniform(-0.35, 0.35))],
-                [x_eff + half_w, y + float(rng.uniform(-0.35, 0.35))],
+                [x_eff - left_w, y + float(rng.uniform(-0.35, 0.35))],
+                [x_eff + right_w, y + float(rng.uniform(-0.35, 0.35))],
             ],
             dtype=np.float64,
         )
@@ -3339,14 +3516,17 @@ def draw_ledger_line(
 
     else:  # "wavy"
         half_w = sp * 1.14 * len_mult
+        left_w = half_w * (1.0 - ledger_asym)
+        right_w = half_w * (1.0 + ledger_asym)
+        xm = x_eff + 0.5 * (right_w - left_w)
         amp = sp * 0.12
         ctrl = np.array(
             [
-                [x_eff - half_w, y + amp * 0.6],
-                [x_eff - half_w * 0.45, y - amp],
-                [x_eff, y + amp * 0.2],
-                [x_eff + half_w * 0.45, y + amp],
-                [x_eff + half_w, y - amp * 0.6],
+                [x_eff - left_w, y + amp * 0.6],
+                [xm - half_w * 0.45, y - amp],
+                [xm, y + amp * 0.2],
+                [xm + half_w * 0.45, y + amp],
+                [x_eff + right_w, y - amp * 0.6],
             ],
             dtype=np.float64,
         )
@@ -3502,11 +3682,16 @@ def draw_time_sig(
     style: dict,
     rng: np.random.Generator,
     time_symbol: Optional[str] = None,
+    numerator_only: bool = False,
 ) -> None:
-    """Draw a hand-drawn time signature (10 archetypes, incl. C / cut-time)."""
+    """Draw a hand-drawn time signature (11 archetypes, incl. C / cut-time / numerator-only)."""
     from .expressive_glyphs import draw_time_sig_variant
 
-    draw_time_sig_variant(canvas, num, den, cx, cy, sp, color_rgb, style, rng, time_symbol=time_symbol)
+    draw_time_sig_variant(
+        canvas, num, den, cx, cy, sp, color_rgb, style, rng,
+        time_symbol=time_symbol,
+        numerator_only=numerator_only,
+    )
 
 
 def draw_measure_repeat(
@@ -3519,9 +3704,19 @@ def draw_measure_repeat(
     style: dict,
     rng: np.random.Generator,
 ) -> None:
-    """Draw a hand-drawn 1-bar ('%', mrep-1), 2-bar ('//' + '2', mrep-2), or 4-bar ('//' + '4', mrep-4) repeat."""
+    """Draw a hand-drawn 1-bar ('%', mrep-1), 2-bar ('//' + '2', mrep-2), or 4-bar ('//' + '4', mrep-4) repeat.
+
+    Supports ``measure_repeat_archetype`` in ``MEASURE_REPEAT_ARCHETYPES`` and
+    ``mrep_numeral_mode`` in ``MREP_NUMERAL_MODES`` with backwards-compatible defaults.
+    """
     n_bars = max(1, int(bars))
-    n_slashes = 2 if n_bars >= 2 else 1
+    arch = str(style.get("measure_repeat_archetype") or "classic_percent").strip().lower()
+    if arch not in MEASURE_REPEAT_ARCHETYPES:
+        arch = "classic_percent"
+    num_mode = str(style.get("mrep_numeral_mode") or "always").strip().lower()
+    if num_mode not in MREP_NUMERAL_MODES:
+        num_mode = "always"
+
     w_slash = max(1.4, sp * (0.25 if n_bars >= 4 else 0.24))
     if n_bars >= 4:
         offsets: Tuple[float, ...] = (-sp * 0.36, sp * 0.36)
@@ -3533,24 +3728,84 @@ def draw_measure_repeat(
         offsets = (0.0,)
         dot_dx = sp * 0.68
 
-    for ox in offsets:
-        pts = np.array(
-            [
-                [cx + ox - sp * 0.65, cy + sp * 0.95],
-                [cx + ox, cy],
-                [cx + ox + sp * 0.65, cy - sp * 0.95],
-            ],
-            dtype=np.float64,
-        ) + rng.normal(0.0, sp * 0.035, size=(3, 2))
-        draw_calligraphic_polyline(canvas, pts, color_rgb, w_slash, style, kind="beam")
+    local_style = dict(style)
+    if arch == "heavy_jazz_marker":
+        w_slash = max(2.2, w_slash * 1.65)
+        local_style["taper_start"] = 0.02
+        local_style["taper_end"] = 0.02
+        local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.88)
+    elif arch == "dotless_slash":
+        w_slash = max(1.5, w_slash * 1.15)
+    elif arch == "curved_s_slash":
+        local_style["taper_start"] = 0.14
+        local_style["taper_end"] = 0.14
 
-    dot_r = max(1.3, sp * 0.24)
-    for dx, dy in ((-dot_dx, -sp * 0.45), (dot_dx, sp * 0.45)):
-        jx = float(rng.normal(0.0, sp * 0.03))
-        jy = float(rng.normal(0.0, sp * 0.03))
-        draw_filled_blob(canvas, cx + dx + jx, cy + dy + jy, dot_r, dot_r, 0.0, color_rgb, style, hollow=False)
+    for ox in offsets:
+        if arch == "curved_s_slash":
+            ctrl = np.array(
+                [
+                    [cx + ox - sp * 0.70, cy + sp * 0.98],
+                    [cx + ox - sp * 0.22, cy + sp * 0.34],
+                    [cx + ox + sp * 0.22, cy - sp * 0.34],
+                    [cx + ox + sp * 0.70, cy - sp * 0.98],
+                ],
+                dtype=np.float64,
+            ) + rng.normal(0.0, sp * 0.03, size=(4, 2))
+            pts = _eval_catmull_rom(ctrl, samples_per_seg=8)
+            draw_calligraphic_polyline(canvas, pts, color_rgb, w_slash * 0.96, local_style, kind="beam")
+        elif arch == "dotless_slash":
+            pts = np.array(
+                [
+                    [cx + ox - sp * 0.74, cy + sp * 1.06],
+                    [cx + ox, cy],
+                    [cx + ox + sp * 0.74, cy - sp * 1.06],
+                ],
+                dtype=np.float64,
+            ) + rng.normal(0.0, sp * 0.035, size=(3, 2))
+            draw_calligraphic_polyline(canvas, pts, color_rgb, w_slash, local_style, kind="beam")
+        else:
+            pts = np.array(
+                [
+                    [cx + ox - sp * 0.65, cy + sp * 0.95],
+                    [cx + ox, cy],
+                    [cx + ox + sp * 0.65, cy - sp * 0.95],
+                ],
+                dtype=np.float64,
+            ) + rng.normal(0.0, sp * 0.035, size=(3, 2))
+            draw_calligraphic_polyline(canvas, pts, color_rgb, w_slash, local_style, kind="beam")
+
+    if arch == "dotless_slash":
+        pass  # Intentionally no dots
+    elif arch == "hollow_ring_percent":
+        ring_r = max(1.6, sp * 0.28)
+        ring_w = max(0.85, sp * 0.11)
+        th = np.linspace(0.0, 2.0 * math.pi, 18)
+        for dx, dy in ((-dot_dx, -sp * 0.45), (dot_dx, sp * 0.45)):
+            jx = float(rng.normal(0.0, sp * 0.03))
+            jy = float(rng.normal(0.0, sp * 0.03))
+            ring_pts = np.column_stack((cx + dx + jx + ring_r * np.cos(th), cy + dy + jy + ring_r * np.sin(th)))
+            draw_calligraphic_polyline(canvas, ring_pts, color_rgb, ring_w, local_style, kind="hollow_notehead")
+    elif arch == "four_dot_archival":
+        dot_r = max(1.15, sp * 0.20)
+        for dx, dy in (
+            (-dot_dx, -sp * 0.55),
+            (-dot_dx, sp * 0.55),
+            (dot_dx, -sp * 0.55),
+            (dot_dx, sp * 0.55),
+        ):
+            jx = float(rng.normal(0.0, sp * 0.03))
+            jy = float(rng.normal(0.0, sp * 0.03))
+            draw_filled_blob(canvas, cx + dx + jx, cy + dy + jy, dot_r, dot_r, 0.0, color_rgb, local_style, hollow=False)
+    else:
+        dot_r = max(1.6, sp * 0.32) if arch == "heavy_jazz_marker" else max(1.3, sp * 0.24)
+        for dx, dy in ((-dot_dx, -sp * 0.45), (dot_dx, sp * 0.45)):
+            jx = float(rng.normal(0.0, sp * 0.03))
+            jy = float(rng.normal(0.0, sp * 0.03))
+            draw_filled_blob(canvas, cx + dx + jx, cy + dy + jy, dot_r, dot_r, 0.0, color_rgb, local_style, hollow=False)
 
     if n_bars >= 2:
+        if num_mode == "unnumbered_2bar" and n_bars == 2:
+            return
         # Handwritten numeral ("2", "4", etc.) centered above the staff so 2-bar and 4-bar repeats are distinct.
         y_num = max(sp * 0.85, cy - sp * 2.65)
         label = "4" if n_bars >= 4 else str(n_bars)
@@ -3565,6 +3820,27 @@ def draw_measure_repeat(
             rng,
             stroke_ratio=0.30,
         )
+        if num_mode == "bracketed_above":
+            bw = sp * 1.25
+            bh = sp * 0.42
+            yb_top = max(2.0, y_num - sp * 0.72)
+            brk = np.array(
+                [
+                    [cx - bw, yb_top + bh],
+                    [cx - bw, yb_top],
+                    [cx + bw, yb_top],
+                    [cx + bw, yb_top + bh],
+                ],
+                dtype=np.float64,
+            ) + rng.normal(0.0, sp * 0.02, size=(4, 2))
+            draw_calligraphic_polyline(canvas, brk, color_rgb, max(0.9, sp * 0.12), style, kind="barline")
+        elif num_mode == "circled_numeral":
+            th = np.linspace(0.0, 2.0 * math.pi, 24)
+            rx_n = sp * 0.72
+            ry_n = sp * 0.68
+            circ = np.column_stack((cx + rx_n * np.cos(th), y_num + ry_n * np.sin(th)))
+            circ += rng.normal(0.0, sp * 0.02, size=circ.shape)
+            draw_calligraphic_polyline(canvas, circ, color_rgb, max(0.85, sp * 0.11), style, kind="hollow_notehead")
 
 
 # ---------------------------------------------------------------------------

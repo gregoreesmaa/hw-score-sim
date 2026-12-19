@@ -56,6 +56,37 @@ MEASURE_NUMBER_STYLES: Tuple[str, ...] = (
     "pit_every_bar",
 )
 
+MEASURE_NUMBER_POSITIONS: Tuple[str, ...] = (
+    "above_top",
+    "below_bottom",
+    "left_margin_outside_clef",
+)
+
+MEASURE_NUMBER_ALIGNS: Tuple[str, ...] = (
+    "barline_left",
+    "bar_center",
+)
+
+MEASURE_NUMBER_FRAMES: Tuple[str, ...] = (
+    "plain",
+    "boxed",
+    "circled",
+    "underlined",
+    "parens",
+)
+
+EYEGLASSES_STYLES: Tuple[str, ...] = (
+    "simple_oo",
+    "pupils_and_temples",
+    "graphite_sketch",
+)
+
+CONDUCTOR_ARROW_KINDS: Tuple[str, ...] = (
+    "downbeat_arrow",
+    "entrance_arrow",
+    "clef_warning_arrow",
+)
+
 CHORD_SYMBOL_STYLES: Tuple[str, ...] = (
     "none",
     "diatonic_folk",
@@ -217,12 +248,13 @@ def _log_mark(
     system_index: Optional[int] = None,
     measure_index: Optional[int] = None,
     allow_non_gt_text: bool = False,
+    extra: Optional[Dict[str, Any]] = None,
 ) -> None:
     if layer == "rehearsal_graphics" or (not allow_non_gt_text and layer != "measure_numbers"):
         assert text is None, (
             f"Non-GT text leak detected in layer={layer!r}, kind={kind!r}: text={text!r}"
         )
-    marks.append({
+    rec: Dict[str, Any] = {
         "layer": layer,
         "persona": persona,
         "kind": kind,
@@ -234,7 +266,10 @@ def _log_mark(
         "system_index": system_index,
         "measure_index": measure_index,
         "gt_safe": True,
-    })
+    }
+    if extra:
+        rec.update(extra)
+    marks.append(rec)
 
 
 # ---------------------------------------------------------------------------
@@ -1164,22 +1199,6 @@ def _draw_persona_overlays(
                     _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="rehearsal_box",
                               substyle=tool, bbox_xyxy=bbox, tool=tool, color_rgb=t_rgb, text=lbl, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
 
-            # Eyeglasses o--o ("watch the stick!") on a barline
-            if len(sys_lay.bar_x_bounds) >= 2 and float(rng.random()) < density * 0.75:
-                gx = float(sys_lay.bar_x_bounds[min(1, len(sys_lay.bar_x_bounds) - 1)][1])
-                gy = float(top_st.y_center) - 4.1 * sp
-                r_eye = sp * 0.46
-                bbox = (gx - 2.3 * r_eye, gy - 1.3 * r_eye, gx + 2.3 * r_eye, gy + 1.3 * r_eye)
-                if guard.is_safe(*bbox):
-                    t2 = "grease_pencil_blue" if tool == "grease_pencil_red" else "grease_pencil_red"
-                    st2, rgb2 = _tool_style(style, t2)
-                    _draw_oval_loop(canvas, gx - 1.2 * r_eye, gy, r_eye, r_eye * 0.72, lw, rgb2, st2, rng)
-                    _draw_oval_loop(canvas, gx + 1.2 * r_eye, gy, r_eye, r_eye * 0.72, lw, rgb2, st2, rng)
-                    draw_calligraphic_polyline(canvas, np.array([[gx - 0.3 * r_eye, gy], [gx + 0.3 * r_eye, gy]], dtype=np.float64), rgb2, lw, st2, kind="annotation")
-                    guard.reserve(*bbox)
-                    _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="eyeglasses_cue",
-                              substyle=t2, bbox_xyxy=bbox, tool=t2, color_rgb=rgb2, system_index=sys_lay.system_index)
-
             # Conductor text cue (SUB., G.P., RIT., TUTTI)
             if sys_lay.bar_x_bounds and float(rng.random()) < density * 0.70:
                 cue = str(rng.choice(["SUB.", "RIT.", "TUTTI", "DIV.", "IN 2", "V.S."]))
@@ -1406,6 +1425,44 @@ def apply_whiteout_or_erased_ghost(
     )
 
 
+def _rasterize_segments_mask(
+    h: int,
+    w: int,
+    x0: float,
+    y0: float,
+    segments: Sequence[Tuple[Tuple[float, float], Tuple[float, float]]],
+    half_width: float,
+) -> np.ndarray:
+    """Rasterize 2D line segments into a soft-antialiased [0, 1] float32 mask."""
+    mask = np.zeros((h, w), dtype=np.float32)
+    if h <= 0 or w <= 0 or not segments:
+        return mask
+    yy, xx = np.mgrid[0:h, 0:w]
+    px = xx.astype(np.float32) + np.float32(x0)
+    py = yy.astype(np.float32) + np.float32(y0)
+    hw = max(0.75, float(half_width))
+    inv_hw2 = np.float32(1.0 / (hw * hw))
+    for (ax, ay), (bx, by) in segments:
+        vx = float(bx - ax)
+        vy = float(by - ay)
+        len2 = vx * vx + vy * vy
+        if len2 < 1e-6:
+            d2 = (px - np.float32(ax)) ** 2 + (py - np.float32(ay)) ** 2
+        else:
+            t = np.clip(
+                ((px - np.float32(ax)) * np.float32(vx) + (py - np.float32(ay)) * np.float32(vy))
+                / np.float32(len2),
+                0.0,
+                1.0,
+            )
+            cx = np.float32(ax) + t * np.float32(vx)
+            cy = np.float32(ay) + t * np.float32(vy)
+            d2 = (px - cx) ** 2 + (py - cy) ** 2
+        seg_m = np.exp(np.float32(-0.5) * d2 * inv_hw2).astype(np.float32)
+        np.maximum(mask, seg_m, out=mask)
+    return mask
+
+
 def _draw_non_text_rehearsal_marks(
     canvas: StrokeCanvas,
     active_systems: Sequence[Any],
@@ -1414,14 +1471,43 @@ def _draw_non_text_rehearsal_marks(
     style: Dict[str, Any],
     rng: np.random.Generator,
     marks_out: List[Dict[str, Any]],
+    *,
+    choral_ungated_density: float = 0.0,
 ) -> None:
     """Draw strictly non-text graphical rehearsal annotations inside SafeZoneGuard zones.
 
     Draws only graphical marks (red/blue circles, phrase brackets, string bowings,
-    and translucent highlighter sweeps) — ZERO non-GT text characters are ever rendered.
+    translucent highlighter sweeps, eyeglasses cues, V breath marks, and contrast-safe
+    conductor arrows) — ZERO non-GT text characters are ever rendered.
     """
-    if density <= 0.01 or not active_systems:
+    raw_eg_prob = style.get("eyeglasses_prob")
+    raw_bm_prob = style.get("breath_mark_prob")
+    raw_ca_prob = style.get("conductor_arrow_prob")
+    eg_prob = (
+        float(np.clip(raw_eg_prob, 0.0, 1.0))
+        if raw_eg_prob is not None
+        else (min(0.65, 0.18 + 0.45 * density) if density > 0.01 else 0.0)
+    )
+    bm_prob = (
+        float(np.clip(raw_bm_prob, 0.0, 1.0))
+        if raw_bm_prob is not None
+        else (
+            min(0.70, 0.20 + 0.48 * density)
+            if density > 0.01
+            else (min(0.70, choral_ungated_density * 0.70) if choral_ungated_density > 0.01 else 0.0)
+        )
+    )
+    ca_prob = (
+        float(np.clip(raw_ca_prob, 0.0, 1.0))
+        if raw_ca_prob is not None
+        else (min(0.70, 0.22 + 0.48 * density) if density > 0.01 else 0.0)
+    )
+    if (density <= 0.01 and eg_prob <= 0.0 and bm_prob <= 0.0 and ca_prob <= 0.0) or not active_systems:
         return
+
+    is_hist_era = bool(style.get("historical_clean") or style.get("historical_era"))
+    req_eg_style = str(style.get("eyeglasses_style") or "").strip().lower()
+    req_ca_kind = str(style.get("conductor_arrow_kind") or "").strip().lower()
 
     for s_idx, sys_lay in enumerate(active_systems):
         if not sys_lay.staves:
@@ -1434,7 +1520,7 @@ def _draw_non_text_rehearsal_marks(
         lw = max(1.3, sp * 0.16)
 
         # 1. Red/blue oval attention circle above a barline or phrase start (no text inside)
-        if sys_lay.bar_x_bounds and float(rng.random()) < min(0.85, 0.35 + 0.55 * density):
+        if density > 0.01 and sys_lay.bar_x_bounds and float(rng.random()) < min(0.85, 0.35 + 0.55 * density):
             b_pick = int(rng.integers(0, len(sys_lay.bar_x_bounds)))
             bx0, bx1 = sys_lay.bar_x_bounds[b_pick]
             cx = bx0 + 0.5 * (bx1 - bx0)
@@ -1459,7 +1545,7 @@ def _draw_non_text_rehearsal_marks(
                 )
 
         # 2. Red/blue phrase bracket above a bar span
-        if sys_lay.bar_x_bounds and float(rng.random()) < min(0.80, 0.25 + 0.50 * density):
+        if density > 0.01 and sys_lay.bar_x_bounds and float(rng.random()) < min(0.80, 0.25 + 0.50 * density):
             b_pick = int(rng.integers(0, len(sys_lay.bar_x_bounds)))
             bx0, bx1 = sys_lay.bar_x_bounds[b_pick]
             bw = max(sp * 1.6, (bx1 - bx0) * float(rng.uniform(0.35, 0.65)))
@@ -1491,7 +1577,7 @@ def _draw_non_text_rehearsal_marks(
                     )
 
         # 3. Non-text string bowing symbol (down-bow or up-bow) in graphite/rehearsal pencil
-        if sys_lay.bar_x_bounds and float(rng.random()) < min(0.75, 0.20 + 0.50 * density):
+        if density > 0.01 and sys_lay.bar_x_bounds and float(rng.random()) < min(0.75, 0.20 + 0.50 * density):
             b_pick = int(rng.integers(0, len(sys_lay.bar_x_bounds)))
             bx0, bx1 = sys_lay.bar_x_bounds[b_pick]
             mx = bx0 + (bx1 - bx0) * float(rng.uniform(0.25, 0.75))
@@ -1541,7 +1627,7 @@ def _draw_non_text_rehearsal_marks(
                 )
 
         # 4. Translucent highlighter sweep in safe inter-system lane (zero text)
-        if sys_lay.bar_x_bounds and float(rng.random()) < min(0.65, 0.18 + 0.42 * density):
+        if density > 0.01 and sys_lay.bar_x_bounds and float(rng.random()) < min(0.65, 0.18 + 0.42 * density):
             hl_tool = "highlighter_yellow" if float(rng.random()) < 0.70 else "highlighter_green"
             hl_style, hl_rgb = _tool_style(style, hl_tool)
             b_pick = int(rng.integers(0, len(sys_lay.bar_x_bounds)))
@@ -1568,6 +1654,206 @@ def _draw_non_text_rehearsal_marks(
                         system_index=sys_lay.system_index,
                         measure_index=sys_lay.measure_start + b_pick,
                     )
+
+        # 5. Un-gated non-text eyeglasses cue o--o ("watch the stick!") with 3 styles
+        if not is_hist_era and eg_prob > 0.0 and sys_lay.bar_x_bounds and float(rng.random()) < eg_prob:
+            eg_style = req_eg_style if req_eg_style in EYEGLASSES_STYLES else str(rng.choice(EYEGLASSES_STYLES))
+            r_eye = sp * 0.46
+            cand_indices = list(range(len(sys_lay.bar_x_bounds)))
+            if len(cand_indices) >= 2:
+                cand_indices = [1] + [i for i in cand_indices if i != 1]
+            for b_pick in cand_indices:
+                bx0, bx1 = sys_lay.bar_x_bounds[b_pick]
+                gx = float(bx1) if len(sys_lay.bar_x_bounds) >= 2 else float(bx0 + 0.5 * (bx1 - bx0))
+                gy = float(top_st.y_center) - 4.10 * sp
+                extra_pad = 0.75 * r_eye if eg_style == "pupils_and_temples" else 0.0
+                bbox = (gx - 2.35 * r_eye - extra_pad, gy - 1.45 * r_eye, gx + 2.35 * r_eye + extra_pad, gy + 1.30 * r_eye)
+                if not guard.is_safe(*bbox):
+                    continue
+                if eg_style == "graphite_sketch":
+                    eg_tool = "graphite_2b"
+                    eg_st, eg_rgb = _tool_style(style, eg_tool)
+                    eg_lw = max(0.95, sp * 0.12)
+                    # Loose double-pass sketched lenses + curved bridge + short temple ticks
+                    for pass_i in range(2):
+                        jit = 0.10 * r_eye * (pass_i + 1)
+                        _draw_oval_loop(canvas, gx - 1.15 * r_eye + float(rng.normal(0, jit)), gy, r_eye, r_eye * 0.74, eg_lw, eg_rgb, eg_st, rng)
+                        _draw_oval_loop(canvas, gx + 1.15 * r_eye + float(rng.normal(0, jit)), gy, r_eye, r_eye * 0.74, eg_lw, eg_rgb, eg_st, rng)
+                    bridge = np.array(
+                        [[gx - 0.25 * r_eye, gy - 0.12 * r_eye], [gx, gy - 0.34 * r_eye], [gx + 0.25 * r_eye, gy - 0.12 * r_eye]],
+                        dtype=np.float64,
+                    )
+                    draw_calligraphic_polyline(canvas, bridge, eg_rgb, eg_lw, eg_st, kind="annotation")
+                    draw_calligraphic_polyline(
+                        canvas,
+                        np.array([[gx - 2.15 * r_eye, gy - 0.15 * r_eye], [gx - 2.30 * r_eye, gy - 0.75 * r_eye]], dtype=np.float64),
+                        eg_rgb, eg_lw * 0.85, eg_st, kind="annotation",
+                    )
+                    draw_calligraphic_polyline(
+                        canvas,
+                        np.array([[gx + 2.15 * r_eye, gy - 0.15 * r_eye], [gx + 2.30 * r_eye, gy - 0.75 * r_eye]], dtype=np.float64),
+                        eg_rgb, eg_lw * 0.85, eg_st, kind="annotation",
+                    )
+                else:
+                    eg_tool = "grease_pencil_blue" if tool == "grease_pencil_red" else "grease_pencil_red"
+                    eg_st, eg_rgb = _tool_style(style, eg_tool)
+                    eg_lw = lw
+                    _draw_oval_loop(canvas, gx - 1.20 * r_eye, gy, r_eye, r_eye * 0.72, eg_lw, eg_rgb, eg_st, rng)
+                    _draw_oval_loop(canvas, gx + 1.20 * r_eye, gy, r_eye, r_eye * 0.72, eg_lw, eg_rgb, eg_st, rng)
+                    if eg_style == "pupils_and_temples":
+                        # Arched nose bridge
+                        bridge = np.array(
+                            [[gx - 0.30 * r_eye, gy - 0.08 * r_eye], [gx, gy - 0.38 * r_eye], [gx + 0.30 * r_eye, gy - 0.08 * r_eye]],
+                            dtype=np.float64,
+                        )
+                        draw_calligraphic_polyline(canvas, bridge, eg_rgb, eg_lw, eg_st, kind="annotation")
+                        # Pupils inside each lens
+                        p_dx = float(rng.choice([-0.22, 0.0, 0.22])) * r_eye
+                        p_dy = float(rng.uniform(-0.10, 0.14)) * r_eye
+                        p_r = max(1.1, r_eye * 0.24)
+                        draw_filled_blob(canvas, gx - 1.20 * r_eye + p_dx, gy + p_dy, p_r, p_r, 0.0, eg_rgb, eg_st)
+                        draw_filled_blob(canvas, gx + 1.20 * r_eye + p_dx, gy + p_dy, p_r, p_r, 0.0, eg_rgb, eg_st)
+                        # Swept temple arms curving outward & upward
+                        l_arm = np.array(
+                            [[gx - 2.15 * r_eye, gy - 0.15 * r_eye], [gx - 2.65 * r_eye, gy - 0.85 * r_eye], [gx - 2.95 * r_eye, gy - 0.65 * r_eye]],
+                            dtype=np.float64,
+                        )
+                        r_arm = np.array(
+                            [[gx + 2.15 * r_eye, gy - 0.15 * r_eye], [gx + 2.65 * r_eye, gy - 0.85 * r_eye], [gx + 2.95 * r_eye, gy - 0.65 * r_eye]],
+                            dtype=np.float64,
+                        )
+                        draw_calligraphic_polyline(canvas, l_arm, eg_rgb, eg_lw * 0.85, eg_st, kind="annotation")
+                        draw_calligraphic_polyline(canvas, r_arm, eg_rgb, eg_lw * 0.85, eg_st, kind="annotation")
+                    else:
+                        # simple_oo
+                        draw_calligraphic_polyline(
+                            canvas,
+                            np.array([[gx - 0.30 * r_eye, gy], [gx + 0.30 * r_eye, gy]], dtype=np.float64),
+                            eg_rgb, eg_lw, eg_st, kind="annotation",
+                        )
+                guard.reserve(*bbox)
+                _log_mark(
+                    marks_out,
+                    layer="rehearsal_graphics",
+                    persona="non_text_rehearsal",
+                    kind="eyeglasses_cue",
+                    substyle=eg_style,
+                    bbox_xyxy=bbox,
+                    tool=eg_tool,
+                    color_rgb=eg_rgb,
+                    text=None,
+                    system_index=sys_lay.system_index,
+                    measure_index=sys_lay.measure_start + b_pick,
+                )
+                break
+
+        # 6. Un-gated non-text V breath marks (fires even when allow_non_gt_text=False)
+        if bm_prob > 0.0 and sys_lay.bar_x_bounds:
+            bm_tool = "graphite_2b" if (density <= 0.01 or float(rng.random()) < 0.78) else tool
+            bm_style, bm_rgb = _tool_style(style, bm_tool)
+            bm_lw = max(1.0, sp * 0.14)
+            for b_idx, (_bx0, bx1) in enumerate(sys_lay.bar_x_bounds):
+                if float(rng.random()) > bm_prob:
+                    continue
+                bx = float(bx1) - sp * 0.45
+                by = float(top_st.y_center) - 3.60 * sp
+                bbox = (bx - 0.42 * sp, by - 0.60 * sp, bx + 0.42 * sp, by + 0.50 * sp)
+                if not guard.is_safe(*bbox):
+                    continue
+                pts = np.array(
+                    [[bx - 0.28 * sp, by - 0.42 * sp], [bx, by + 0.36 * sp], [bx + 0.30 * sp, by - 0.42 * sp]],
+                    dtype=np.float64,
+                )
+                draw_calligraphic_polyline(canvas, pts, bm_rgb, bm_lw, bm_style, kind="annotation")
+                guard.reserve(*bbox)
+                _log_mark(
+                    marks_out,
+                    layer="rehearsal_graphics",
+                    persona="non_text_rehearsal",
+                    kind="breath_mark",
+                    substyle="v_chevron",
+                    bbox_xyxy=bbox,
+                    tool=bm_tool,
+                    color_rgb=bm_rgb,
+                    text=None,
+                    system_index=sys_lay.system_index,
+                    measure_index=sys_lay.measure_start + b_idx,
+                )
+
+        # 7. Non-text conductor_arrow marks (SafeZoneGuard + contrast-safe translucent blending)
+        if ca_prob > 0.0 and sys_lay.bar_x_bounds and float(rng.random()) < ca_prob:
+            arrow_kind = req_ca_kind if req_ca_kind in CONDUCTOR_ARROW_KINDS else str(rng.choice(CONDUCTOR_ARROW_KINDS))
+            arrow_tool = tool if float(rng.random()) < 0.75 else "graphite_2b"
+            _, arrow_rgb = _tool_style(style, arrow_tool)
+            cand_bars = list(rng.permutation(len(sys_lay.bar_x_bounds)))
+            for b_pick_np in cand_bars:
+                b_pick = int(b_pick_np)
+                bx0, bx1 = sys_lay.bar_x_bounds[b_pick]
+                if arrow_kind == "downbeat_arrow":
+                    ax = float(bx0) + sp * 0.35
+                    y_top = float(top_st.y_center) - 5.10 * sp
+                    y_tip = float(top_st.y_center) - 3.35 * sp
+                    head_w = 0.42 * sp
+                    head_h = 0.48 * sp
+                    segments = [
+                        ((ax, y_top), (ax, y_tip)),
+                        ((ax - head_w, y_tip - head_h), (ax, y_tip)),
+                        ((ax + head_w, y_tip - head_h), (ax, y_tip)),
+                    ]
+                    bbox = (ax - head_w - 0.25 * sp, y_top - 0.20 * sp, ax + head_w + 0.25 * sp, y_tip + 0.20 * sp)
+                elif arrow_kind == "entrance_arrow":
+                    ax = float(bx0) + sp * 0.85
+                    ay = float(top_st.y_center) - 4.10 * sp
+                    tail = (ax - 0.85 * sp, ay - 0.85 * sp)
+                    tip = (ax + 0.45 * sp, ay + 0.45 * sp)
+                    segments = [
+                        (tail, tip),
+                        ((tip[0] - 0.50 * sp, tip[1] - 0.12 * sp), tip),
+                        ((tip[0] - 0.12 * sp, tip[1] - 0.50 * sp), tip),
+                    ]
+                    bbox = (tail[0] - 0.25 * sp, tail[1] - 0.25 * sp, tip[0] + 0.25 * sp, tip[1] + 0.25 * sp)
+                else:  # clef_warning_arrow
+                    ax = float(top_st.x_left) + sp * 1.45 if b_pick == 0 else float(bx0) - sp * 0.35
+                    ay = float(top_st.y_center) - 4.05 * sp
+                    tail = (ax - 0.90 * sp, ay - 0.25 * sp)
+                    tip = (ax + 0.65 * sp, ay + 0.25 * sp)
+                    segments = [
+                        (tail, tip),
+                        ((tip[0] - 0.46 * sp, tip[1] - 0.38 * sp), tip),
+                        ((tip[0] - 0.50 * sp, tip[1] + 0.26 * sp), tip),
+                    ]
+                    bbox = (tail[0] - 0.25 * sp, tail[1] - 0.35 * sp, tip[0] + 0.25 * sp, tip[1] + 0.45 * sp)
+
+                if not guard.is_safe(*bbox):
+                    continue
+                ix0 = max(0, int(math.floor(bbox[0])))
+                iy0 = max(0, int(math.floor(bbox[1])))
+                ix1 = min(canvas.width, int(math.ceil(bbox[2])))
+                iy1 = min(canvas.height, int(math.ceil(bbox[3])))
+                if ix1 <= ix0 + 2 or iy1 <= iy0 + 2:
+                    continue
+                mask = _rasterize_segments_mask(
+                    iy1 - iy0, ix1 - ix0, float(ix0), float(iy0), segments, half_width=max(1.1, sp * 0.15)
+                )
+                alpha = float(rng.uniform(0.24, 0.32))
+                _blend_translucent_mask_safe(
+                    canvas.buf, iy0, iy1, ix0, ix1, mask, arrow_rgb, alpha, min_residual_contrast=0.25
+                )
+                guard.reserve(*bbox)
+                _log_mark(
+                    marks_out,
+                    layer="rehearsal_graphics",
+                    persona="non_text_rehearsal",
+                    kind="conductor_arrow",
+                    substyle=arrow_kind,
+                    bbox_xyxy=bbox,
+                    tool=arrow_tool,
+                    color_rgb=arrow_rgb,
+                    text=None,
+                    system_index=sys_lay.system_index,
+                    measure_index=sys_lay.measure_start + b_pick,
+                )
+                break
 
     # Guarantee at least 1 non-text graphical rehearsal mark when density >= 0.45 (e.g., modern_rehearsal_annotated)
     if density >= 0.45 and not any(m.get("layer") == "rehearsal_graphics" for m in marks_out):
@@ -1944,8 +2230,22 @@ def apply_post_notation_manuscript_marks(
 
     # Layer 1b: Strictly Non-Text Graphical Rehearsal Annotations (SafeZoneGuard-protected, zero non-GT text)
     reh_gfx_density = float(np.clip(style.get("rehearsal_graphics_density", 0.0), 0.0, 1.0))
-    if reh_gfx_density > 0.01 and active_systems:
-        _draw_non_text_rehearsal_marks(canvas, active_systems, guard, reh_gfx_density, style, rng, marks_out)
+    choral_ungated_density = overlay_density if (not allow_non_gt_text and persona == "choral_rehearsal") else 0.0
+    has_explicit_reh_sub = any(
+        float(np.clip(style.get(k, 0.0) or 0.0, 0.0, 1.0)) > 0.0
+        for k in ("eyeglasses_prob", "breath_mark_prob", "conductor_arrow_prob")
+    )
+    if (reh_gfx_density > 0.01 or choral_ungated_density > 0.01 or has_explicit_reh_sub) and active_systems:
+        _draw_non_text_rehearsal_marks(
+            canvas,
+            active_systems,
+            guard,
+            reh_gfx_density,
+            style,
+            rng,
+            marks_out,
+            choral_ungated_density=choral_ungated_density,
+        )
 
     # Layer 3: Handwritten Chord Symbols (hard-skipped when not allow_non_gt_text)
     chord_prob = float(np.clip(style.get("chord_symbols_prob", 0.0), 0.0, 1.0))
@@ -1973,25 +2273,40 @@ def apply_post_notation_manuscript_marks(
                               system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx,
                               allow_non_gt_text=allow_non_gt_text)
 
-    # Layer 4: Measure Numbers (when not allow_non_gt_text, disallow boxed/circled; allow only plain/italic_underlined/none,
-    # unless explicitly activated via v6.5 boxed_bar_num_prob which emits GT-safe boxed measure numbers)
+    # Layer 4: Measure Numbers (standard score elements — all styles including circled, boxed,
+    # and pit_every_bar are allowed even when allow_non_gt_text=False)
     mnum_prob = float(np.clip(style.get("measure_numbers_prob", 0.0), 0.0, 1.0))
     mnum_style = str(style.get("measure_number_style") or "none")
     boxed_bar_num_prob = float(np.clip(style.get("boxed_bar_num_prob", 0.0) or 0.0, 0.0, 1.0))
-    _v65_boxed_active = False
     if boxed_bar_num_prob > 0.0 and float(rng.random()) < boxed_bar_num_prob:
         mnum_style = "boxed"
         mnum_prob = 1.0 if boxed_bar_num_prob >= 0.999 else max(mnum_prob, 0.85)
-        _v65_boxed_active = True
-    if not _v65_boxed_active and not allow_non_gt_text and mnum_style not in ("none", "plain", "italic_underlined"):
-        mnum_style = "plain" if mnum_style in ("boxed", "circled") else "none"
+    mnum_pos = str(style.get("measure_number_position") or "above_top").strip().lower()
+    if mnum_pos not in MEASURE_NUMBER_POSITIONS:
+        mnum_pos = "above_top"
+    mnum_align = str(style.get("measure_number_align") or "barline_left").strip().lower()
+    if mnum_align not in MEASURE_NUMBER_ALIGNS:
+        mnum_align = "barline_left"
+    raw_frame = style.get("measure_number_frame")
+    if raw_frame is not None and str(raw_frame).strip().lower() in MEASURE_NUMBER_FRAMES:
+        mnum_frame = str(raw_frame).strip().lower()
+    elif mnum_style == "boxed":
+        mnum_frame = "boxed"
+    elif mnum_style in ("circled", "pit_every_bar"):
+        mnum_frame = "circled"
+    elif mnum_style == "italic_underlined":
+        mnum_frame = "underlined"
+    else:
+        mnum_frame = "plain"
+
     if mnum_prob > 0.0 and mnum_style != "none" and mnum_style in MEASURE_NUMBER_STYLES and active_systems:
         ink_rgb = style.get("ink_rgb", (0.14, 0.12, 0.10))
         for sys_lay in active_systems:
             top_st = sys_lay.staves[0]
+            bot_st = sys_lay.staves[-1]
             sp = float(top_st.sp)
             targets = list(enumerate(sys_lay.bar_x_bounds)) if mnum_style == "pit_every_bar" else ([(0, sys_lay.bar_x_bounds[0])] if sys_lay.bar_x_bounds else [])
-            for b_idx, (bx0, _bx1) in targets:
+            for b_idx, (bx0, bx1) in targets:
                 if float(rng.random()) > mnum_prob:
                     continue
                 mnum = str(sys_lay.measure_start + b_idx + 1)
@@ -2003,25 +2318,70 @@ def apply_post_notation_manuscript_marks(
                     if _ac_mn > 1e-4
                     else (float(rng.uniform(-0.04, 0.04)) * sp if _mj_mn > 1e-4 else 0.0)
                 )
-                mx = bx0 + sp * 0.15 + _mn_dx
-                my = float(top_st.y_center) - 3.35 * sp + _mn_dy
                 est_w = max(sp * 0.85, len(mnum) * sp * 0.65)
-                bbox = (mx - 0.25 * sp, my - 1.05 * sp, mx + est_w + 0.25 * sp, my + 0.25 * sp)
+                frame_pad_x = 0.55 * sp if mnum_frame == "parens" else 0.25 * sp
+                eff_pos = mnum_pos
+                if mnum_pos == "left_margin_outside_clef" and b_idx == 0:
+                    cand_mx = float(top_st.x_left) - est_w - 1.35 * sp - (0.30 * sp if mnum_frame == "parens" else 0.0) + _mn_dx
+                    cand_my = float(top_st.y_center) + 0.35 * sp + _mn_dy
+                    if cand_mx - frame_pad_x >= 4.0:
+                        mx, my = cand_mx, cand_my
+                    else:
+                        eff_pos = "above_top"
+                        mx = (0.5 * (bx0 + bx1) - 0.5 * est_w if mnum_align == "bar_center" else bx0 + sp * 0.15) + _mn_dx
+                        my = float(top_st.y_center) - 3.35 * sp + _mn_dy
+                elif mnum_pos == "below_bottom":
+                    sp_b = float(bot_st.sp)
+                    mx = (0.5 * (bx0 + bx1) - 0.5 * est_w if mnum_align == "bar_center" else bx0 + sp_b * 0.15) + _mn_dx
+                    my = float(bot_st.y_center) + 4.35 * sp_b + _mn_dy
+                else:
+                    eff_pos = "above_top"
+                    mx = (0.5 * (bx0 + bx1) - 0.5 * est_w if mnum_align == "bar_center" else bx0 + sp * 0.15) + _mn_dx
+                    my = float(top_st.y_center) - 3.35 * sp + _mn_dy
+                bbox = (mx - frame_pad_x, my - 1.05 * sp, mx + est_w + frame_pad_x, my + 0.25 * sp)
                 if not guard.is_safe(*bbox):
                     continue
                 _, b2 = draw_mark_text(canvas, mnum, mx, my, sp * 0.88, ink_rgb, style, rng, italic=(mnum_style == "italic_underlined"))
                 lw = max(0.85, sp * 0.10)
-                if mnum_style == "boxed":
+                if mnum_frame == "boxed":
                     _draw_wobbly_box(canvas, b2[0] - 0.2 * sp, b2[1] - 0.1 * sp, b2[2] + 0.2 * sp, b2[3] + 0.1 * sp, lw, ink_rgb, style, rng)
-                elif mnum_style in ("circled", "pit_every_bar"):
+                elif mnum_frame == "circled":
                     _draw_oval_loop(canvas, 0.5 * (b2[0] + b2[2]), 0.5 * (b2[1] + b2[3]), 0.65 * (b2[2] - b2[0]) + 0.2 * sp, 0.7 * sp, lw, ink_rgb, style, rng)
-                elif mnum_style == "italic_underlined":
+                elif mnum_frame == "underlined":
                     draw_calligraphic_polyline(canvas, np.array([[b2[0], b2[3] + 0.1 * sp], [b2[2], b2[3] + 0.05 * sp]], dtype=np.float64), ink_rgb, lw, style, kind="annotation")
+                elif mnum_frame == "parens":
+                    ymid = 0.5 * (b2[1] + b2[3])
+                    p_h = 0.58 * (b2[3] - b2[1])
+                    lp = np.array(
+                        [[b2[0] - 0.08 * sp, ymid - p_h], [b2[0] - 0.30 * sp, ymid], [b2[0] - 0.08 * sp, ymid + p_h]],
+                        dtype=np.float64,
+                    )
+                    rp = np.array(
+                        [[b2[2] + 0.08 * sp, ymid - p_h], [b2[2] + 0.30 * sp, ymid], [b2[2] + 0.08 * sp, ymid + p_h]],
+                        dtype=np.float64,
+                    )
+                    draw_calligraphic_polyline(canvas, lp, ink_rgb, lw, style, kind="annotation")
+                    draw_calligraphic_polyline(canvas, rp, ink_rgb, lw, style, kind="annotation")
                 guard.reserve(*bbox)
-                _log_mark(marks_out, layer="measure_numbers", persona=persona, kind="measure_number",
-                          substyle=mnum_style, bbox_xyxy=b2, tool="scribe_ink", color_rgb=ink_rgb, text=mnum,
-                          system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx,
-                          allow_non_gt_text=allow_non_gt_text)
+                _log_mark(
+                    marks_out,
+                    layer="measure_numbers",
+                    persona=persona,
+                    kind="measure_number",
+                    substyle=mnum_style,
+                    bbox_xyxy=b2,
+                    tool="scribe_ink",
+                    color_rgb=ink_rgb,
+                    text=mnum,
+                    system_index=sys_lay.system_index,
+                    measure_index=sys_lay.measure_start + b_idx,
+                    allow_non_gt_text=allow_non_gt_text,
+                    extra={
+                        "position": eff_pos,
+                        "align": mnum_align,
+                        "frame": mnum_frame,
+                    },
+                )
 
     # Layer 4b (Round 42 Wave 4): GT-safe periodic measure numbers & non-text scribe-ink micro-marks
     if not clean_paper and active_systems:

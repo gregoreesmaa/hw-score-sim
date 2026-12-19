@@ -51,11 +51,11 @@ def _l1_diff(a: np.ndarray, b: np.ndarray) -> float:
 
 class TestRestVariantsRegistry(unittest.TestCase):
     def test_exact_counts_and_disjoint_registries(self) -> None:
-        self.assertEqual(len(NEW_QUARTER_REST_ARCHETYPES), 18)
-        self.assertEqual(len(FLAGGED_REST_ARCHETYPES), 6)
-        self.assertEqual(len(BAR_REST_ARCHETYPES), 6)
-        self.assertEqual(len(ALL_NEW_PAUSE_ARCHETYPES), 30)
-        self.assertEqual(len(set(ALL_NEW_PAUSE_ARCHETYPES)), 30)
+        self.assertEqual(len(NEW_QUARTER_REST_ARCHETYPES), 19)
+        self.assertEqual(len(FLAGGED_REST_ARCHETYPES), 8)
+        self.assertEqual(len(BAR_REST_ARCHETYPES), 8)
+        self.assertEqual(len(ALL_NEW_PAUSE_ARCHETYPES), 35)
+        self.assertEqual(len(set(ALL_NEW_PAUSE_ARCHETYPES)), 35)
         self.assertEqual(
             set(ALL_NEW_PAUSE_ARCHETYPES),
             set(PAUSE_ARCHETYPE_DESCRIPTIONS.keys()),
@@ -157,7 +157,7 @@ class TestRestVariantsRendering(unittest.TestCase):
             + [("eighth", a) for a in FLAGGED_REST_ARCHETYPES]
             + [("whole", a) for a in BAR_REST_ARCHETYPES]
         )
-        self.assertEqual(len(cases), 30)
+        self.assertEqual(len(cases), 35)
 
         for idx, (kind, arch) in enumerate(cases):
             rng = np.random.default_rng(4000 + idx)

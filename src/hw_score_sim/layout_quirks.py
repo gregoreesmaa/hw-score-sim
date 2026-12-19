@@ -20,6 +20,20 @@ PAPER_TYPES: tuple[str, ...] = (
     "soviet_green_tint",
 )
 
+PAPER_BINDING_MODES: tuple[str, ...] = (
+    "none",
+    "three_hole_punch",
+    "two_hole_euro",
+    "wire_spiral_left",
+    "wire_spiral_top",
+    "book_gutter_shadow_left",
+    "book_gutter_shadow_right",
+    "binder_rings_with_donuts",
+    "torn_punch_holes",
+    "taped_spine_hinge",
+    "scotch_tape_edge_repair",
+)
+
 _PAPER_TYPE_TINTS: dict[str, tuple[float, float, float]] = {
     "aged_rag": (0.855, 0.78, 0.66),
     "bright_white": (0.968, 0.960, 0.948),
@@ -496,8 +510,13 @@ def make_manuscript_paper(
                 img[:, margin_x : margin_x + 2, :] * 0.68 + margin_rgb[None, None, :] * 0.32
             )
         # Subtle spiral-binding punch holes along far-left edge
-        # (skip when paper_binding_mode == 'wire_spiral_left' draws the wire-spiral holes below)
-        if str(style.get("paper_binding_mode") or "none").strip().lower() != "wire_spiral_left":
+        # (skip when paper_binding_mode already renders left-edge punch/ring/spine hardware below)
+        if str(style.get("paper_binding_mode") or "none").strip().lower() not in (
+            "wire_spiral_left",
+            "binder_rings_with_donuts",
+            "torn_punch_holes",
+            "taped_spine_hinge",
+        ):
             hole_x = max(4, int(round(width * 0.025)))
             hole_r = max(2.5, min(width, height) * 0.012)
             hole_step = max(18, int(round(height / 18.0)))
@@ -668,6 +687,181 @@ def make_manuscript_paper(
         dist_edge = xs_g if binding_mode == "book_gutter_shadow_left" else (width - 1.0 - xs_g)
         shadow = np.exp(-dist_edge / max(24.0, width * 0.065)) * np.float32(0.30)
         img *= (1.0 - shadow[None, :, None])
+    elif binding_mode == "binder_rings_with_donuts":
+        # 3-ring binder punches with bright white adhesive reinforcement donuts + chrome binder ring arcs (margin-only)
+        fracs = (0.14, 0.50, 0.86)
+        hx = min(width * 0.036, max(12.0, width * 0.032))
+        hr = min(width * 0.014, max(5.0, min(width, height) * 0.014))
+        donut_outer = hr * 1.92
+        yy_b, xx_b = np.ogrid[:height, :width]
+        donut_rgb = np.array([0.975, 0.972, 0.960], dtype=np.float32)
+        for yf in fracs:
+            yh = height * yf
+            y0 = max(0, int(yh - donut_outer * 1.35))
+            y1 = min(height, int(yh + donut_outer * 1.35) + 1)
+            x0 = 0
+            x1 = min(width, int(hx + donut_outer * 1.35) + 1)
+            if y1 <= y0 or x1 <= x0:
+                continue
+            dy = (yy_b[y0:y1, :] - yh).astype(np.float32)
+            dx = (xx_b[:, x0:x1] - hx).astype(np.float32)
+            d = np.hypot(dy, dx)
+            # Matte adhesive reinforcement donut ring around the punch hole
+            outer_m = np.clip(donut_outer + 0.6 - d, 0.0, 1.0)
+            inner_m = np.clip(d - (hr - 0.3), 0.0, 1.0)
+            donut_m = (outer_m * inner_m)[..., None] * np.float32(0.88)
+            outer_shadow = np.exp(-0.5 * ((d - donut_outer) / max(1.0, hr * 0.14)) ** 2)[..., None] * np.float32(0.18)
+            img[y0:y1, x0:x1, :] = (
+                img[y0:y1, x0:x1, :] * (1.0 - outer_shadow) * (1.0 - donut_m)
+                + donut_rgb[None, None, :] * donut_m
+            )
+            # Dark punched hole cutout
+            hole = np.clip(hr + 0.5 - d, 0.0, 1.0)[..., None]
+            img[y0:y1, x0:x1, :] = img[y0:y1, x0:x1, :] * (1.0 - 0.88 * hole) + np.float32(0.15) * (0.88 * hole)
+            # Metallic chrome binder ring bar entering from far-left edge into the hole
+            ring_hw = max(2.0, hr * 0.42)
+            ring_y = np.exp(-0.5 * (dy / ring_hw) ** 2)
+            in_ring_x = (xx_b[:, x0:x1] <= hx + hr * 0.35).astype(np.float32)
+            ring_m = (ring_y * in_ring_x)[..., None]
+            # Specular highlight ridge along ring centerline
+            spec = np.exp(-0.5 * ((dy + ring_hw * 0.28) / max(0.8, ring_hw * 0.30)) ** 2) * in_ring_x
+            chrome_val = np.clip(np.float32(0.42) + np.float32(0.46) * spec, 0.0, 0.96)[..., None]
+            img[y0:y1, x0:x1, :] = img[y0:y1, x0:x1, :] * (1.0 - 0.92 * ring_m) + chrome_val * (0.92 * ring_m)
+    elif binding_mode == "torn_punch_holes":
+        # 3-hole left-margin punches where 1-2 holes are ripped through to the left paper edge (margin-only)
+        fracs = (0.14, 0.50, 0.86)
+        hx = min(width * 0.036, max(12.0, width * 0.032))
+        hr = min(width * 0.015, max(5.5, min(width, height) * 0.015))
+        # Guarantee at least 1 torn hole (usually 1-2)
+        n_torn = int(rng.integers(1, 3))
+        torn_set = set(int(i) for i in rng.choice(len(fracs), size=n_torn, replace=False))
+        yy_b, xx_b = np.ogrid[:height, :width]
+        for idx_f, yf in enumerate(fracs):
+            yh = height * yf
+            y0 = max(0, int(yh - hr * 2.1))
+            y1 = min(height, int(yh + hr * 2.1) + 1)
+            x0 = 0
+            x1 = min(width, int(hx + hr * 1.8) + 1)
+            if y1 <= y0 or x1 <= x0:
+                continue
+            dy = (yy_b[y0:y1, :] - yh).astype(np.float32)
+            dx = (xx_b[:, x0:x1] - hx).astype(np.float32)
+            d = np.hypot(dy, dx)
+            cutout = np.clip(hr + 0.5 - d, 0.0, 1.0)
+            if idx_f in torn_set:
+                # Jagged V-notch rip from hole center out to x=0
+                xs_loc = xx_b[:, x0:x1].astype(np.float32)
+                frac_x = np.clip(1.0 - xs_loc / max(1.0, hx), 0.0, 1.0)
+                rip_half_h = hr * (0.72 + 0.55 * frac_x)
+                jagged = (
+                    np.sin(xs_loc * 0.45 + float(rng.uniform(0.0, 6.28))) * (hr * 0.14)
+                    + np.cos(xs_loc * 1.15 + float(rng.uniform(0.0, 6.28))) * (hr * 0.08)
+                )
+                in_rip = np.where(
+                    xs_loc <= hx + 0.5,
+                    np.clip((rip_half_h + jagged - np.abs(dy)) * 0.85 + 0.5, 0.0, 1.0),
+                    0.0,
+                ).astype(np.float32)
+                cutout = np.maximum(cutout, in_rip)
+                # Ragged lighter torn-paper fiber fringe right around the rip perimeter
+                fringe = np.clip(
+                    np.exp(-0.5 * ((np.abs(dy) - (rip_half_h + jagged)) / max(1.0, hr * 0.18)) ** 2)
+                    * (xs_loc <= hx + hr * 0.6).astype(np.float32)
+                    * (1.0 - cutout),
+                    0.0,
+                    1.0,
+                )[..., None] * np.float32(0.24)
+                img[y0:y1, x0:x1, :] = np.clip(img[y0:y1, x0:x1, :] + fringe * np.float32(0.14), 0.0, 1.0)
+            hole_m = cutout[..., None]
+            rim = np.exp(-0.5 * ((d - hr) / max(1.2, hr * 0.14)) ** 2)[..., None] * np.float32(0.24) * (1.0 - hole_m)
+            img[y0:y1, x0:x1, :] = img[y0:y1, x0:x1, :] * (1.0 - rim) * (1.0 - 0.88 * hole_m) + np.float32(0.17) * (0.88 * hole_m)
+    elif binding_mode == "taped_spine_hinge":
+        # Cloth/linen archival book-binding tape strip along left or right spine edge (strictly <= 4.5% margin)
+        on_left = bool(rng.random() < 0.82)
+        tape_w = max(8, int(round(width * float(rng.uniform(0.024, 0.042)))))
+        tape_w = min(tape_w, max(8, int(width * 0.045)))
+        is_black_cloth = bool(rng.random() < 0.65)
+        tape_rgb = (
+            np.array([0.14, 0.14, 0.15], dtype=np.float32)
+            if is_black_cloth
+            else np.array([0.74, 0.69, 0.58], dtype=np.float32)
+        )
+        y_idx = np.arange(height, dtype=np.float32)
+        edge_wob = (
+            float(rng.uniform(0.5, 1.6)) * np.sin(2.0 * np.pi * y_idx / max(60.0, height * 0.45) + float(rng.uniform(0, 6.28)))
+            + float(rng.uniform(0.2, 0.8)) * np.sin(2.0 * np.pi * y_idx / max(24.0, height * 0.14) + float(rng.uniform(0, 6.28)))
+        )
+        pad_w = min(width, tape_w + 6)
+        xs_loc = np.arange(pad_w, dtype=np.float32)[None, :]
+        dist_from_edge = xs_loc if on_left else (pad_w - 1.0 - xs_loc)
+        edge_pos = np.float32(tape_w) + edge_wob[:, None]
+        tape_m = np.clip(edge_pos - dist_from_edge + np.float32(0.5), 0.0, 1.0)
+        # Fine woven-cloth cross-hatch texture
+        weave = (
+            np.sin(y_idx[:, None] * 1.45) * np.float32(0.018)
+            + np.sin(xs_loc * 1.65) * np.float32(0.018)
+        )
+        # Subtle inner adhesive/thickness shadow right next to the tape edge
+        seam_shadow = (
+            np.exp(-0.5 * ((dist_from_edge - edge_pos - np.float32(1.4)) / np.float32(1.4)) ** 2)
+            * (1.0 - tape_m)
+            * np.float32(0.18)
+        )
+        x0, x1 = (0, pad_w) if on_left else (width - pad_w, width)
+        patch = img[:, x0:x1, :]
+        t_col = np.clip(tape_rgb[None, None, :] + weave[:, :, None], 0.04, 0.96)
+        img[:, x0:x1, :] = (
+            patch * (1.0 - seam_shadow[:, :, None]) * (1.0 - 0.94 * tape_m[:, :, None])
+            + t_col * (0.94 * tape_m[:, :, None])
+        )
+    elif binding_mode == "scotch_tape_edge_repair":
+        # 1-3 translucent glossy/aged-amber cellophane tape repair strips strictly within outer <=5% margins
+        n_strips = int(rng.integers(1, 4))
+        edges = list(rng.choice(["left", "right", "top", "bottom"], size=n_strips, replace=True))
+        tape_rgb = np.array([0.95, 0.90, 0.72], dtype=np.float32)
+        for edge in edges:
+            alpha_t = float(rng.uniform(0.24, 0.36))
+            if edge in ("left", "right"):
+                tw = max(8, int(round(width * float(rng.uniform(0.026, 0.046)))))
+                th = max(24, int(round(height * float(rng.uniform(0.06, 0.14)))))
+                cy = int(round(height * float(rng.uniform(0.14, 0.86))))
+                y0 = max(0, cy - th // 2)
+                y1 = min(height, cy + th // 2)
+                x0, x1 = (0, min(width, tw)) if edge == "left" else (max(0, width - tw), width)
+                if y1 <= y0 + 4 or x1 <= x0 + 4:
+                    continue
+                yy_t, xx_t = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+                # Serrated dispenser-cut inner vertical edge
+                serr = np.abs(((yy_t - y0) % 6.0) - 3.0) * 0.55
+                if edge == "left":
+                    inside = np.clip((float(x1) - 2.0 - serr - xx_t) * 1.2 + 0.5, 0.0, 1.0)
+                else:
+                    inside = np.clip((xx_t - (float(x0) + 2.0 + serr)) * 1.2 + 0.5, 0.0, 1.0)
+                # Subtle edge-border dust/adhesive rim
+                rim_y = np.exp(-0.5 * ((np.minimum(yy_t - y0, y1 - 1 - yy_t)) / 1.2) ** 2) * 0.10
+                # Faint tear hairline under the tape
+                tear_y = np.exp(-0.5 * ((yy_t - cy) / 0.8) ** 2) * 0.12 * inside
+            else:
+                th = max(8, int(round(height * float(rng.uniform(0.022, 0.042)))))
+                tw = max(28, int(round(width * float(rng.uniform(0.07, 0.15)))))
+                cx = int(round(width * float(rng.uniform(0.14, 0.86))))
+                x0 = max(0, cx - tw // 2)
+                x1 = min(width, cx + tw // 2)
+                y0, y1 = (0, min(height, th)) if edge == "top" else (max(0, height - th), height)
+                if y1 <= y0 + 4 or x1 <= x0 + 4:
+                    continue
+                yy_t, xx_t = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+                serr = np.abs(((xx_t - x0) % 6.0) - 3.0) * 0.55
+                if edge == "top":
+                    inside = np.clip((float(y1) - 2.0 - serr - yy_t) * 1.2 + 0.5, 0.0, 1.0)
+                else:
+                    inside = np.clip((yy_t - (float(y0) + 2.0 + serr)) * 1.2 + 0.5, 0.0, 1.0)
+                rim_y = np.exp(-0.5 * ((np.minimum(xx_t - x0, x1 - 1 - xx_t)) / 1.2) ** 2) * 0.10
+                tear_y = np.exp(-0.5 * ((xx_t - cx) / 0.8) ** 2) * 0.12 * inside
+            m_t = (inside * np.float32(alpha_t))[..., None]
+            patch = img[y0:y1, x0:x1, :]
+            patch = patch * (1.0 - tear_y[..., None]) * (1.0 - rim_y[..., None] * inside[..., None])
+            img[y0:y1, x0:x1, :] = np.clip(patch * (1.0 - m_t) + tape_rgb[None, None, :] * m_t, 0.0, 1.0)
 
     # 9. Optional archival scanner-bed margins & edge borders (subtle/asymmetric dark or parchment mount)
     border_style = str(style.get("scanner_border_mode") or "none").strip().lower()

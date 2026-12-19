@@ -39,10 +39,10 @@ def _l1_diff(a: np.ndarray, b: np.ndarray) -> float:
 
 class TestStructuralGlyphs(unittest.TestCase):
     def test_registry_counts_and_uniqueness(self) -> None:
-        self.assertEqual(len(sg.CLEF_ARCHETYPES), 18)
+        self.assertEqual(len(sg.CLEF_ARCHETYPES), 21)
         self.assertEqual(len(sg.KEYSIG_ARCHETYPES), 18)
         self.assertEqual(len(sg.BARLINE_ARCHETYPES), 18)
-        self.assertEqual(len(set(sg.CLEF_ARCHETYPES)), 18)
+        self.assertEqual(len(set(sg.CLEF_ARCHETYPES)), 21)
         self.assertEqual(len(set(sg.KEYSIG_ARCHETYPES)), 18)
         self.assertEqual(len(set(sg.BARLINE_ARCHETYPES)), 18)
 

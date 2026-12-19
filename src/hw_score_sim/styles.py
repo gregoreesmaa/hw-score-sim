@@ -1159,6 +1159,25 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "vs_page_turn_prob": (0.0, 1.0),
     "boxed_bar_num_prob": (0.0, 1.0),
     "crossed_out_margin_bar_prob": (0.0, 1.0),
+    # Wave A/B Handwritten Stylistic Liberties numeric knobs
+    "marcato_upright_below_prob": (0.0, 1.0),
+    "dynamic_shared_ff_bar_prob": (0.0, 1.0),
+    "hairpin_arm_len_asym_sp": (-0.65, 0.65),
+    "timesig_numerator_only_prob": (0.0, 0.50),
+    "multi_flag_connected_prob": (0.0, 1.0),
+    "flag_left_on_downstem_prob": (0.0, 1.0),
+    "x_head_aspect": (0.55, 1.55),
+    "diamond_angle_deg": (-28.0, 18.0),
+    "ledger_asymmetry": (-0.45, 0.45),
+    "sharp_crossbar_tilt_deg": (-10.0, 28.0),
+    "flat_stem_height_sp": (0.95, 2.15),
+    "flat_belly_fill_prob": (0.0, 1.0),
+    "double_flat_kerning_sp": (0.14, 0.50),
+    "repeat_four_dots_prob": (0.0, 1.0),
+    "fermata_below_prob": (0.0, 1.0),
+    "eyeglasses_prob": (0.0, 1.0),
+    "breath_mark_prob": (0.0, 1.0),
+    "conductor_arrow_prob": (0.0, 1.0),
 }
 
 _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
@@ -1213,6 +1232,25 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     # v0.10.16 §3.2 neutral defaults
     "iron_gall_corrosion_prob": 0.0,
     "custodes_prob": 0.0,
+    # Wave A/B Handwritten Stylistic Liberties neutral defaults
+    "marcato_upright_below_prob": 0.0,
+    "dynamic_shared_ff_bar_prob": 0.0,
+    "hairpin_arm_len_asym_sp": 0.0,
+    "timesig_numerator_only_prob": 0.0,
+    "multi_flag_connected_prob": 0.0,
+    "flag_left_on_downstem_prob": 0.0,
+    "x_head_aspect": 1.0,
+    "diamond_angle_deg": 0.0,
+    "ledger_asymmetry": 0.0,
+    "sharp_crossbar_tilt_deg": 8.0,
+    "flat_stem_height_sp": 1.45,
+    "flat_belly_fill_prob": 0.0,
+    "double_flat_kerning_sp": 0.30,
+    "repeat_four_dots_prob": 0.0,
+    "fermata_below_prob": 0.0,
+    "eyeglasses_prob": 0.0,
+    "breath_mark_prob": 0.0,
+    "conductor_arrow_prob": 0.0,
     "colla_parte_prob": 0.0,
     "ditto_repeat_prob": 0.0,
     "whiteout_pasteover_prob": 0.0,
@@ -1861,6 +1899,18 @@ def interpolate_styles(
         "dot_archetype", "tuplet_archetype", "grace_slash_archetype",
         "arpeggio_archetype", "courtesy_archetype", "brace_archetype",
         "volta_archetype", "multibar_archetype", "l3_script_style",
+        # Wave A/B Handwritten Stylistic Liberties discrete keys
+        "navigation_archetype", "tremolo_archetype", "bowing_archetype",
+        "trill_symbol_style", "staccato_style", "marcato_aspect",
+        "mordent_style", "turn_style", "dynamic_letter_style",
+        "dynamic_enclosure", "multibar_numeral_frame",
+        "measure_repeat_archetype", "mrep_numeral_mode",
+        "breve_style", "slash_style", "ledger_slant_sign",
+        "double_sharp_style", "microtone_style",
+        "repeat_bar_style", "repeat_wing_style", "percussion_clef_style",
+        "eyeglasses_style", "conductor_arrow_kind",
+        "measure_number_position", "measure_number_align", "measure_number_frame",
+        "chord_shorthand_dialect",
     ):
         va = sa.get(opt_disc_key)
         vb = sb.get(opt_disc_key)
@@ -2092,6 +2142,220 @@ def sample_random_scribe(
     for k_v65, v_v65 in sample_v65_style_options(scribe, rng).items():
         if k_v65 not in scribe:
             scribe[k_v65] = v_v65
+
+    # Wave A/B Handwritten Stylistic Liberties: era-appropriate sampling of all morphological,
+    # expressive, structural, manuscript-mark, and layout-quirk knobs.
+    _era_l = str(scribe.get("era", "")).lower()
+    _name_l = str(scribe.get("name", "")).lower()
+    _is_jazz = any(k in _era_l or k in _name_l for k in ("jazz", "bigband", "studio", "copyist", "realbook", "pop", "broadway"))
+    _is_hist = any(k in _era_l or k in _name_l for k in ("baroque", "classical", "romantic", "18c", "19c", "renaissance"))
+    _is_tablet = bool(scribe.get("is_tablet_stylus", False))
+    _explore_ab = (base_style is None) or (j > 0.0 and rng.random() < 0.65)
+
+    from .expressive_glyphs import (
+        BOWING_ARCHETYPES,
+        NAVIGATION_ARCHETYPES,
+        TREMOLO_ARCHETYPES,
+    )
+    from .glyph_variants import MEASURE_REPEAT_ARCHETYPES, MREP_NUMERAL_MODES
+    from .layout_quirks import PAPER_BINDING_MODES
+    from .manuscript_marks import (
+        CONDUCTOR_ARROW_KINDS,
+        EYEGLASSES_STYLES,
+        MEASURE_NUMBER_ALIGNS,
+        MEASURE_NUMBER_FRAMES,
+        MEASURE_NUMBER_POSITIONS,
+    )
+
+    def _pick_weighted(opts: tuple[str, ...], weights: list[float]) -> str:
+        arr = np.asarray(weights, dtype=np.float64)
+        arr = arr / float(arr.sum())
+        return str(opts[int(rng.choice(len(opts), p=arr))])
+
+    if "navigation_archetype" not in scribe or _explore_ab:
+        if _is_jazz:
+            scribe["navigation_archetype"] = _pick_weighted(NAVIGATION_ARCHETYPES, [0.15, 0.35, 0.25, 0.15, 0.10])
+        elif _is_hist:
+            scribe["navigation_archetype"] = _pick_weighted(NAVIGATION_ARCHETYPES, [0.42, 0.06, 0.10, 0.12, 0.30])
+        else:
+            scribe["navigation_archetype"] = str(NAVIGATION_ARCHETYPES[int(rng.integers(0, len(NAVIGATION_ARCHETYPES)))])
+
+    if "tremolo_archetype" not in scribe or _explore_ab:
+        scribe["tremolo_archetype"] = str(TREMOLO_ARCHETYPES[int(rng.integers(0, len(TREMOLO_ARCHETYPES)))])
+    if "bowing_archetype" not in scribe or _explore_ab:
+        scribe["bowing_archetype"] = str(BOWING_ARCHETYPES[int(rng.integers(0, len(BOWING_ARCHETYPES)))])
+
+    if "trill_symbol_style" not in scribe or _explore_ab:
+        _trill_opts = ("tr", "tr_dot", "t_dot", "t_bare", "script_tr", "baroque_plus")
+        if _is_hist:
+            scribe["trill_symbol_style"] = _pick_weighted(_trill_opts, [0.22, 0.18, 0.16, 0.12, 0.20, 0.12])
+        else:
+            scribe["trill_symbol_style"] = _pick_weighted(_trill_opts, [0.38, 0.24, 0.12, 0.08, 0.14, 0.04])
+
+    if "staccato_style" not in scribe or _explore_ab:
+        scribe["staccato_style"] = "vertical_tick" if float(rng.random()) < (0.28 if _is_hist else 0.16) else "dot"
+    if "marcato_upright_below_prob" not in scribe:
+        scribe["marcato_upright_below_prob"] = round(float(rng.uniform(0.25, 0.65) if _is_jazz else rng.uniform(0.05, 0.30)), 4)
+    if "marcato_aspect" not in scribe or _explore_ab:
+        scribe["marcato_aspect"] = _pick_weighted(("squat", "standard", "tall_steeple"), [0.24, 0.50, 0.26])
+    if "mordent_style" not in scribe or _explore_ab:
+        scribe["mordent_style"] = "long_trill_mordent" if float(rng.random()) < (0.38 if _is_hist else 0.20) else "classic"
+    if "turn_style" not in scribe or _explore_ab:
+        scribe["turn_style"] = "vertical_s" if float(rng.random()) < (0.35 if _is_hist else 0.18) else "classic"
+
+    if "dynamic_letter_style" not in scribe or _explore_ab:
+        _dyn_opts = ("cursive", "upright_block", "open_loop_p")
+        if _is_jazz:
+            scribe["dynamic_letter_style"] = _pick_weighted(_dyn_opts, [0.35, 0.45, 0.20])
+        elif _is_hist:
+            scribe["dynamic_letter_style"] = _pick_weighted(_dyn_opts, [0.55, 0.10, 0.35])
+        else:
+            scribe["dynamic_letter_style"] = _pick_weighted(_dyn_opts, [0.45, 0.28, 0.27])
+    if "dynamic_shared_ff_bar_prob" not in scribe:
+        scribe["dynamic_shared_ff_bar_prob"] = round(float(rng.uniform(0.20, 0.72)), 4)
+    if "dynamic_enclosure" not in scribe or _explore_ab:
+        _enc_opts = ("none", "box", "circle", "parens")
+        if _is_jazz:
+            scribe["dynamic_enclosure"] = _pick_weighted(_enc_opts, [0.64, 0.16, 0.12, 0.08])
+        else:
+            scribe["dynamic_enclosure"] = _pick_weighted(_enc_opts, [0.80, 0.07, 0.07, 0.06])
+
+    if "hairpin_arm_len_asym_sp" not in scribe:
+        scribe["hairpin_arm_len_asym_sp"] = 0.0 if _is_tablet else round(float(rng.uniform(-0.38, 0.38)), 4)
+
+    if "multibar_numeral_frame" not in scribe or _explore_ab:
+        _mb_frames = ("bare", "circled", "boxed", "underlined")
+        if _is_jazz:
+            scribe["multibar_numeral_frame"] = _pick_weighted(_mb_frames, [0.48, 0.18, 0.22, 0.12])
+        else:
+            scribe["multibar_numeral_frame"] = _pick_weighted(_mb_frames, [0.68, 0.12, 0.10, 0.10])
+
+    if "timesig_numerator_only_prob" not in scribe:
+        scribe["timesig_numerator_only_prob"] = round(
+            float(rng.uniform(0.03, 0.09) if (_is_hist or _is_jazz) else rng.uniform(0.0, 0.04)), 4
+        )
+
+    if "measure_repeat_archetype" not in scribe or _explore_ab:
+        if _is_jazz:
+            scribe["measure_repeat_archetype"] = _pick_weighted(
+                MEASURE_REPEAT_ARCHETYPES, [0.22, 0.22, 0.10, 0.28, 0.06, 0.12]
+            )
+        elif _is_hist:
+            scribe["measure_repeat_archetype"] = _pick_weighted(
+                MEASURE_REPEAT_ARCHETYPES, [0.30, 0.14, 0.12, 0.04, 0.22, 0.18]
+            )
+        else:
+            scribe["measure_repeat_archetype"] = str(
+                MEASURE_REPEAT_ARCHETYPES[int(rng.integers(0, len(MEASURE_REPEAT_ARCHETYPES)))]
+            )
+    if "mrep_numeral_mode" not in scribe or _explore_ab:
+        scribe["mrep_numeral_mode"] = _pick_weighted(MREP_NUMERAL_MODES, [0.55, 0.18, 0.15, 0.12])
+
+    if "multi_flag_connected_prob" not in scribe:
+        scribe["multi_flag_connected_prob"] = round(float(rng.uniform(0.10, 0.55)), 4)
+    if "flag_left_on_downstem_prob" not in scribe:
+        scribe["flag_left_on_downstem_prob"] = round(
+            float(rng.uniform(0.06, 0.26) if _is_hist else rng.uniform(0.0, 0.10)), 4
+        )
+
+    if "breve_style" not in scribe or _explore_ab:
+        scribe["breve_style"] = _pick_weighted(("double_bar_oval", "single_bar_oval", "box_rect"), [0.45, 0.28, 0.27])
+    if "slash_style" not in scribe or _explore_ab:
+        scribe["slash_style"] = _pick_weighted(("parallelogram", "single_chisel", "thin_hollow"), [0.46, 0.34, 0.20])
+    if "x_head_aspect" not in scribe:
+        scribe["x_head_aspect"] = round(float(rng.uniform(0.76, 1.28)), 4)
+    if "diamond_angle_deg" not in scribe:
+        scribe["diamond_angle_deg"] = round(float(rng.uniform(-16.0, 6.0)), 3)
+
+    if "ledger_asymmetry" not in scribe:
+        scribe["ledger_asymmetry"] = 0.0 if _is_tablet else round(float(rng.uniform(-0.26, 0.34)), 4)
+    if "ledger_slant_sign" not in scribe:
+        scribe["ledger_slant_sign"] = -1 if float(rng.random()) < 0.55 else 1
+
+    if "double_sharp_style" not in scribe or _explore_ab:
+        scribe["double_sharp_style"] = _pick_weighted(
+            ("classic_blobs", "bare_x", "double_hash", "serif_cross"),
+            [0.42, 0.26, 0.16, 0.16],
+        )
+    if "sharp_crossbar_tilt_deg" not in scribe:
+        scribe["sharp_crossbar_tilt_deg"] = round(float(rng.uniform(-3.0, 20.0)), 3)
+    if "flat_stem_height_sp" not in scribe:
+        scribe["flat_stem_height_sp"] = round(float(rng.uniform(1.15, 1.85)), 4)
+    if "flat_belly_fill_prob" not in scribe:
+        scribe["flat_belly_fill_prob"] = round(float(rng.uniform(0.0, 0.42)), 4)
+    if "double_flat_kerning_sp" not in scribe:
+        scribe["double_flat_kerning_sp"] = round(float(rng.uniform(0.20, 0.42)), 4)
+    if "microtone_style" not in scribe or _explore_ab:
+        scribe["microtone_style"] = _pick_weighted(("stein_zimmermann", "arrowed", "slashed_flat"), [0.50, 0.28, 0.22])
+
+    if "repeat_four_dots_prob" not in scribe:
+        scribe["repeat_four_dots_prob"] = round(
+            float(rng.uniform(0.08, 0.32) if _is_hist else rng.uniform(0.0, 0.08)), 4
+        )
+    if "repeat_bar_style" not in scribe or _explore_ab:
+        scribe["repeat_bar_style"] = _pick_weighted(
+            ("standard", "single_bar", "double_thin", "heavy_center"),
+            [0.64, 0.14, 0.12, 0.10],
+        )
+    if "repeat_wing_style" not in scribe or _explore_ab:
+        scribe["repeat_wing_style"] = _pick_weighted(("curved_horn", "square_bracket", "filled_wedge"), [0.46, 0.28, 0.26])
+    if "percussion_clef_style" not in scribe or _explore_ab:
+        scribe["percussion_clef_style"] = _pick_weighted(
+            ("double_bar", "hollow_box", "double_slash", "heavy_block"),
+            [0.45, 0.22, 0.18, 0.15],
+        )
+
+    if "eyeglasses_style" not in scribe or _explore_ab:
+        scribe["eyeglasses_style"] = str(EYEGLASSES_STYLES[int(rng.integers(0, len(EYEGLASSES_STYLES)))])
+    if "conductor_arrow_kind" not in scribe or _explore_ab:
+        scribe["conductor_arrow_kind"] = str(CONDUCTOR_ARROW_KINDS[int(rng.integers(0, len(CONDUCTOR_ARROW_KINDS)))])
+    if "measure_number_position" not in scribe or _explore_ab:
+        scribe["measure_number_position"] = _pick_weighted(MEASURE_NUMBER_POSITIONS, [0.58, 0.24, 0.18])
+    if "measure_number_align" not in scribe or _explore_ab:
+        scribe["measure_number_align"] = _pick_weighted(MEASURE_NUMBER_ALIGNS, [0.65, 0.35])
+    if "measure_number_frame" not in scribe or _explore_ab:
+        scribe["measure_number_frame"] = _pick_weighted(MEASURE_NUMBER_FRAMES, [0.52, 0.18, 0.14, 0.09, 0.07])
+
+    if "paper_binding_mode" not in scribe or (base_style is None and j > 0.0 and rng.random() < 0.35):
+        if _is_hist:
+            scribe["paper_binding_mode"] = _pick_weighted(
+                PAPER_BINDING_MODES,
+                [0.52, 0.01, 0.02, 0.01, 0.01, 0.16, 0.14, 0.01, 0.02, 0.07, 0.03],
+            )
+        else:
+            scribe["paper_binding_mode"] = _pick_weighted(
+                PAPER_BINDING_MODES,
+                [0.48, 0.08, 0.06, 0.07, 0.04, 0.05, 0.04, 0.05, 0.04, 0.05, 0.04],
+            )
+
+    if "fermata_below_prob" not in scribe:
+        scribe["fermata_below_prob"] = round(float(rng.uniform(0.08, 0.22)), 4)
+
+    if "chord_shorthand_dialect" not in scribe or _explore_ab:
+        _chord_dialects = ("standard", "realbook_symbol", "berklee_jazz", "studio_compact")
+        if _is_jazz:
+            scribe["chord_shorthand_dialect"] = _pick_weighted(_chord_dialects, [0.18, 0.34, 0.28, 0.20])
+        else:
+            scribe["chord_shorthand_dialect"] = _pick_weighted(_chord_dialects, [0.62, 0.16, 0.12, 0.10])
+
+    if "staff_ruling_mode" not in scribe or (base_style is None and j > 0.0 and rng.random() < 0.35):
+        if _is_tablet:
+            scribe["staff_ruling_mode"] = "rastrum_coherent"
+        elif _is_hist:
+            scribe["staff_ruling_mode"] = _pick_weighted(
+                ("rastrum_coherent", "independent_lines", "freehand_rulerless_sketch"),
+                [0.64, 0.24, 0.12],
+            )
+        else:
+            scribe["staff_ruling_mode"] = _pick_weighted(
+                ("rastrum_coherent", "independent_lines", "freehand_rulerless_sketch"),
+                [0.55, 0.30, 0.15],
+            )
+
+    if "sp_drift_per_system" not in scribe:
+        scribe["sp_drift_per_system"] = 0.0 if _is_tablet else round(float(rng.uniform(-0.025, 0.025)), 5)
+    if "system_gap_jitter_frac" not in scribe:
+        scribe["system_gap_jitter_frac"] = 0.0 if _is_tablet else round(float(rng.uniform(0.0, 0.12)), 4)
 
     token = int(rng.integers(0, 16**6))
     scribe["name"] = f"sampled_scribe_{token:06x}"
