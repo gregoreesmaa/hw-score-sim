@@ -1183,6 +1183,7 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "beam_over_rest_prob": (0.0, 1.0),
     "beam_rest_stemlet_prob": (0.0, 1.0),
     "on_staff_whiteout_prob": (0.0, 1.0),
+    "simile_unmarked_tuplet_prob": (0.0, 1.0),
 }
 
 _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
@@ -1261,6 +1262,7 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "beam_over_rest_prob": 0.0,
     "beam_rest_stemlet_prob": 0.0,
     "on_staff_whiteout_prob": 0.0,
+    "simile_unmarked_tuplet_prob": 0.0,
     "colla_parte_prob": 0.0,
     "ditto_repeat_prob": 0.0,
     "whiteout_pasteover_prob": 0.0,
@@ -2406,6 +2408,20 @@ def sample_random_scribe(
         scribe["on_staff_whiteout_prob"] = (
             0.0 if (_is_hist or _is_tablet) else round(float(rng.uniform(0.0, 0.12)), 4)
         )
+    if "simile_unmarked_tuplet_prob" not in scribe:
+        _is_19c_20c = any(
+            k in _era_l or k in _name_l
+            for k in (
+                "19c", "20c", "21c", "romantic", "modern",
+                "jazz", "bigband", "studio", "copyist", "realbook", "pop", "broadway",
+            )
+        )
+        if _is_tablet:
+            scribe["simile_unmarked_tuplet_prob"] = 0.0
+        elif _is_19c_20c:
+            scribe["simile_unmarked_tuplet_prob"] = round(float(rng.uniform(0.20, 0.50)), 4)
+        else:
+            scribe["simile_unmarked_tuplet_prob"] = round(float(rng.uniform(0.0, 0.15)), 4)
 
     token = int(rng.integers(0, 16**6))
     scribe["name"] = f"sampled_scribe_{token:06x}"

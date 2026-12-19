@@ -36,6 +36,7 @@ def test_sample_random_scribe_populates_wave_c_knobs_and_era_gates() -> None:
         "beam_over_rest_prob",
         "beam_rest_stemlet_prob",
         "on_staff_whiteout_prob",
+        "simile_unmarked_tuplet_prob",
     )
     seen_tie_arch: set[str] = set()
     seen_chord_mode: set[str] = set()
@@ -314,3 +315,67 @@ def test_on_staff_whiteout_patches_drawn_before_gt_notes(tmp_path: Path) -> None
     )
     wo_marks = [m for m in gt.get("manuscript_marks", []) if m.get("kind") == "on_staff_whiteout_patch"]
     assert 1 <= len(wo_marks) <= 2, f"Expected 1-2 on_staff_whiteout_patch marks, got {len(wo_marks)}"
+
+
+def test_simile_unmarked_tuplets_omits_subsequent_same_ratio_beamed_tuplets(tmp_path: Path) -> None:
+    """After the first 1-2 tuplets on a page draw their numeral, omit numeral & bracket on subsequent same-ratio beamed tuplets while keeping exact GT."""
+    measures: list[MeasureData] = []
+    for m_idx in range(4):
+        evs = [
+            NoteEvent(
+                staff_steps=[2 + (j % 3)],
+                accidentals=[None],
+                duration_kind="eighth",
+                beat_offset=j / 3.0,
+                voice=1,
+                beam_group=1,
+                tuplet_id=m_idx + 1,
+                tuplet_actual=3,
+                tuplet_normal=2,
+            )
+            for j in range(3)
+        ] + [
+            NoteEvent(staff_steps=[4], accidentals=[None], duration_kind="quarter", beat_offset=1.0, voice=1),
+            NoteEvent(staff_steps=[5], accidentals=[None], duration_kind="half", beat_offset=2.0, voice=1),
+        ]
+        measures.append(MeasureData(number=m_idx + 1, clef="G-2", key_fifths=0, time_sig=(4, 4), events=evs))
+
+    score = ParsedScore(
+        title="Simile Triplets",
+        source_path="simile_trip.xml",
+        parts=[PartData(name="P", staff_index=1, measures=measures)],
+    )
+    base_st = dict(
+        styles.get_style("beethoven_hurried_autograph"),
+        beam_grouping_mode="standard_beat",
+        beam_split_to_flag_prob=0.0,
+    )
+    st_off = dict(base_st, simile_unmarked_tuplet_prob=0.0)
+    st_on = dict(base_st, simile_unmarked_tuplet_prob=1.0)
+
+    with mock.patch.object(expressive_glyphs, "draw_tuplet_variant", wraps=expressive_glyphs.draw_tuplet_variant) as m_off:
+        gt_off = renderer.render_score(score, st_off, tmp_path / "simile_off.png", seed=42, page_w=900, page_h=500, clean_paper=True)
+        assert m_off.call_count == 4, f"Expected all 4 tuplets drawn when simile_unmarked_tuplet_prob=0.0, got {m_off.call_count}"
+
+    with mock.patch.object(expressive_glyphs, "draw_tuplet_variant", wraps=expressive_glyphs.draw_tuplet_variant) as m_on:
+        gt_on = renderer.render_score(score, st_on, tmp_path / "simile_on.png", seed=42, page_w=900, page_h=500, clean_paper=True)
+        assert 1 <= m_on.call_count <= 2, (
+            f"Expected only the first 1-2 tuplets drawn under simile_unmarked_tuplet_prob=1.0, got {m_on.call_count}"
+        )
+
+    # Exact 3:2 tuplet GT and active system layout must remain completely untouched
+    assert len(gt_on["systems"]) == len(gt_off["systems"])
+    assert gt_on["systems"][0] == gt_off["systems"][0]
+    for meas in score.parts[0].measures:
+        tup_evs = [ev for ev in meas.events if getattr(ev, "tuplet_actual", None) == 3]
+        assert len(tup_evs) == 3
+        assert all(getattr(ev, "tuplet_normal", None) == 2 for ev in tup_evs)
+
+    # Verify era-appropriate sampling in sample_random_scribe()
+    st_19c = dict(styles.get_style("beethoven_hurried_autograph"), era="19c_romantic", is_tablet_stylus=False)
+    sc_19c = styles.sample_random_scribe(np.random.default_rng(123), base_style=st_19c)
+    assert 0.20 <= float(sc_19c["simile_unmarked_tuplet_prob"]) <= 0.50
+
+    st_tab = dict(styles.get_style("beethoven_hurried_autograph"), era="20c_modern", is_tablet_stylus=True)
+    sc_tab = styles.sample_random_scribe(np.random.default_rng(123), base_style=st_tab)
+    assert float(sc_tab["simile_unmarked_tuplet_prob"]) == 0.0

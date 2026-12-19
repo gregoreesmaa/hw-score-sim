@@ -4247,6 +4247,11 @@ def render_score_handwritten(
         if (_has_multi_staff or _sys_divider_prob >= 0.999) and float(np_rng.random()) < _sys_divider_prob:
             _sys_divider_mode = "left_right"
             _sys_divider_bold = True
+    _simile_tuplet_prob = float(np.clip(style.get("simile_unmarked_tuplet_prob", 0.0) or 0.0, 0.0, 1.0))
+    _simile_rng = np.random.default_rng((int(seed) ^ 0x51A11E) & 0x7FFFFFFF)
+    _simile_tuplet_active = (_simile_tuplet_prob > 0.0) and (float(_simile_rng.random()) < _simile_tuplet_prob)
+    _simile_tuplet_lead_count = int(_simile_rng.integers(1, 3)) if _simile_tuplet_active else 0
+    _simile_tuplet_seen: Dict[Tuple[int, int], int] = {}
 
     for sys_lay in systems:
         sys_gt_staves: List[Dict[str, Any]] = []
@@ -6412,15 +6417,20 @@ def render_score_handwritten(
                                         )
                                         run_start = None
 
-                    # Draw Tuplet Brackets
+                    # Draw Tuplet Brackets (with optional Wave C simile unmarked-tuplet omission after first 1-2 same-ratio tuplets)
                     for t_items in tuplet_groups.values():
                         if len(t_items) < 2:
                             continue
                         t_items.sort(key=lambda it: it[0])
-                        tx0, ty0, tx1, ty1, above = _compute_tuplet_bracket_geometry(t_items, sp, np_rng)
-                        t_num = t_items[0][3]
+                        t_num = int(t_items[0][3])
                         t_normal = t_items[0][5] if len(t_items[0]) > 5 else None
                         t_fully_beamed = all(len(it) > 6 and bool(it[6]) for it in t_items)
+                        ratio_key = (t_num, int(t_normal) if t_normal is not None else 2)
+                        prev_seen = _simile_tuplet_seen.get(ratio_key, 0)
+                        _simile_tuplet_seen[ratio_key] = prev_seen + 1
+                        if _simile_tuplet_active and t_fully_beamed and prev_seen >= _simile_tuplet_lead_count:
+                            continue
+                        tx0, ty0, tx1, ty1, above = _compute_tuplet_bracket_geometry(t_items, sp, np_rng)
                         _draw_tuplet_bracket(
                             canvas, stroke_engine, glyph_variants, tx0, ty0, tx1, ty1, t_num, above, sp, ink_rgb, style, np_rng,
                             normal_num=t_normal, is_beamed=t_fully_beamed,
