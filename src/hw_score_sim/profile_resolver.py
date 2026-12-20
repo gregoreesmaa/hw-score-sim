@@ -2250,6 +2250,26 @@ def resolve_page_and_expressive_profile(
     _set("accidental_x_jitter_sp", float(np.clip(0.20 * chaos, 0.0, 0.28)))
     _set("omit_cont_header_prob", 0.0)
 
+    _is_tablet_pr = bool(st.get("is_tablet_stylus", False)) or (
+        str(st.get("paper_background_grid") or "").strip().lower() == "digital_tablet"
+    )
+    _is_modern_rigid_pr = bool(st.get("modern_preset")) and (
+        str(resolved.get("staff_ruling_mode") or st.get("staff_ruling_mode") or "") != "freehand_rulerless_sketch"
+    )
+    if clean_paper or _is_tablet_pr or _is_modern_rigid_pr:
+        _set("use_bspline_staff_prob", 0.0)
+    else:
+        _set("use_bspline_staff_prob", 0.30)
+    _set("staff_bspline_knots", 5)
+    _set("staff_bspline_amp_sp", 0.28 if dense_archival else 0.40)
+
+    if clean_paper or _is_tablet_pr:
+        _set("use_motor_sampler_prob", 0.0)
+        _set("motor_coupling_strength", 0.0)
+    else:
+        _set("use_motor_sampler_prob", 0.85)
+        _set("motor_coupling_strength", 0.45 if tier <= 2 else (0.75 if tier == 3 else 1.0))
+
     # ------------------------------------------------------------------
     # Physical Ink Mass, Contrast & Capillary Edge Realism Floor (Round 1)
     # Prevents gossamer/invisible hairline strokes, hollow speck noteheads,

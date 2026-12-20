@@ -40,6 +40,14 @@ from .ml_export import (
     to_hf_generator,
     to_yolo_labels,
 )
+from .mung_conditional_sampler import (
+    BiomechanicalMotorSampler,
+    EmpiricalMungConditionalSampler,
+    build_bspline_staff_evaluator,
+    build_bspline_staff_y,
+    clamp_monotonic_note_xs,
+    normalize_scribe_era,
+)
 from .musescore_compat import (
     FiguredBassEvent,
     HarmonyEvent,
@@ -256,6 +264,13 @@ __all__ = [
     "ScoreStrokeTemplate",
     "load_scorestroke_bank",
     "is_scorestroke_available",
+    # Biomechanical pen-motor sampler & B-spline staff curves
+    "BiomechanicalMotorSampler",
+    "EmpiricalMungConditionalSampler",
+    "build_bspline_staff_evaluator",
+    "build_bspline_staff_y",
+    "clamp_monotonic_note_xs",
+    "normalize_scribe_era",
 ]
 
 # Optional re-exports from sibling modules (sampler & catalog)

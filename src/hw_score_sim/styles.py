@@ -1184,6 +1184,12 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "beam_rest_stemlet_prob": (0.0, 1.0),
     "on_staff_whiteout_prob": (0.0, 1.0),
     "simile_unmarked_tuplet_prob": (0.0, 1.0),
+    # Biomechanical motor-coupling & multi-knot B-spline staff wander knobs
+    "use_bspline_staff_prob": (0.0, 1.0),
+    "staff_bspline_knots": (2.0, 16.0),
+    "staff_bspline_amp_sp": (0.0, 0.85),
+    "use_motor_sampler_prob": (0.0, 1.0),
+    "motor_coupling_strength": (0.0, 1.0),
 }
 
 _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
@@ -1301,6 +1307,12 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "vs_page_turn_prob": 0.0,
     "boxed_bar_num_prob": 0.0,
     "crossed_out_margin_bar_prob": 0.0,
+    # Biomechanical motor-coupling & multi-knot B-spline staff wander neutral defaults
+    "use_bspline_staff_prob": 0.0,
+    "staff_bspline_knots": 5,
+    "staff_bspline_amp_sp": 0.45,
+    "use_motor_sampler_prob": 0.0,
+    "motor_coupling_strength": 1.0,
 }
 
 # Conservative default probabilities for VARIANCE.md v6.5 Tier-1/Tier-2
@@ -2422,6 +2434,17 @@ def sample_random_scribe(
             scribe["simile_unmarked_tuplet_prob"] = round(float(rng.uniform(0.20, 0.50)), 4)
         else:
             scribe["simile_unmarked_tuplet_prob"] = round(float(rng.uniform(0.0, 0.15)), 4)
+
+    if "use_bspline_staff_prob" not in scribe:
+        scribe["use_bspline_staff_prob"] = 0.0 if _is_tablet else 0.30
+    if "staff_bspline_knots" not in scribe:
+        scribe["staff_bspline_knots"] = int(rng.integers(4, 7))
+    if "staff_bspline_amp_sp" not in scribe:
+        scribe["staff_bspline_amp_sp"] = 0.0 if _is_tablet else round(float(rng.uniform(0.28, 0.50)), 4)
+    if "use_motor_sampler_prob" not in scribe:
+        scribe["use_motor_sampler_prob"] = 0.0 if _is_tablet else 0.85
+    if "motor_coupling_strength" not in scribe:
+        scribe["motor_coupling_strength"] = 0.0 if _is_tablet else round(float(rng.uniform(0.65, 1.0)), 4)
 
     token = int(rng.integers(0, 16**6))
     scribe["name"] = f"sampled_scribe_{token:06x}"

@@ -1425,7 +1425,7 @@ def build_curved_staff_y(
     if bool(style.get("use_bspline_staff", False)):
         from .mung_conditional_sampler import build_bspline_staff_evaluator
 
-        n_knots = max(2, int(style.get("staff_bspline_knots", 5)))
+        n_knots = max(2, int(round(float(style.get("staff_bspline_knots", 5)))))
         amp_sp = float(style.get("staff_bspline_amp_sp", 0.45))
         bspline_offset_fn = build_bspline_staff_evaluator(
             x0=float(x0),

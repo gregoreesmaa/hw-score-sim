@@ -107,6 +107,11 @@ _MODERN_STATIONERY_BASE: Dict[str, Any] = {
     "iron_gall_corrosion_prob": 0.0,
     "whiteout_pasteover_prob": 0.0,
     "l3_script_style": "auto",
+    "use_bspline_staff_prob": 0.0,
+    "staff_bspline_knots": 5,
+    "staff_bspline_amp_sp": 0.38,
+    "use_motor_sampler_prob": 0.75,
+    "motor_coupling_strength": 0.75,
 }
 
 _REST_MODERN_CLEAN: Dict[str, float] = {
@@ -366,6 +371,11 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         ),
         "implement": "tablet_stylus",
         "is_tablet_stylus": True,
+        "use_bspline_staff": False,
+        "use_bspline_staff_prob": 0.0,
+        "use_motor_sampler": False,
+        "use_motor_sampler_prob": 0.0,
+        "motor_coupling_strength": 0.0,
         "substrate": "tablet_white",
         "ink_rgb": (0.145, 0.148, 0.155),
         "staff_ink_rgb": (0.46, 0.46, 0.47),
@@ -635,6 +645,11 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         # Clean digital tablet / stylus / e-ink preset:
         # 65% pure white (#FFFFFF), 25% e-ink light gray (#F2F2EE), 10% dark-mode (#121212)
         out["is_tablet_stylus"] = True
+        out["use_bspline_staff"] = False
+        out["use_bspline_staff_prob"] = 0.0
+        out["use_motor_sampler"] = False
+        out["use_motor_sampler_prob"] = 0.0
+        out["motor_coupling_strength"] = 0.0
         out["subera"] = "contemporary_1960_2026"
         out["paper_grain"] = 0.0
         out["paper_mottle"] = 0.0
@@ -737,6 +752,7 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
             out["staff_ruling_mode"] = "freehand_rulerless_sketch"
             out["staff_curve_px"] = round(float(rng.uniform(1.0, 2.8)), 3)
             out["rastrum_wobble"] = round(float(rng.uniform(0.6, 1.8)), 3)
+            out["use_bspline_staff_prob"] = 0.30
 
     # Contemporary 20c-21c stationery prior (VARIANCE.md v4 §3.2):
     #   18% warm ivory/cream manuscript stock, 12% aged 20c manila/wood-pulp,

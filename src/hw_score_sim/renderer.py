@@ -4253,6 +4253,41 @@ def render_score_handwritten(
     _simile_tuplet_lead_count = int(_simile_rng.integers(1, 3)) if _simile_tuplet_active else 0
     _simile_tuplet_seen: Dict[Tuple[int, int], int] = {}
 
+    # Resolve B-spline freehand staff wander and BiomechanicalMotorSampler (opt-in / style-driven)
+    if "use_bspline_staff" in raw_style and raw_style["use_bspline_staff"] is not None:
+        eff_use_bspline = bool(raw_style["use_bspline_staff"])
+    elif clean_paper or is_tablet_stylus:
+        eff_use_bspline = False
+    else:
+        _bsp_prob = float(np.clip(style.get("use_bspline_staff_prob", 0.0) or 0.0, 0.0, 1.0))
+        _bsp_rng = np.random.default_rng((int(seed) ^ 0x4253504C) & 0x7FFFFFFF)
+        eff_use_bspline = (_bsp_prob > 0.0) and (float(_bsp_rng.random()) < _bsp_prob)
+    style["use_bspline_staff"] = bool(eff_use_bspline)
+
+    if "use_motor_sampler" in raw_style and raw_style["use_motor_sampler"] is not None:
+        eff_use_motor_sampler = bool(raw_style["use_motor_sampler"])
+    elif clean_paper or is_tablet_stylus:
+        eff_use_motor_sampler = False
+    else:
+        _mot_prob = float(np.clip(style.get("use_motor_sampler_prob", 0.0) or 0.0, 0.0, 1.0))
+        _mot_rng = np.random.default_rng((int(seed) ^ 0x4D4F5452) & 0x7FFFFFFF)
+        eff_use_motor_sampler = (_mot_prob > 0.0) and (float(_mot_rng.random()) < _mot_prob)
+    motor_coupling_strength = float(np.clip(style.get("motor_coupling_strength", 1.0) or 0.0, 0.0, 1.0))
+    if eff_use_motor_sampler and motor_coupling_strength <= 0.0 and "use_motor_sampler" in raw_style:
+        motor_coupling_strength = 1.0
+    if not eff_use_motor_sampler or motor_coupling_strength <= 0.0:
+        eff_use_motor_sampler = False
+        motor_sampler = None
+        clamp_monotonic_fn = None
+    else:
+        from .mung_conditional_sampler import BiomechanicalMotorSampler, clamp_monotonic_note_xs as clamp_monotonic_fn
+        motor_sampler = BiomechanicalMotorSampler()
+    motor_era = str(style.get("era") or "classical")
+    motor_allow_beam_gap = (
+        not eff_hist_clean
+        and float(np.clip(styles.resolve_ductus_param(style, "beam_junction_gap_prob", 0.0), 0.0, 1.0)) > 0.0
+    )
+
     for sys_lay in systems:
         sys_gt_staves: List[Dict[str, Any]] = []
         staff_curves: List[Tuple[Callable[[Any, int], Any], List[List[float]], float]] = []
@@ -4297,6 +4332,12 @@ def render_score_handwritten(
             staff_curve_style = dict(style)
             staff_curve_style["staff_slope_deg"] = 0.0
             staff_curve_style["staff_curve_px"] = min(1.2, abs(float(style.get("staff_curve_px", 3.5))) * 0.25)
+            if eff_use_bspline:
+                _max_ms_amp = 0.35 if len(sys_lay.staves) >= 4 else 0.42
+                staff_curve_style["staff_bspline_amp_sp"] = min(
+                    float(style.get("staff_bspline_amp_sp", 0.45)),
+                    _max_ms_amp,
+                )
         else:
             staff_curve_style = style
 
@@ -5139,24 +5180,6 @@ def render_score_handwritten(
                             if _lo_x < _hi_x:
                                 _cand_x = _cur_x + float(_mt_rng.uniform(-0.14, 0.14)) * sp
                                 ev_xs[_i_mt] = float(np.clip(_cand_x, _lo_x, _hi_x))
-                    # Record rendered G2 spatial metrics (per-voice consecutive non-grace onset gaps & dx/dt)
-                    _spatial_bar_ws.append(max(1.0, float(bx1 - bx0)))
-                    _last_v_x: Dict[int, Tuple[float, float]] = {}
-                    for _ev_sp, _ex_sp in zip(meas.events, ev_xs):
-                        if isinstance(_ev_sp, NoteEvent) and _ev_sp.is_grace:
-                            continue
-                        _v_sp = int(getattr(_ev_sp, "voice", 1))
-                        _bt_sp = float(getattr(_ev_sp, "beat_offset", 0.0))
-                        if _v_sp in _last_v_x:
-                            _px_sp, _pb_sp = _last_v_x[_v_sp]
-                            _dx_sp = (float(_ex_sp) - _px_sp) / max(sp, 1e-3)
-                            _dt_sp = _bt_sp - _pb_sp
-                            if _dt_sp > 1e-6:
-                                if _dx_sp < 0.0:
-                                    _spatial_inversions += 1
-                                _spatial_gaps_sp.append(_dx_sp)
-                                _spatial_dx_dt.append((_dx_sp, _dt_sp))
-                        _last_v_x[_v_sp] = (float(_ex_sp), _bt_sp)
                     measure_beat_to_x[m_idx] = beat_to_x
 
                     # Mid-measure clef / key / time changes
@@ -5230,7 +5253,119 @@ def render_score_handwritten(
                         avg_s = sum(steps_in_bg) / max(1, len(steps_in_bg))
                         beam_group_dir[bg_id] = -1 if avg_s >= 4.0 else 1
 
+                    # Correlated 6D biomechanical pen-motor coupling (opt-in / style-driven)
+                    motor_offsets_m: Optional[List[Dict[str, float]]] = None
+                    if motor_sampler is not None and meas.events:
+                        _beam_cnt_map = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}
+                        _bar_w_sp_m = max(4.0, (float(bx1) - float(bx0)) / max(sp, 1.0))
+                        _n_ng_m = max(1, sum(1 for _ev_c in meas.events if not (isinstance(_ev_c, NoteEvent) and _ev_c.is_grace)))
+                        _meas_dens = float(np.clip((_n_ng_m * 2.2) / _bar_w_sp_m, 0.05, 1.0))
+                        _ms_contexts: List[Dict[str, Any]] = []
+                        for _ev_i_m, _ev_m in enumerate(meas.events):
+                            if isinstance(_ev_m, NoteEvent):
+                                _eff_bg_m = eff_beam_groups[_ev_i_m]
+                                if _eff_bg_m is not None and _eff_bg_m in beam_group_dir:
+                                    _sdir_m = beam_group_dir[_eff_bg_m]
+                                elif _ev_m.stem_dir is not None:
+                                    _sdir_m = _ev_m.stem_dir
+                                else:
+                                    _steps_m = _ev_m.staff_steps or [4]
+                                    _sdir_m = -1 if (sum(_steps_m) / len(_steps_m)) >= 4.0 else 1
+                                _bcnt_m = _beam_cnt_map.get(_ev_m.duration_kind, 0) if (_eff_bg_m is not None or _ev_m.is_grace) else 0
+                                _steps_l = _ev_m.staff_steps or [4]
+                                _avg_step_m = sum(_steps_l) / len(_steps_l)
+                                _csz_m = max(1, len(_steps_l))
+                            else:
+                                _sdir_m = 1
+                                _bcnt_m = 0
+                                _avg_step_m = 4.0
+                                _csz_m = 1
+                            _ms_contexts.append(
+                                {
+                                    "stem_dir": _sdir_m,
+                                    "beam_count": _bcnt_m,
+                                    "staff_step": _avg_step_m,
+                                    "chord_size": _csz_m,
+                                    "local_density": _meas_dens,
+                                    "scribe_era": motor_era,
+                                }
+                            )
+                        _ms_seed = (
+                            int(seed) * 2654435761
+                            ^ (cur_active_sys_idx * 73856093)
+                            ^ (m_idx * 19349663)
+                            ^ (s_idx * 83492791)
+                            ^ 0x4D4F5432
+                        ) & 0x7FFFFFFF
+                        _ms_rng = np.random.default_rng(_ms_seed)
+                        motor_offsets_m = motor_sampler.sample_sequence(_ms_contexts, rng=_ms_rng)
+
+                        # Apply correlated note_col_gap_sp micro-modulation & per-voice monotonic clamp
+                        if (
+                            len(ev_xs) >= 2
+                            and clamp_monotonic_fn is not None
+                            and not clean_paper
+                            and not is_tablet_stylus
+                            and not bool(style.get("dense_archival", False))
+                            and not bool(style.get("hairline_ink_mode"))
+                        ):
+                            ev_xs = list(ev_xs)
+                            _beat_shifts: Dict[int, List[float]] = {}
+                            for _ev_i_m, (_ev_m, _ctx_m, _mo_m) in enumerate(zip(meas.events, _ms_contexts, motor_offsets_m)):
+                                if isinstance(_ev_m, NoteEvent) and _ev_m.is_grace:
+                                    continue
+                                _bk_m = int(round(float(getattr(_ev_m, "beat_offset", 0.0)) * 96.0))
+                                _mean_col = motor_sampler.conditional_moments(**_ctx_m)["note_col_gap_sp"][0]
+                                _d_col_sp = float(np.clip((_mo_m["note_col_gap_sp"] - _mean_col) * 0.25 * motor_coupling_strength, -0.20, 0.20))
+                                _beat_shifts.setdefault(_bk_m, []).append(_d_col_sp * sp)
+                            _beat_shift_mean = {bk: float(np.mean(vals)) for bk, vals in _beat_shifts.items()}
+                            _voice_ng_idxs: Dict[int, List[int]] = {}
+                            for _ev_i_m, _ev_m in enumerate(meas.events):
+                                if isinstance(_ev_m, NoteEvent) and _ev_m.is_grace:
+                                    continue
+                                _bk_m = int(round(float(getattr(_ev_m, "beat_offset", 0.0)) * 96.0))
+                                ev_xs[_ev_i_m] = float(ev_xs[_ev_i_m]) + _beat_shift_mean.get(_bk_m, 0.0)
+                                _v_m = int(getattr(_ev_m, "voice", 1))
+                                _voice_ng_idxs.setdefault(_v_m, []).append(_ev_i_m)
+                            _x_lo_bar = float(cursor_x) + 0.35 * sp
+                            _x_hi_bar = float(bx1) - 0.55 * sp
+                            for _idxs_v in _voice_ng_idxs.values():
+                                if len(_idxs_v) < 2:
+                                    continue
+                                _lo_v = min(_x_lo_bar, float(ev_xs[_idxs_v[0]]))
+                                _hi_v = max(_x_hi_bar, float(ev_xs[_idxs_v[-1]]))
+                                if (_hi_v - _lo_v) * 0.96 >= (len(_idxs_v) - 1) * 0.90 * sp:
+                                    _clamped_v = clamp_monotonic_fn(
+                                        [float(ev_xs[i]) for i in _idxs_v],
+                                        bar_x0=_lo_v,
+                                        bar_x1=_hi_v,
+                                        sp=sp,
+                                        min_gap_sp=0.90,
+                                    )
+                                    for _pos_v, _i_v in enumerate(_idxs_v):
+                                        ev_xs[_i_v] = _clamped_v[_pos_v]
+
+                    # Record rendered G2 spatial metrics (per-voice consecutive non-grace onset gaps & dx/dt)
+                    _spatial_bar_ws.append(max(1.0, float(bx1 - bx0)))
+                    _last_v_x: Dict[int, Tuple[float, float]] = {}
+                    for _ev_sp, _ex_sp in zip(meas.events, ev_xs):
+                        if isinstance(_ev_sp, NoteEvent) and _ev_sp.is_grace:
+                            continue
+                        _v_sp = int(getattr(_ev_sp, "voice", 1))
+                        _bt_sp = float(getattr(_ev_sp, "beat_offset", 0.0))
+                        if _v_sp in _last_v_x:
+                            _px_sp, _pb_sp = _last_v_x[_v_sp]
+                            _dx_sp = (float(_ex_sp) - _px_sp) / max(sp, 1e-3)
+                            _dt_sp = _bt_sp - _pb_sp
+                            if _dt_sp > 1e-6:
+                                if _dx_sp < 0.0:
+                                    _spatial_inversions += 1
+                                _spatial_gaps_sp.append(_dx_sp)
+                                _spatial_dx_dt.append((_dx_sp, _dt_sp))
+                        _last_v_x[_v_sp] = (float(_ex_sp), _bt_sp)
+
                     beam_groups: Dict[int, List[Tuple[float, float, float, int, str]]] = {}
+                    beam_group_motor_gaps: Dict[int, List[float]] = {}
                     beam_group_rests: Dict[int, List[Tuple[float, float, str]]] = {}
                     tuplet_groups: Dict[int, List[Tuple[float, float, float, int, int, Optional[int], bool]]] = {}
                     prev_note_by_voice: Dict[int, Dict[str, Any]] = {}
@@ -5407,6 +5542,7 @@ def render_score_handwritten(
                                 )
 
                     for ev_idx, (ev, ex) in enumerate(zip(meas.events, ev_xs)):
+                        motor_ev = motor_offsets_m[ev_idx] if (motor_offsets_m is not None and ev_idx < len(motor_offsets_m)) else None
                         yc = y_mid(ex)
                         ev_ink_rgb, ev_pressure = _eval_x_wave(ex)
 
@@ -5612,6 +5748,8 @@ def render_score_handwritten(
                                         last_nudged = False
 
                         roll_lean = float(np_rng.normal(0.0, chord_stag * 0.45)) if (chord_stag > 0.0 and n_heads >= 2) else 0.0
+                        if motor_ev is not None and n_heads >= 2:
+                            roll_lean = (1.0 - motor_coupling_strength) * roll_lean + motor_coupling_strength * float(motor_ev["chord_tilt_sp"])
                         ev_bends = getattr(ev, "bends", ()) or ()
                         step_acc_iter = (
                             list(zip(ev.staff_steps, ev.accidentals))
@@ -5660,7 +5798,12 @@ def render_score_handwritten(
                                 continue
 
                             # Hard-clamp renderer pitch-slop to ±0.145*sp (+ ±0.025*sp in draw_notehead => <= ±0.17*sp total!)
-                            y_slop = float(np.clip(np_rng.normal(0.0, pitch_slop * sp), -0.145 * sp, 0.145 * sp)) if pitch_slop > 0.0 else 0.0
+                            if motor_ev is not None and not (raw_style.get("pitch_y_slop_sp") == 0.0):
+                                base_slop_sp = float(motor_ev["pitch_y_slop_sp"]) * motor_coupling_strength
+                                head_res_sp = float(np_rng.normal(0.0, pitch_slop * 0.35)) if (pitch_slop > 0.0 and n_heads >= 2) else 0.0
+                                y_slop = float(np.clip((base_slop_sp + head_res_sp) * sp, -0.145 * sp, 0.145 * sp))
+                            else:
+                                y_slop = float(np.clip(np_rng.normal(0.0, pitch_slop * sp), -0.145 * sp, 0.145 * sp)) if pitch_slop > 0.0 else 0.0
                             ny = yc - (st_step - 4) * (sp * 0.5) + y_slop
                             ys_note.append(ny)
                             step_to_y[st_step] = ny
@@ -5744,11 +5887,16 @@ def render_score_handwritten(
 
                         if pending_accs:
                             acc_anchor_x = min(xs_note) if xs_note else ex
+                            ev_acc_off_sp = (
+                                float(np.clip((1.0 - 0.65 * motor_coupling_strength) * acc_off_sp + (0.65 * motor_coupling_strength) * float(motor_ev["accidental_x_offset_sp"]), 0.92, 1.85))
+                                if motor_ev is not None
+                                else acc_off_sp
+                            )
                             acc_xs = _compute_staggered_accidental_xs(
                                 ys=[item[1] for item in pending_accs],
                                 anchor_x=acc_anchor_x,
                                 eff_sp=eff_sp,
-                                base_offset_sp=acc_off_sp,
+                                base_offset_sp=ev_acc_off_sp,
                                 courtesies=[item[3] for item in pending_accs],
                                 accs=[item[2] for item in pending_accs],
                             )
@@ -5815,7 +5963,12 @@ def render_score_handwritten(
                             far_y = max(ys_note) if stem_dir == 1 else min(ys_note)
                             stem_len_mult = glyph_variants.get_stem_length_multiplier(ev_style)
                             extra_flag_len = (0.75 * eff_sp if ev.duration_kind == "64th" else (1.35 * eff_sp if ev.duration_kind == "128th" else 0.0))
-                            stem_len = max(3.3 * eff_sp * stem_len_mult + extra_flag_len, abs(far_y - anchor_y) + 2.8 * eff_sp * stem_len_mult + extra_flag_len)
+                            base_stem_sp = (
+                                ((1.0 - motor_coupling_strength) * 3.3 + motor_coupling_strength * float(motor_ev["stem_len_sp"]))
+                                if motor_ev is not None
+                                else 3.3
+                            )
+                            stem_len = max(base_stem_sp * eff_sp * stem_len_mult + extra_flag_len, abs(far_y - anchor_y) + 2.8 * eff_sp * stem_len_mult + extra_flag_len)
                             edge_sign = 1.0 if stem_dir == 1 else -1.0
                             if eff_bg is None and wrong_p > 0.0 and float(np_rng.random()) < wrong_p:
                                 edge_sign = -edge_sign
@@ -5877,6 +6030,12 @@ def render_score_handwritten(
                                 beam_groups.setdefault(eff_bg, []).append(
                                     (stem_x, far_y, tip_y, stem_dir, ev.duration_kind)
                                 )
+                                _ev_bm_gap = (
+                                    float(motor_ev["beam_junction_gap_sp"]) * motor_coupling_strength
+                                    if (motor_ev is not None and motor_allow_beam_gap)
+                                    else 0.0
+                                )
+                                beam_group_motor_gaps.setdefault(eff_bg, []).append(_ev_bm_gap)
                             else:
                                 n_flags = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}.get(ev.duration_kind, 0)
                                 n_flags_ev = n_flags
@@ -6162,7 +6321,14 @@ def render_score_handwritten(
                     _stemlet_prob = float(np.clip(style.get("beam_rest_stemlet_prob", 0.0) or 0.0, 0.0, 1.0))
                     for grp_ord, (bg_id_draw, grp_items) in enumerate(beam_groups.items()):
                         # Bug 2-3: sort by x and fall back to individual flags if collapsed span < 0.25*sp
-                        grp_items = sorted(grp_items, key=lambda it: it[0])
+                        raw_grp_gaps = beam_group_motor_gaps.get(bg_id_draw)
+                        if raw_grp_gaps is not None and len(raw_grp_gaps) == len(grp_items):
+                            paired_grp = sorted(zip(grp_items, raw_grp_gaps), key=lambda pair: pair[0][0])
+                            grp_items = [pair[0] for pair in paired_grp]
+                            grp_gaps = [pair[1] for pair in paired_grp]
+                        else:
+                            grp_items = sorted(grp_items, key=lambda it: it[0])
+                            grp_gaps = [0.0] * len(grp_items)
                         if len(grp_items) == 1 or (grp_items[-1][0] - grp_items[0][0]) < sp * 0.25:
                             for sx, fy, ty, sdir, dk in grp_items:
                                 n_flags = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}.get(dk, 1)
@@ -6227,6 +6393,9 @@ def render_score_handwritten(
                             if use_french_beaming and n_beams >= 2 and 0 < idx_st_g < len(grp_items) - 1:
                                 inner_lv = max(1, beam_levels[idx_st_g])
                                 by = by + (inner_lv - 1) * beam_step * sdir
+                            gap_sp_ev = grp_gaps[idx_st_g] if idx_st_g < len(grp_gaps) else 0.0
+                            if gap_sp_ev > 1e-4:
+                                by = by + float(np.clip(gap_sp_ev, 0.0, 0.28)) * sp * sdir
                             glyph_variants.draw_stem_and_flag(
                                 canvas=canvas,
                                 x=sx,
@@ -7530,6 +7699,10 @@ def render_score_handwritten(
         "vs_page_turn_prob": round(float(style.get("vs_page_turn_prob", 0.0) or 0.0), 4),
         "boxed_bar_num_prob": round(float(style.get("boxed_bar_num_prob", 0.0) or 0.0), 4),
         "crossed_out_margin_bar_prob": round(float(style.get("crossed_out_margin_bar_prob", 0.0) or 0.0), 4),
+        "use_bspline_staff": bool(eff_use_bspline),
+        "use_bspline_staff_prob": round(float(style.get("use_bspline_staff_prob", 0.0) or 0.0), 4),
+        "use_motor_sampler": bool(eff_use_motor_sampler),
+        "use_motor_sampler_prob": round(float(style.get("use_motor_sampler_prob", 0.0) or 0.0), 4),
     }
     style_metadata = {k: v for k, v in style_metadata.items() if v is not None}
 

@@ -1,11 +1,13 @@
-"""Unit tests for EmpiricalMungConditionalSampler & B-spline staff curves."""
+"""Unit and integration tests for BiomechanicalMotorSampler & B-spline staff curves."""
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from hw_score_sim import layout_quirks, styles
+from hw_score_sim import layout_quirks, modern_presets, profile_resolver, renderer, styles
 from hw_score_sim.mung_conditional_sampler import (
     CANONICAL_ERAS,
     HARD_PITCH_SLOP_MAX_SP,
@@ -13,6 +15,7 @@ from hw_score_sim.mung_conditional_sampler import (
     MIN_ACCIDENTAL_X_OFFSET_SP,
     MIN_NOTE_COL_GAP_SP,
     OFFSET_KEYS,
+    BiomechanicalMotorSampler,
     EmpiricalMungConditionalSampler,
     build_bspline_staff_y,
     clamp_monotonic_note_xs,
@@ -21,8 +24,9 @@ from hw_score_sim.mung_conditional_sampler import (
 
 
 def test_sampler_determinism() -> None:
-    s1 = EmpiricalMungConditionalSampler()
-    s2 = EmpiricalMungConditionalSampler()
+    assert EmpiricalMungConditionalSampler is BiomechanicalMotorSampler
+    s1 = BiomechanicalMotorSampler()
+    s2 = BiomechanicalMotorSampler()
 
     rng1 = np.random.default_rng(12345)
     rng2 = np.random.default_rng(12345)
@@ -60,7 +64,7 @@ def test_sampler_determinism() -> None:
 
 
 def test_sampler_correlated_covariance() -> None:
-    sampler = EmpiricalMungConditionalSampler()
+    sampler = BiomechanicalMotorSampler()
     rng = np.random.default_rng(2026)
     n = 1200
     samples = [
@@ -87,7 +91,7 @@ def test_sampler_correlated_covariance() -> None:
 
 
 def test_dense_bars_compress_gaps_and_increase_beam_gap() -> None:
-    sampler = EmpiricalMungConditionalSampler()
+    sampler = BiomechanicalMotorSampler()
     rng_sparse = np.random.default_rng(101)
     rng_dense = np.random.default_rng(101)
 
@@ -114,7 +118,7 @@ def test_dense_bars_compress_gaps_and_increase_beam_gap() -> None:
 
 
 def test_ledger_lines_shorten_stems() -> None:
-    sampler = EmpiricalMungConditionalSampler()
+    sampler = BiomechanicalMotorSampler()
     for s_dir in (1, -1):
         rng_in = np.random.default_rng(42)
         rng_hi = np.random.default_rng(42)
@@ -141,7 +145,7 @@ def test_ledger_lines_shorten_stems() -> None:
 
 
 def test_stem_up_vs_stem_down_asymmetry_and_calibrated_range() -> None:
-    sampler = EmpiricalMungConditionalSampler()
+    sampler = BiomechanicalMotorSampler()
     for era in CANONICAL_ERAS:
         rng_u = np.random.default_rng(777)
         rng_d = np.random.default_rng(777)
@@ -161,7 +165,7 @@ def test_stem_up_vs_stem_down_asymmetry_and_calibrated_range() -> None:
 
 
 def test_beam_and_chord_structural_invariants() -> None:
-    sampler = EmpiricalMungConditionalSampler(seed=314)
+    sampler = BiomechanicalMotorSampler(seed=314)
     unbeamed_single = sampler.sample(stem_dir=1, beam_count=0, staff_step=4, chord_size=1, local_density=0.8)
     assert unbeamed_single["beam_junction_gap_sp"] == 0.0
     assert unbeamed_single["chord_tilt_sp"] == 0.0
@@ -179,7 +183,7 @@ def test_beam_and_chord_structural_invariants() -> None:
 
 
 def test_hard_pitch_slop_and_monotonic_collision_clamps() -> None:
-    sampler = EmpiricalMungConditionalSampler()
+    sampler = BiomechanicalMotorSampler()
     rng = np.random.default_rng(999)
     for _ in range(2000):
         out = sampler.sample(
@@ -268,11 +272,11 @@ def test_bspline_edge_cases_and_validation() -> None:
     with pytest.raises(ValueError):
         build_bspline_staff_y([0.0, 10.0], y_base=100.0, sp=10.0, rng=np.random.default_rng(1), n_knots=1)
     with pytest.raises(ValueError):
-        EmpiricalMungConditionalSampler().sample(stem_dir=0)
+        BiomechanicalMotorSampler().sample(stem_dir=0)
     with pytest.raises(ValueError):
-        EmpiricalMungConditionalSampler().sample(beam_count=-1)
+        BiomechanicalMotorSampler().sample(beam_count=-1)
     with pytest.raises(ValueError):
-        EmpiricalMungConditionalSampler().sample(chord_size=0)
+        BiomechanicalMotorSampler().sample(chord_size=0)
 
 
 def test_layout_quirks_opt_in_bspline_hook_backwards_compatible() -> None:
@@ -303,3 +307,110 @@ def test_layout_quirks_opt_in_bspline_hook_backwards_compatible() -> None:
     diffs = np.abs(np.asarray(y_fn_opt(xs, 0)) - np.asarray(y_fn_def(xs, 0)))
     assert float(np.max(diffs)) <= 0.45 * 12.0 + 1e-9
     assert float(np.max(diffs)) > 0.02 * 12.0
+
+
+_INTEGRATION_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Solo</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions><key><fifths>1</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>
+      <note><pitch><step>F</step><alter>1</alter><octave>4</octave></pitch><duration>2</duration><type>eighth</type><accidental>sharp</accidental><beam number="1">begin</beam></note>
+      <note><pitch><step>A</step><octave>4</octave></pitch><duration>2</duration><type>eighth</type><beam number="1">end</beam></note>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><type>quarter</type></note>
+      <note><chord/><pitch><step>E</step><octave>5</octave></pitch><duration>4</duration><type>quarter</type></note>
+      <note><pitch><step>D</step><octave>6</octave></pitch><duration>4</duration><type>quarter</type></note>
+    </measure>
+  </part>
+</score-partwise>
+"""
+
+
+def test_style_wiring_bspline_and_motor_sampler_probabilities() -> None:
+    # 18c/19c/20c handwritten styles resolve 0.30 B-spline & 0.85 motor-coupling probs
+    for name in ("baroque_quill_neat", "beethoven_hurried_autograph", "student_ballpoint_blue"):
+        prof = profile_resolver.resolve_page_and_expressive_profile(styles.get_style(name))
+        assert prof["use_bspline_staff_prob"] == pytest.approx(0.30)
+        assert prof["use_motor_sampler_prob"] == pytest.approx(0.85)
+        assert prof["motor_coupling_strength"] > 0.0
+
+    # Random scribe sampling populates both probabilities (0.30 on HW, 0.0 on tablet)
+    rnd_hw = styles.sample_random_scribe(rng=np.random.default_rng(11))
+    assert rnd_hw["use_bspline_staff_prob"] == pytest.approx(0.30)
+    assert rnd_hw["use_motor_sampler_prob"] == pytest.approx(0.85)
+
+    # Clean paper & tablet stylus stay rigid (0.0)
+    prof_clean = profile_resolver.resolve_page_and_expressive_profile(styles.get_style("beethoven_hurried_autograph"), clean_paper=True)
+    assert prof_clean["use_bspline_staff_prob"] == 0.0
+    assert prof_clean["use_motor_sampler_prob"] == 0.0
+
+    tab = modern_presets.get_modern_preset("modern_tablet_stylus", seed=5, jitter=False)
+    assert tab["use_bspline_staff_prob"] == 0.0
+    assert tab["use_motor_sampler_prob"] == 0.0
+    assert tab["use_bspline_staff"] is False
+    assert tab["use_motor_sampler"] is False
+
+    # Rigid modern printed preset has 0.0 B-spline prob unless freehand_ruled_pad
+    blue = modern_presets.get_modern_preset("modern_ballpoint_blue", seed=5, jitter=False)
+    assert blue["use_bspline_staff_prob"] == 0.0
+    assert profile_resolver.resolve_page_and_expressive_profile(blue)["use_bspline_staff_prob"] == 0.0
+
+
+def test_renderer_wiring_determinism_and_probabilistic_activation(tmp_path: Path) -> None:
+    xml_path = tmp_path / "wired.musicxml"
+    xml_path.write_text(_INTEGRATION_XML, encoding="utf-8")
+
+    st_base = styles.get_style("beethoven_hurried_autograph")
+    st_off = dict(st_base, use_bspline_staff=False, use_motor_sampler=False)
+    st_on = dict(st_base, use_bspline_staff=True, use_motor_sampler=True, staff_bspline_amp_sp=0.45)
+
+    png_on_a = tmp_path / "on_a.png"
+    png_on_b = tmp_path / "on_b.png"
+    png_off = tmp_path / "off.png"
+
+    gt_on_a = renderer.render_score_handwritten(xml_path, st_on, png_on_a, seed=42, page_w=1000, page_h=500)
+    gt_on_b = renderer.render_score_handwritten(xml_path, st_on, png_on_b, seed=42, page_w=1000, page_h=500)
+    gt_off = renderer.render_score_handwritten(xml_path, st_off, png_off, seed=42, page_w=1000, page_h=500)
+
+    # Exact determinism
+    assert png_on_a.read_bytes() == png_on_b.read_bytes()
+    assert gt_on_a["style_metadata"]["use_bspline_staff"] is True
+    assert gt_on_a["style_metadata"]["use_motor_sampler"] is True
+    assert gt_off["style_metadata"]["use_bspline_staff"] is False
+    assert gt_off["style_metadata"]["use_motor_sampler"] is False
+    # Actually changes pixels when enabled vs disabled
+    assert png_on_a.read_bytes() != png_off.read_bytes()
+    # Spatial G2 invariants hold
+    assert gt_on_a["spatial_v6"]["min_onset_gap_sp"] >= 0.90
+    assert gt_on_a["spatial_v6"]["onset_inversions"] == 0
+
+    # Probabilistic activation across 30 seeds on HW style (~30% B-spline)
+    bsp_hits = 0
+    mot_hits = 0
+    for s in range(30):
+        gt_s = renderer.render_score_handwritten(
+            xml_path,
+            "beethoven_hurried_autograph",
+            tmp_path / f"probe_{s}.png",
+            seed=100 + s,
+            page_w=800,
+            page_h=400,
+        )
+        if gt_s["style_metadata"]["use_bspline_staff"]:
+            bsp_hits += 1
+        if gt_s["style_metadata"]["use_motor_sampler"]:
+            mot_hits += 1
+    assert 3 <= bsp_hits <= 16, f"Expected ~30% B-spline activation, got {bsp_hits}/30"
+    assert mot_hits >= 18, f"Expected >=60% motor sampler activation, got {mot_hits}/30"
+
+    # clean_paper & tablet stay rigid
+    gt_clean = renderer.render_score_handwritten(
+        xml_path, "beethoven_hurried_autograph", tmp_path / "clean.png", seed=42, page_w=800, page_h=400, clean_paper=True
+    )
+    assert gt_clean["style_metadata"]["use_bspline_staff"] is False
+    assert gt_clean["style_metadata"]["use_motor_sampler"] is False

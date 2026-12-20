@@ -1,13 +1,18 @@
-"""Empirical conditional MuNG layout offset sampler & multi-knot B-spline staff curves.
+"""Biomechanical pen-motor layout offset sampler & multi-knot B-spline staff curves.
 
 Provides:
-- ``EmpiricalMungConditionalSampler``: samples correlated handwritten layout
+- ``BiomechanicalMotorSampler`` (backward-compatible alias
+  ``EmpiricalMungConditionalSampler``): samples correlated handwritten layout
   offsets (``stem_len_sp``, ``accidental_x_offset_sp``, ``beam_junction_gap_sp``,
   ``chord_tilt_sp``, ``note_col_gap_sp``, ``pitch_y_slop_sp``) conditioned on
   local score context ``(stem_dir, beam_count, staff_step, chord_size,
-  local_density, scribe_era)`` using calibrated MUSCIMA++/OmniOMR conditional
-  statistics while strictly enforcing ``hw-score-sim``'s hard ``±0.17 * sp``
-  pitch-slop clamp and monotonic non-overlapping collision clamps.
+  local_density, scribe_era)`` grounded in clean-room biomechanical pen-motor
+  physics (Fitts's speed-accuracy coupling, ballistic pen-lift undershoot,
+  wrist pronation/supination roll, and visual ledger-line anchoring) together
+  with public engraving manual priors (standard octave stem spans, accidental
+  clearances, and multi-beam extensions) while strictly enforcing
+  ``hw-score-sim``'s hard ``±0.17 * sp`` pitch-slop clamp and monotonic
+  non-overlapping collision clamps.
 - ``build_bspline_staff_y`` & ``build_bspline_staff_evaluator``: smooth
   multi-knot clamped cubic B-spline staff centerline generator for realistic
   multi-inflection freehand wander, strictly bounded via the B-spline convex
@@ -44,9 +49,10 @@ OFFSET_KEYS: tuple[str, ...] = (
     "pitch_y_slop_sp",
 )
 
-# Strictly SPD 6x6 motor-coupling correlation matrix calibrated to handwritten score layout:
-# hurried/dense motor execution couples tighter note/accidental spacing with shorter stems,
-# more beam-junction gaps, and slightly higher pitch/chord-roll scatter.
+# Strictly SPD 6x6 biomechanical motor-coupling correlation matrix:
+# Fitts's speed-accuracy coupling in hurried/dense pen execution links tighter
+# horizontal note/accidental spacing with shorter vertical stem excursion,
+# ballistic pen-lift beam-junction gaps, and higher pitch/chord-roll scatter.
 _LATENT_CORR_MATRIX: np.ndarray = np.array(
     [
         [1.00, 0.20, -0.25, 0.00, 0.30, -0.05],
@@ -239,10 +245,13 @@ def clamp_monotonic_note_xs(
     return [float(v) for v in arr]
 
 
-class EmpiricalMungConditionalSampler:
-    """Empirical conditional sampler for correlated MuNG handwritten layout offsets.
+class BiomechanicalMotorSampler:
+    """Clean-room biomechanical pen-motor sampler for correlated handwritten layout offsets.
 
-    Conditioned on local musical context:
+    Grounded in pen-arm kinematic coupling (Fitts's speed-accuracy trade-off,
+    ballistic pen-lift undershoot, wrist pronation/supination roll) and public
+    engraving manual priors (octave stem baseline, ledger compaction, multi-beam
+    clearance, accidental stagger). Conditioned on local musical context:
       - ``stem_dir``: ``+1`` (stem up) or ``-1`` (stem down)
       - ``beam_count``: ``0`` (unbeamed) or ``1..N`` (number of beams)
       - ``staff_step``: diatonic step index on a 5-line staff (``0..8`` inside
@@ -285,7 +294,7 @@ class EmpiricalMungConditionalSampler:
         local_density: float = 0.35,
         scribe_era: Optional[str] = "classical",
     ) -> dict[str, tuple[float, float]]:
-        """Return empirical conditional ``(mean, std)`` for each offset in ``sp`` units."""
+        """Return biomechanical conditional ``(mean, std)`` for each offset in ``sp`` units."""
         s_dir = _normalize_stem_dir(stem_dir)
         b_cnt = int(beam_count)
         if b_cnt < 0:
@@ -429,6 +438,10 @@ class EmpiricalMungConditionalSampler:
             )
             for ctx in contexts
         ]
+
+
+# Backward-compatible alias for earlier imports.
+EmpiricalMungConditionalSampler = BiomechanicalMotorSampler
 
 
 def _eval_clamped_cubic_bspline(
@@ -603,6 +616,7 @@ def build_bspline_staff_y(
 
 
 __all__ = [
+    "BiomechanicalMotorSampler",
     "CANONICAL_ERAS",
     "EmpiricalMungConditionalSampler",
     "HARD_PITCH_SLOP_MAX_SP",
