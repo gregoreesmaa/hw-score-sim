@@ -1,0 +1,399 @@
+"""CPU-only unit tests for zero-label Real-HW calibration & Beer-Lambert paper compositing.
+
+Covers:
+1. ``scripts/extract_real_hw_distributions.py``:
+   - Era-stratified extraction (``<=18c``, ``19c``, ``20c_21c``) of macro-layout
+     margins, ``sp / page_h``, ``staff_slope_deg``, ``staff_curve_px``,
+     CIE L*a*b* / RGB contrast stats, and verso bleed-through residual.
+   - ``VARIANCE.md §5.1`` anti-collapse ``variance_ratio in [0.85, 1.25]`` & ``min_std_floor``.
+   - Blank-margin ``256x256`` paper-patch bank extraction: rejects inked crops &
+     non-Tier-1 licenses, accepts clean blank archival margins, writes ``paper_patches_manifest.jsonl``.
+2. ``hw_score_sim.real_hw_calibration`` integration:
+   - Loading calibrated presets (both empirical & CMA-ES formats) via
+     ``HWSIM_CALIBRATED_PRESET`` env var and explicit parameters.
+   - Strict ``>= 25%`` raw broad-prior uncalibrated anchor preservation.
+   - Beer-Lambert multiplicative paper compositing preserving 100% of 1-px
+     staccato dots & ledger lines with zero neural/VAE artifacts, plus
+     end-to-end ``render_score_handwritten`` integration with ``HWSIM_REAL_PAPER_BANK``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+# Hard CPU-only guard
+os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
+import numpy as np
+from PIL import Image
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+for _p in (str(SCRIPTS_DIR), str(SRC_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import extract_real_hw_distributions as extractor  # noqa: E402
+from hw_score_sim import (  # noqa: E402
+    MIN_RAW_ANCHOR_PROB,
+    composite_ink_onto_paper_beer_lambert,
+    parse_score,
+    render_sample,
+    render_score_handwritten,
+    resolve_page_and_expressive_profile,
+    sample_random_scribe,
+)
+from hw_score_sim.real_hw_calibration import clamp_raw_anchor_prob  # noqa: E402
+
+try:
+    from examples._sample_score import SAMPLE_SCORE_MUSICXML
+except Exception:  # pragma: no cover
+    SAMPLE_SCORE_MUSICXML = None
+
+
+def _make_synthetic_page(
+    width: int = 900,
+    height: int = 1200,
+    *,
+    ml_frac: float = 0.10,
+    mr_frac: float = 0.08,
+    mt_frac: float = 0.12,
+    mb_frac: float = 0.09,
+    sp_px: float = 12.0,
+    slope_deg: float = 0.0,
+    curve_px: float = 0.0,
+    paper_rgb: tuple[float, float, float] = (0.92, 0.87, 0.77),
+    ink_rgb: tuple[float, float, float] = (0.14, 0.11, 0.09),
+    verso_alpha: float = 0.0,
+    seed: int = 0,
+) -> np.ndarray:
+    """Create a synthetic page with known margins, sp, slope, parabolic curve, and optional verso bleed."""
+    rng = np.random.default_rng(int(seed))
+    noise = rng.normal(0.0, 0.012, size=(height, width, 3)).astype(np.float32)
+    img = np.clip(np.asarray(paper_rgb, dtype=np.float32)[None, None, :] + noise, 0.0, 1.0)
+
+    x0 = int(round(width * ml_frac))
+    x1 = int(round(width * (1.0 - mr_frac)))
+    y0 = int(round(height * mt_frac))
+    y1 = int(round(height * (1.0 - mb_frac)))
+
+    if verso_alpha > 0.0:
+        for vy in range(y0 + 18, y1 - 18, int(round(sp_px * 6.5))):
+            img[vy : vy + 4, x0 + 20 : x1 - 20, :] *= float(1.0 - verso_alpha)
+
+    xs = np.arange(x0, x1 + 1, dtype=np.float64)
+    x_mid = 0.5 * (x0 + x1)
+    half_w = max(1.0, 0.5 * (x1 - x0))
+    u = (xs - x_mid) / half_w
+    dy_curve = curve_px * (u * u) + math.tan(math.radians(slope_deg)) * (xs - x_mid)
+
+    ink_arr = np.asarray(ink_rgb, dtype=np.float32)
+    sys_step = max(int(round(sp_px * 9.5)), 70)
+    y_centers = list(range(int(round(y0 + 2.0 * sp_px)), int(round(y1 - 2.0 * sp_px)), sys_step))
+    if not y_centers:
+        y_centers = [int(round(0.5 * (y0 + y1)))]
+
+    for yc in y_centers:
+        for li in range(-2, 3):
+            ys_f = yc + li * sp_px + dy_curve
+            ys_i = np.round(ys_f).astype(np.int32)
+            for xi, yi in zip(xs.astype(np.int32), ys_i):
+                if 1 <= yi < height - 1:
+                    img[yi : yi + 2, xi, :] = ink_arr
+        # Add noteheads & vertical stems inside the system
+        for nx in range(x0 + 24, x1 - 24, 38):
+            u_n = (nx - x_mid) / half_w
+            ny = int(round(yc + curve_px * (u_n * u_n) + math.tan(math.radians(slope_deg)) * (nx - x_mid)))
+            y_lo, y_hi = max(0, ny - 4), min(height, ny + 5)
+            x_lo, x_hi = max(0, nx - 5), min(width, nx + 6)
+            img[y_lo:y_hi, x_lo:x_hi, :] = ink_arr
+            img[max(0, ny - int(round(2.5 * sp_px))) : ny, min(width - 2, nx + 4) : min(width, nx + 6), :] = ink_arr
+
+    return np.clip(img * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+
+
+def test_extract_distributions_and_anti_collapse(tmp_path: Path) -> None:
+    """Verify era-stratified metric extraction, macro-layout recovery, and §5.1 anti-collapse."""
+    pages_spec = [
+        ("le_18c", "PDM-1.0", 0.11, 0.09, 0.13, 0.10, 12.0, 1.1, 4.5, (0.89, 0.83, 0.71), 0.12, 10),
+        ("<=18c", "CC0-1.0", 0.10, 0.10, 0.11, 0.09, 11.0, -0.8, 3.2, (0.90, 0.84, 0.73), 0.08, 11),
+        ("19c", "CC-BY-4.0", 0.08, 0.08, 0.10, 0.08, 13.0, 0.6, 2.0, (0.93, 0.89, 0.80), 0.05, 12),
+        ("20c_21c", "CC0", 0.06, 0.06, 0.08, 0.07, 14.0, -0.3, 0.5, (0.96, 0.96, 0.94), 0.00, 13),
+    ]
+    manifest_rows = []
+    for idx, (era, lic, ml, mr, mt, mb, sp, slope, curve, p_rgb, verso, seed) in enumerate(pages_spec):
+        arr = _make_synthetic_page(
+            width=900,
+            height=1200,
+            ml_frac=ml,
+            mr_frac=mr,
+            mt_frac=mt,
+            mb_frac=mb,
+            sp_px=sp,
+            slope_deg=slope,
+            curve_px=curve,
+            paper_rgb=p_rgb,
+            verso_alpha=verso,
+            seed=seed,
+        )
+        img_p = tmp_path / f"page_{idx}.png"
+        Image.fromarray(arr, mode="RGB").save(img_p)
+        manifest_rows.append({"image_path": str(img_p), "era": era, "license": lic, "source": f"src_{idx}"})
+
+    # Verify single-page metric accuracy on page 0 (slope=1.1 deg, curve=4.5 px, sp=12.0)
+    m0 = extractor.extract_page_metrics(Image.open(manifest_rows[0]["image_path"]))
+    assert abs(m0["margin_left_frac"] - 0.11) < 0.025
+    assert abs(m0["margin_right_frac"] - 0.09) < 0.025
+    assert abs(m0["margin_top_frac"] - 0.13) < 0.025
+    assert abs(m0["sp_over_page_h"] - (12.0 / 1200.0)) < 0.002
+    assert abs(m0["staff_slope_deg"] - 1.1) < 0.45
+    assert abs(m0["staff_curve_px"] - 4.5) < 2.0
+    assert m0["delta_e_ink_paper"] > 35.0
+    assert m0["michelson_contrast"] > 0.55
+    assert m0["verso_bleed_residual"] > 0.01
+
+    manifest_p = tmp_path / "manifest.jsonl"
+    manifest_p.write_text("\n".join(json.dumps(r) for r in manifest_rows) + "\n", encoding="utf-8")
+
+    out_json = tmp_path / "calibration.json"
+    res = extractor.extract_real_hw_distributions(
+        manifest_path=manifest_p,
+        out_json=out_json,
+        workers=2,
+        seed=42,
+    )
+    assert out_json.exists()
+    assert res["n_pages"] == 4
+    assert set(["<=18c", "19c", "20c_21c", "all"]).issubset(res["eras"].keys())
+
+    # VARIANCE.md §5.1 anti-collapse checks
+    for stratum in ("<=18c", "19c", "20c_21c", "all"):
+        ac = res["eras"][stratum]["anti_collapse"]
+        assert ac["passed"] is True
+        assert 0.85 <= ac["variance_ratio"] <= 1.25
+        for k, spec in res["eras"][stratum]["macro_layout"].items():
+            assert spec["std"] >= spec["min_std_floor"] - 1e-9, f"{stratum}.{k} collapsed: {spec}"
+
+
+def test_blank_margin_paper_patch_extraction_and_ink_rejection(tmp_path: Path) -> None:
+    """Reject inked crops and non-Tier-1 pages; accept clean blank archival margins."""
+    rng = np.random.default_rng(7)
+    clean_patch = np.clip(
+        np.array([0.90, 0.85, 0.74], dtype=np.float32)[None, None, :]
+        + rng.normal(0.0, 0.012, size=(256, 256, 3)).astype(np.float32),
+        0.0,
+        1.0,
+    )
+    ok_clean, diag_clean = extractor.verify_blank_paper_patch(clean_patch)
+    assert ok_clean is True, f"Clean paper patch rejected unexpectedly: {diag_clean}"
+
+    # Inked crop with a 1-px horizontal staff line must be rejected
+    inked_staff = clean_patch.copy()
+    inked_staff[128, 20:236, :] = np.array([0.12, 0.10, 0.08], dtype=np.float32)
+    ok_staff, _ = extractor.verify_blank_paper_patch(inked_staff)
+    assert ok_staff is False
+
+    # Inked crop with a small notehead/dot cluster must be rejected
+    inked_dot = clean_patch.copy()
+    inked_dot[100:106, 100:106, :] = np.array([0.10, 0.08, 0.07], dtype=np.float32)
+    ok_dot, _ = extractor.verify_blank_paper_patch(inked_dot)
+    assert ok_dot is False
+
+    # Full page extraction: 1 Tier-1 commercial-clean page + 1 CC-BY-NC page (must be excluded)
+    p_tier1 = _make_synthetic_page(
+        width=1100, height=1400, ml_frac=0.28, mr_frac=0.28, mt_frac=0.25, mb_frac=0.25, seed=21
+    )
+    p_nc = _make_synthetic_page(
+        width=1100, height=1400, ml_frac=0.28, mr_frac=0.28, mt_frac=0.25, mb_frac=0.25, seed=22
+    )
+    fp1 = tmp_path / "tier1.png"
+    fp2 = tmp_path / "nc_only.png"
+    Image.fromarray(p_tier1, mode="RGB").save(fp1)
+    Image.fromarray(p_nc, mode="RGB").save(fp2)
+
+    m_path = tmp_path / "pages.jsonl"
+    m_path.write_text(
+        json.dumps({"image_path": str(fp1), "era": "19c", "license": "PDM-1.0", "source": "imslp_pd"})
+        + "\n"
+        + json.dumps({"image_path": str(fp2), "era": "19c", "license": "CC-BY-NC-4.0", "source": "nc_src"})
+        + "\n",
+        encoding="utf-8",
+    )
+
+    bank_dir = tmp_path / "paper_bank"
+    out_json = tmp_path / "cal.json"
+    res = extractor.extract_real_hw_distributions(
+        manifest_path=m_path,
+        out_json=out_json,
+        extract_paper_patches_dir=bank_dir,
+        patch_size=256,
+        patches_per_page=3,
+        workers=1,
+        seed=42,
+    )
+    assert res["paper_patches"]["count"] >= 1
+    patch_manifest = bank_dir / "paper_patches_manifest.jsonl"
+    assert patch_manifest.exists()
+    rows = [json.loads(ln) for ln in patch_manifest.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(rows) == res["paper_patches"]["count"]
+    for row in rows:
+        assert row["source"] == "imslp_pd"  # CC-BY-NC page strictly excluded
+        assert row["tier"] == "tier1"
+        p_arr = np.asarray(Image.open(row["patch_path"]).convert("RGB"), dtype=np.float32) / 255.0
+        assert p_arr.shape == (256, 256, 3)
+        ok_p, _ = extractor.verify_blank_paper_patch(p_arr)
+        assert ok_p is True
+
+
+def test_calibrated_preset_loading_and_raw_anchor_preservation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Calibrated preset loads via env var / param and strictly preserves >= 25% raw anchors."""
+    # Even if caller asks for < 0.25, floor enforces >= 0.25
+    assert clamp_raw_anchor_prob(0.0) == pytest.approx(MIN_RAW_ANCHOR_PROB)
+    assert clamp_raw_anchor_prob(0.10) == pytest.approx(MIN_RAW_ANCHOR_PROB)
+    assert clamp_raw_anchor_prob(None) >= MIN_RAW_ANCHOR_PROB
+
+    preset = {
+        "schema_version": "1.0",
+        "era": "all",
+        "eras": {
+            "19c": {
+                "macro_layout": {
+                    "margin_left_frac": {"mean": 0.14, "std": 0.01, "min": 0.025, "max": 0.20, "min_std_floor": 0.014},
+                    "sp_over_page_h": {"mean": 0.011, "std": 0.001, "min": 0.0035, "max": 0.030, "min_std_floor": 0.001},
+                    "staff_curve_px": {"mean": 5.5, "std": 1.2, "min": 0.0, "max": 16.0, "min_std_floor": 1.28},
+                },
+                "knobs": {
+                    "wobble_px": {"mean": 2.4, "std": 0.35, "min": 0.0, "max": 4.0, "min_std_floor": 0.32},
+                },
+            }
+        },
+        "knobs": {
+            "wobble_px": {"mean": 2.4, "std": 0.35, "min": 0.0, "max": 4.0, "min_std_floor": 0.32},
+        },
+    }
+    preset_path = tmp_path / "hwsim_calibrated_preset.json"
+    preset_path.write_text(json.dumps(preset), encoding="utf-8")
+    monkeypatch.setenv("HWSIM_CALIBRATED_PRESET", str(preset_path))
+
+    # 1. Check >= 25% raw broad-prior anchor preservation across 200 seeds (even with raw_anchor_prob=0.10)
+    base_min = {"name": "test_19c", "era": "romantic", "paper_rgb": (0.93, 0.89, 0.80), "ink_rgb": (0.14, 0.11, 0.09)}
+    modes = []
+    for s in range(200):
+        prof = resolve_page_and_expressive_profile(
+            base_min,
+            raw_anchor_prob=0.10,  # clamped to >= 0.25!
+            calibration_seed=s,
+        )
+        modes.append(prof["_calibration_mode"])
+    raw_frac = modes.count("raw_broad_prior") / len(modes)
+    cal_frac = modes.count("calibrated") / len(modes)
+    assert raw_frac >= 0.25, f"Expected >= 25% raw anchors, got {raw_frac:.3f}"
+    assert cal_frac >= 0.50
+
+    # 2. Check sample_random_scribe also honors env var and preserves >= 25% raw anchors
+    rng = np.random.default_rng(123)
+    scribe_modes = [sample_random_scribe(rng)["_calibration_mode"] for _ in range(120)]
+    assert scribe_modes.count("raw_broad_prior") / len(scribe_modes) >= 0.25
+
+    # 3. Explicit key in style dict must NEVER be overwritten by calibrated preset
+    locked = resolve_page_and_expressive_profile(
+        {**base_min, "margin_left_frac": 0.042},
+        raw_anchor_prob=0.25,
+        calibration_seed=1,
+    )
+    assert locked["margin_left_frac"] == pytest.approx(0.042)
+
+    # 4. End-to-end render_score_handwritten honors HWSIM_CALIBRATED_PRESET & records calibration_mode
+    if SAMPLE_SCORE_MUSICXML is not None:
+        xml_p = tmp_path / "cal_score.musicxml"
+        xml_p.write_text(SAMPLE_SCORE_MUSICXML, encoding="utf-8")
+        seen_modes = set()
+        for s in range(12):
+            gt = render_score_handwritten(
+                parse_score(xml_p),
+                "chopin_delicate_salon",
+                tmp_path / f"cal_{s}.png",
+                seed=s,
+                page_w=512,
+                page_h=640,
+            )
+            seen_modes.add(gt["style_metadata"]["calibration_mode"])
+        assert seen_modes == {"raw_broad_prior", "calibrated"}
+
+
+def test_beer_lambert_compositing_preserves_1px_staccato_and_ledger_lines(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Beer-Lambert compositing must preserve 100% of 1-px dark dots & ledger lines with zero blur."""
+    h, w = 256, 256
+    clean = np.ones((h, w, 3), dtype=np.float32)
+
+    # Place isolated 1-px staccato dots and 1-px horizontal ledger lines
+    dot_coords = [(40, 55), (90, 120), (145, 180), (200, 75)]
+    for y, x in dot_coords:
+        clean[y, x, :] = np.array([0.04, 0.04, 0.04], dtype=np.float32)
+    # 1-px ledger line at y=160, x=60..110
+    clean[160, 60:110, :] = np.array([0.06, 0.06, 0.06], dtype=np.float32)
+
+    rng = np.random.default_rng(99)
+    paper = np.clip(
+        np.array([0.89, 0.84, 0.72], dtype=np.float32)[None, None, :]
+        + rng.normal(0.0, 0.018, size=(h, w, 3)).astype(np.float32),
+        0.55,
+        0.99,
+    )
+
+    comp = composite_ink_onto_paper_beer_lambert(clean, paper)
+    assert comp.shape == (h, w, 3)
+    assert comp.dtype == np.float32
+
+    # 100% of 1-px staccato dots remain strictly dark with zero spatial blur onto neighbors
+    for y, x in dot_coords:
+        assert float(comp[y, x].mean()) < 0.05
+        # Neighboring paper pixel must remain untouched paper!
+        assert np.allclose(comp[y, x + 1], paper[y, x + 1], atol=1e-6)
+
+    # 100% of 1-px ledger line pixels preserved pixel-for-pixel
+    assert np.all(comp[160, 60:110].mean(axis=1) < 0.07)
+    assert np.allclose(comp[159, 60:110], paper[159, 60:110], atol=1e-6)
+    assert np.allclose(comp[161, 60:110], paper[161, 60:110], atol=1e-6)
+
+    # End-to-end renderer + ml_export integration with HWSIM_REAL_PAPER_BANK
+    if SAMPLE_SCORE_MUSICXML is not None:
+        bank_dir = tmp_path / "bank"
+        bank_dir.mkdir()
+        patch_path = bank_dir / "paper_patch_0.png"
+        Image.fromarray(np.clip(paper * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8), mode="RGB").save(patch_path)
+        manifest_p = bank_dir / "paper_patches_manifest.jsonl"
+        manifest_p.write_text(
+            json.dumps({"patch_path": str(patch_path), "era": "19c", "tier": "tier1"}) + "\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HWSIM_REAL_PAPER_BANK", str(bank_dir))
+
+        xml_p = tmp_path / "score.musicxml"
+        xml_p.write_text(SAMPLE_SCORE_MUSICXML, encoding="utf-8")
+        out_png = tmp_path / "rendered_real_paper.png"
+        gt = render_score_handwritten(
+            parse_score(xml_p),
+            "chopin_delicate_salon",
+            out_png,
+            seed=42,
+            page_w=640,
+            page_h=800,
+        )
+        assert out_png.exists()
+        assert gt["style_metadata"]["real_paper_patch"] == str(patch_path)
+
+        sample = render_sample(SAMPLE_SCORE_MUSICXML, "chopin_delicate_salon", seed=43, page_w=512, page_h=640, include_musicxml=False)
+        assert sample.image.size == (512, 640)

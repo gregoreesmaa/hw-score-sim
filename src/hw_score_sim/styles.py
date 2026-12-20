@@ -1978,6 +1978,9 @@ def sample_random_scribe(
     rng: np.random.Generator,
     base_style: Optional[Union[str, dict[str, Any]]] = None,
     jitter: float = 0.20,
+    *,
+    calibrated_preset: Optional[Union[str, Path, dict[str, Any], bool]] = None,
+    raw_anchor_prob: Optional[float] = None,
 ) -> dict[str, Any]:
     """Sample a continuous unseen handwritten scribe profile for high-variance training.
 
@@ -2447,6 +2450,22 @@ def sample_random_scribe(
         scribe["use_motor_sampler_prob"] = 0.0 if _is_tablet else 0.85
     if "motor_coupling_strength" not in scribe:
         scribe["motor_coupling_strength"] = 0.0 if _is_tablet else round(float(rng.uniform(0.65, 1.0)), 4)
+
+    from .real_hw_calibration import load_calibrated_preset, sample_calibrated_style_overrides
+
+    cal_preset_obj = load_calibrated_preset(calibrated_preset)
+    if cal_preset_obj is not None:
+        overrides, cal_mode = sample_calibrated_style_overrides(
+            scribe,
+            cal_preset_obj,
+            rng=rng,
+            raw_anchor_prob=raw_anchor_prob,
+        )
+        scribe["_calibration_mode"] = cal_mode
+        if cal_mode == "calibrated" and overrides:
+            for k_cal, v_cal in overrides.items():
+                scribe[k_cal] = v_cal
+            scribe["_calibrated_keys"] = sorted(overrides.keys())
 
     token = int(rng.integers(0, 16**6))
     scribe["name"] = f"sampled_scribe_{token:06x}"

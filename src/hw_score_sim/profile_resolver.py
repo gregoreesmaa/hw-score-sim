@@ -1892,6 +1892,10 @@ def resolve_page_and_expressive_profile(
     verso_bleed: Optional[float] = None,
     scanner_margin_frac: Optional[float] = None,
     allow_decorative_overlays: bool = False,
+    calibrated_preset: Optional[Union[str, Any]] = None,
+    raw_anchor_prob: Optional[float] = None,
+    calibration_seed: Optional[int] = None,
+    calibrated_override_existing: bool = False,
 ) -> Dict[str, Any]:
     """Derive a complete, deterministic Layers 1–4 profile for any style dict.
 
@@ -2634,5 +2638,34 @@ def resolve_page_and_expressive_profile(
     resolved["staff_contrast_mode"] = scm_raw
     lws_raw = st.get("ledger_weight_scale", resolved.get("ledger_weight_scale", 1.0))
     resolved["ledger_weight_scale"] = round(float(np.clip(float(lws_raw if lws_raw is not None else 1.0), 0.45, 2.60)), 4)
+
+    # Zero-label Sim2Real calibrated preset overlay (strictly preserving >= 25% raw broad-prior anchors)
+    if st.get("_calibration_mode") in ("raw_broad_prior", "calibrated"):
+        resolved["_calibration_mode"] = str(st["_calibration_mode"])
+        if "_calibrated_keys" in st:
+            resolved["_calibrated_keys"] = list(st["_calibrated_keys"])
+    elif not clean_paper:
+        from .real_hw_calibration import load_calibrated_preset, sample_calibrated_style_overrides
+
+        cal_preset_obj = load_calibrated_preset(calibrated_preset)
+        if cal_preset_obj is not None:
+            overrides, cal_mode = sample_calibrated_style_overrides(
+                st,
+                cal_preset_obj,
+                seed=calibration_seed,
+                raw_anchor_prob=raw_anchor_prob,
+            )
+            resolved["_calibration_mode"] = cal_mode
+            if cal_mode == "calibrated" and overrides:
+                applied_keys = []
+                for k_cal, v_cal in overrides.items():
+                    if calibrated_override_existing or k_cal not in st or st.get(k_cal) is None:
+                        resolved[k_cal] = v_cal
+                        applied_keys.append(k_cal)
+                resolved["_calibrated_keys"] = applied_keys
+        else:
+            resolved["_calibration_mode"] = "none"
+    else:
+        resolved["_calibration_mode"] = "none"
 
     return resolved

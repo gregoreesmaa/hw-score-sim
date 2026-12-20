@@ -918,6 +918,10 @@ def render_sample(
     tmp_dir: Optional[Union[str, Path]] = None,
     license_id: str = "CC0-1.0",
     capture: str = "clean",
+    calibrated_preset: Optional[Union[str, Path, Dict[str, Any], bool]] = None,
+    raw_anchor_prob: Optional[float] = None,
+    real_paper_bank: Optional[Union[str, Path, Sequence[Any], bool]] = None,
+    real_paper_prob: float = 1.0,
 ) -> RenderSample:
     """Render a score in memory and return a `RenderSample` with schema-1.0 GT metadata.
 
@@ -991,6 +995,10 @@ def render_sample(
             omit_continuation_clefs_keys=bool(omit_continuation_clefs_keys),
             allow_decorative_overlays=bool(allow_decorative_overlays),
             substrate_mode=str(substrate_mode),
+            calibrated_preset=calibrated_preset,
+            raw_anchor_prob=raw_anchor_prob,
+            real_paper_bank=real_paper_bank,
+            real_paper_prob=real_paper_prob,
         )
 
         # Load PIL image cleanly into memory before temp directory cleanup

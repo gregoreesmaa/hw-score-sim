@@ -120,6 +120,20 @@ from .profile_resolver import (
     sample_archival_page_geometry,
     sanitize_historical_clean_style,
 )
+from .real_hw_calibration import (
+    DEFAULT_RAW_ANCHOR_PROB,
+    ENV_CALIBRATED_PRESET,
+    ENV_REAL_PAPER_BANK,
+    MIN_RAW_ANCHOR_PROB,
+    VARIANCE_RATIO_BOUNDS,
+    composite_ink_onto_paper_beer_lambert,
+    load_calibrated_preset,
+    load_real_paper_bank,
+    normalize_calibration_era,
+    sample_calibrated_style_overrides,
+    sample_real_paper_patch,
+    tile_paper_patch_non_periodic,
+)
 from .styles import (
     BEAM_ARCHETYPES,
     BEAM_GROUPING_MODES,
@@ -271,6 +285,19 @@ __all__ = [
     "build_bspline_staff_y",
     "clamp_monotonic_note_xs",
     "normalize_scribe_era",
+    # Zero-label Sim2Real calibration & Beer-Lambert real-paper compositing
+    "MIN_RAW_ANCHOR_PROB",
+    "DEFAULT_RAW_ANCHOR_PROB",
+    "VARIANCE_RATIO_BOUNDS",
+    "ENV_CALIBRATED_PRESET",
+    "ENV_REAL_PAPER_BANK",
+    "normalize_calibration_era",
+    "load_calibrated_preset",
+    "sample_calibrated_style_overrides",
+    "load_real_paper_bank",
+    "sample_real_paper_patch",
+    "tile_paper_patch_non_periodic",
+    "composite_ink_onto_paper_beer_lambert",
 ]
 
 # Optional re-exports from sibling modules (sampler & catalog)

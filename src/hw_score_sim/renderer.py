@@ -4093,6 +4093,10 @@ def render_score_handwritten(
     allow_decorative_overlays: bool = False,
     scanner_mtf_profile: Optional[str] = None,
     substrate_mode: str = "standalone",
+    calibrated_preset: Optional[Union[str, Path, Dict[str, Any], bool]] = None,
+    raw_anchor_prob: Optional[float] = None,
+    real_paper_bank: Optional[Union[str, Path, Sequence[Any], bool]] = None,
+    real_paper_prob: float = 1.0,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -4144,9 +4148,16 @@ def render_score_handwritten(
             verso_bleed=eff_verso_bleed,
             scanner_margin_frac=eff_scan_margin,
             allow_decorative_overlays=allow_decorative_overlays,
+            calibrated_preset=calibrated_preset,
+            raw_anchor_prob=raw_anchor_prob,
+            calibration_seed=seed,
+            calibrated_override_existing=isinstance(style_name, str),
         )
     )
-    style.update(raw_style)
+    _cal_override_set = set(style.get("_calibrated_keys") or ()) if isinstance(style_name, str) else set()
+    for _rk, _rv in raw_style.items():
+        if _rk not in _cal_override_set:
+            style[_rk] = _rv
     style["_explicit_beam_mode_override"] = ("beam_grouping_mode" in raw_style)
     if not allow_decorative_overlays or export_train_dir is not None:
         style["margin_annotations_prob"] = 0.0
@@ -4241,6 +4252,7 @@ def render_score_handwritten(
     use_non_periodic_tile = bool(style.get("non_periodic_tile", True))
     if "font_seed" not in style or style.get("font_seed") is None:
         style["font_seed"] = int(seed)
+    used_real_paper_patch: Optional[str] = None
     if clean_paper or is_tablet_stylus or is_clean_for_degrade:
         if clean_paper:
             canvas_bg_rgb = (1.0, 1.0, 1.0)
@@ -4262,14 +4274,38 @@ def render_score_handwritten(
             if not is_tablet_stylus:
                 layout_quirks.apply_ink_spatter_specks(canvas.buf, style, ink_rgb, np_rng)
     else:
-        paper_arr = layout_quirks.make_manuscript_paper(page_w, page_h, style, np_rng)
-        if isinstance(paper_arr, Image.Image):
-            paper_f32 = np.asarray(paper_arr.convert("RGB"), dtype=np.float32) / 255.0
+        from .real_hw_calibration import (
+            load_real_paper_bank,
+            sample_real_paper_patch,
+            tile_paper_patch_non_periodic,
+        )
+
+        paper_bank_entries = load_real_paper_bank(real_paper_bank)
+        use_bank_paper = False
+        if paper_bank_entries:
+            u_bank = float(np.random.default_rng((int(seed) ^ 0x50415052) & 0x7FFFFFFF).random())
+            use_bank_paper = u_bank < float(np.clip(real_paper_prob, 0.0, 1.0))
+
+        if use_bank_paper and paper_bank_entries is not None:
+            patch_era = _resolve_handoff_era(style, eff_hist_era=eff_hist_era, eff_hist_clean=eff_hist_clean)
+            patch_f32, patch_label = sample_real_paper_patch(
+                paper_bank_entries,
+                era=patch_era,
+                seed=int(seed),
+            )
+            paper_f32 = tile_paper_patch_non_periodic(patch_f32, page_h, page_w, np_rng)
+            patch_mean = patch_f32.mean(axis=(0, 1))
+            paper_rgb = tuple(round(float(np.clip(c, 0.05, 0.99)), 4) for c in patch_mean)
+            used_real_paper_patch = patch_label
         else:
-            paper_f32 = np.asarray(paper_arr, dtype=np.float32)
-            if float(np.max(paper_f32)) > 1.0 + 1e-3:
-                paper_f32 = paper_f32 / 255.0
-                np.clip(paper_f32, 0.0, 1.0, out=paper_f32)
+            paper_arr = layout_quirks.make_manuscript_paper(page_w, page_h, style, np_rng)
+            if isinstance(paper_arr, Image.Image):
+                paper_f32 = np.asarray(paper_arr.convert("RGB"), dtype=np.float32) / 255.0
+            else:
+                paper_f32 = np.asarray(paper_arr, dtype=np.float32)
+                if float(np.max(paper_f32)) > 1.0 + 1e-3:
+                    paper_f32 = paper_f32 / 255.0
+                    np.clip(paper_f32, 0.0, 1.0, out=paper_f32)
         canvas = stroke_engine.StrokeCanvas(
             width=page_w,
             height=page_h,
@@ -7789,6 +7825,10 @@ def render_score_handwritten(
         else:
             is_modern = str(style.get("era", "")) == "modern_20c_21c" or bool(style.get("modern_preset"))
             cap_bleed = float(mtf_rng.uniform(0.08, 0.16)) if is_modern else float(mtf_rng.uniform(0.10, 0.18))
+        if used_real_paper_patch is not None:
+            # Real blank-margin paper patches already contain authentic paper fiber & grain.
+            sensor_grain = 0.0
+            laid_wire_amp = 0.0
         if psf_sigma > 1e-3 or sensor_grain > 1e-5 or laid_wire_amp > 1e-6 or cap_bleed > 1e-4:
             _apply_optical_scanner_mtf(
                 canvas.buf,
@@ -7909,6 +7949,8 @@ def render_score_handwritten(
         "use_bspline_staff_prob": round(float(style.get("use_bspline_staff_prob", 0.0) or 0.0), 4),
         "use_motor_sampler": bool(eff_use_motor_sampler),
         "use_motor_sampler_prob": round(float(style.get("use_motor_sampler_prob", 0.0) or 0.0), 4),
+        "calibration_mode": str(style.get("_calibration_mode") or "none"),
+        "real_paper_patch": used_real_paper_patch,
     }
     style_metadata = {k: v for k, v in style_metadata.items() if v is not None}
 
