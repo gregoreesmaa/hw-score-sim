@@ -2693,7 +2693,8 @@ def _format_chord_shorthand_dialect(text: str, dialect: str) -> str:
     """Transform a MusicXML/standard chord symbol into a jazz/studio copyist shorthand dialect.
 
     Preserves root, accidental, and slash-bass verbatim; transforms quality suffix only.
-    Supported dialects: ``standard``, ``realbook_symbol``, ``berklee_jazz``, ``studio_compact``.
+    Supported dialects: ``standard``, ``realbook_symbol``, ``realbook_minus``,
+    ``berklee_jazz``, ``studio_compact``.
     """
     d = str(dialect or "standard").strip().lower()
     if d == "standard" or not text:
@@ -2715,6 +2716,14 @@ def _format_chord_shorthand_dialect(text: str, dialect: str) -> str:
         qual = re.sub(r"^(?:dim|o)(?=\d|$)", "°", qual)
         qual = re.sub(r"^(?:min|m)(?=\d|$|[^a-z])", "-", qual)
         qual = re.sub(r"^aug(?=\d|$)", "+", qual)
+    elif d == "realbook_minus":
+        # Real Book 6th Ed. convention: A-7, E-, F#-7b5, Gmaj7, B7b9
+        qual = re.sub(r"^(?:m7b5|min7b5|m7\(b5\)|-7\(b5\)|ø7|Ø7|ø|Ø)", "-7b5", qual)
+        qual = re.sub(r"^(?:Maj|MAJ|M)(?=\d)", "maj", qual)
+        qual = re.sub(r"^(?:Δ|∆)(?=\d|$)", "maj", qual)
+        qual = re.sub(r"^(?:min|m)(?=\d|$|[^a-z])", "-", qual)
+        qual = re.sub(r"^o(?=\d|$)", "dim", qual)
+        qual = re.sub(r"^aug(?=\d|$)", "+", qual)
     elif d == "berklee_jazz":
         qual = re.sub(r"^(?:m7b5|min7b5)", "-7(b5)", qual)
         qual = re.sub(r"^(?:min|m)(?=\d|$|[^a-z])", "-", qual)
@@ -2729,6 +2738,33 @@ def _format_chord_shorthand_dialect(text: str, dialect: str) -> str:
         qual = re.sub(r"^sus4$", "sus", qual)
 
     return f"{root}{qual}{bass}"
+
+
+def _split_chord_superscript(disp_text: str) -> Tuple[str, str, str]:
+    """Split a formatted chord symbol into ``(base, superscript_ext, trailing_bass)``.
+
+    Examples:
+        ``"A-7"`` -> ``("A-", "7", "")``
+        ``"F#-7b5"`` -> ``("F#-", "7b5", "")``
+        ``"Gmaj7"`` -> ``("G", "maj7", "")``
+        ``"B7b9"`` -> ``("B", "7b9", "")``
+        ``"E-7/G"`` -> ``("E-", "7", "/G")``
+    """
+    slash_idx = disp_text.find("/")
+    main = disp_text[:slash_idx] if slash_idx >= 0 else disp_text
+    bass = disp_text[slash_idx:] if slash_idx >= 0 else ""
+    # Preserve `6/9` as part of main superscript if slash isn't a bass note
+    if bass and not re.match(r"^/[A-Ga-g][#b♯♭]?$", bass):
+        main = disp_text
+        bass = ""
+    m = re.match(
+        r"^([A-Ga-g][#b♯♭]?(?:-|m(?!aj)|min|°|ø|Ø|\+)?)((?:\d|maj|Maj|MAJ|M\d|add|sus|dim|aug|alt|Δ|∆|no|\().*)$",
+        main,
+    )
+    if not m:
+        return disp_text, "", ""
+    base, ext = m.group(1), m.group(2)
+    return base, ext, bass
 
 
 def _draw_harmony_symbol(
@@ -2756,6 +2792,80 @@ def _draw_harmony_symbol(
     elif m_jit > 1e-4:
         y_baseline = y_baseline + float(np_rng.uniform(-0.05, 0.05)) * sp
     y_baseline = max(sp * 1.35, y_baseline)
+
+    sup_prob = float(np.clip(style.get("chord_superscript_prob", 0.0) or 0.0, 0.0, 1.0))
+    if sup_prob > 0.0 and float(np_rng.random()) < sup_prob:
+        base, ext, bass = _split_chord_superscript(disp_text)
+        if ext:
+            sub_boxes: Optional[List[Dict[str, Any]]] = [] if prose_boxes is not None else None
+            cur_x = _draw_handwritten_text(
+                canvas,
+                stroke_mod,
+                base,
+                x - sp * 0.25,
+                y_baseline,
+                sp * 1.08,
+                ink_rgb,
+                style,
+                np_rng,
+                italic=False,
+                bold=True,
+                preserve_case=True,
+                sp=sp,
+                prose_boxes=sub_boxes,
+                prose_class="chord_symbol",
+            )
+            sup_dy = sp * float(np_rng.uniform(0.32, 0.44))
+            sup_sz = sp * float(np_rng.uniform(0.70, 0.80))
+            cur_x = _draw_handwritten_text(
+                canvas,
+                stroke_mod,
+                ext,
+                cur_x - sp * 0.06,
+                max(sp * 1.0, y_baseline - sup_dy),
+                sup_sz,
+                ink_rgb,
+                style,
+                np_rng,
+                italic=False,
+                bold=True,
+                preserve_case=True,
+                sp=sp,
+                prose_boxes=sub_boxes,
+                prose_class="chord_symbol",
+            )
+            if bass:
+                cur_x = _draw_handwritten_text(
+                    canvas,
+                    stroke_mod,
+                    bass,
+                    cur_x,
+                    y_baseline,
+                    sp * 1.00,
+                    ink_rgb,
+                    style,
+                    np_rng,
+                    italic=False,
+                    bold=True,
+                    preserve_case=True,
+                    sp=sp,
+                    prose_boxes=sub_boxes,
+                    prose_class="chord_symbol",
+                )
+            if prose_boxes is not None and sub_boxes:
+                prose_boxes.append(
+                    {
+                        "x0": min(b["x0"] for b in sub_boxes),
+                        "y0": min(b["y0"] for b in sub_boxes),
+                        "x1": max(b["x1"] for b in sub_boxes),
+                        "y1": max(b["y1"] for b in sub_boxes),
+                        "class_name": "chord_symbol",
+                        "orientation_deg": 0.0,
+                        "text": disp_text,
+                    }
+                )
+            return cur_x
+
     return _draw_handwritten_text(
         canvas,
         stroke_mod,
@@ -4955,12 +5065,26 @@ def render_score_handwritten(
                 # Volta bracket on top staff of system
                 if s_idx == 0 and meas.volta is not None:
                     vb = meas.volta
-                    vy = float(y_fn_2(0.5 * (bx0 + bx1), -2)) - sp * 3.1
+                    has_early_harm = any(
+                        float(getattr(h, "beat_offset", 0.0) or 0.0) < 1.5 and getattr(h, "placement", "above") != "below"
+                        for h in getattr(meas, "harmonies", [])
+                    )
+                    vy_off = sp * (3.95 if has_early_harm else 3.1)
+                    vy = max(sp * 0.65, float(y_fn_2(0.5 * (bx0 + bx1), -2)) - vy_off)
+                    vx0 = bx0 + sp * 0.15
+                    vx1 = bx1 - sp * 0.15
+                    if (
+                        m_idx == vb.end_measure
+                        and not vb.closed_right
+                        and str(style.get("l3_script_style") or "").strip().lower() == "jazz_copyist"
+                    ):
+                        # Real Book open-right volta roofs frequently end at 55-90% of bar width
+                        vx1 = vx0 + max(sp * 4.0, (vx1 - vx0) * float(np_rng.uniform(0.55, 0.92)))
                     _draw_volta_bracket(
                         canvas=canvas,
                         stroke_mod=stroke_engine,
-                        x0=bx0 + sp * 0.15,
-                        x1=bx1 - sp * 0.15,
+                        x0=vx0,
+                        x1=vx1,
                         y_top=vy,
                         label=vb.text,
                         draw_left_hook=(m_idx == vb.start_measure),

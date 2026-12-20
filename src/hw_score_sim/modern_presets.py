@@ -914,7 +914,11 @@ def _jitter_jazz_leadsheet(
     out["tremor_px"] = round(float(rng.uniform(0.05, 0.14)), 3)
     out["ink_pooling"] = round(float(rng.uniform(0.14, 0.30)), 3)
     out["ink_feather"] = round(float(rng.uniform(0.08, 0.22)), 3)
-    out["notehead_archetype"] = str(rng.choice(["slash", "slash", "slash", "chevron_wedge", "heavy_wedge"]))
+    out["notehead_archetype"] = str(
+        rng.choice(
+            ["standard", "standard", "oval_calligraphic", "oval_calligraphic", "slash", "slash", "chevron_wedge"],
+        )
+    )
     out["notehead_angle_deg"] = round(float(rng.uniform(-44.0, -32.0)), 2)
     out["notehead_scale"] = round(float(rng.uniform(1.04, 1.20)), 3)
     out["beam_archetype"] = "thick_marker"
@@ -929,6 +933,13 @@ def _jitter_jazz_leadsheet(
     out["staff_slope_deg"] = round(float(rng.uniform(-0.45, 0.45)), 3)
     out["l3_script_style"] = "jazz_copyist"
     out["chord_font_style"] = "jazz"
+    out["chord_shorthand_dialect"] = str(
+        rng.choice(
+            ["realbook_minus", "realbook_minus", "realbook_minus", "realbook_symbol", "berklee_jazz", "standard"],
+        )
+    )
+    out["chord_superscript_prob"] = round(float(rng.uniform(0.70, 0.95)), 3)
+    out["volta_archetype"] = str(rng.choice(["angled_hook_jazz", "angled_hook_jazz", "slanted_roof_hurried"]))
     out["use_scorestroke_vectors"] = True
     out["scorestroke_blend"] = round(float(rng.uniform(0.28, 0.45)), 3)
     out["font_seed"] = int(rng.integers(0, 2**31 - 1))

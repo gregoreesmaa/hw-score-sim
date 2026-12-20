@@ -2358,11 +2358,13 @@ def sample_random_scribe(
         scribe["fermata_below_prob"] = round(float(rng.uniform(0.08, 0.22)), 4)
 
     if "chord_shorthand_dialect" not in scribe or _explore_ab:
-        _chord_dialects = ("standard", "realbook_symbol", "berklee_jazz", "studio_compact")
+        _chord_dialects = ("standard", "realbook_minus", "realbook_symbol", "berklee_jazz", "studio_compact")
         if _is_jazz:
-            scribe["chord_shorthand_dialect"] = _pick_weighted(_chord_dialects, [0.18, 0.34, 0.28, 0.20])
+            scribe["chord_shorthand_dialect"] = _pick_weighted(_chord_dialects, [0.12, 0.34, 0.24, 0.18, 0.12])
         else:
-            scribe["chord_shorthand_dialect"] = _pick_weighted(_chord_dialects, [0.62, 0.16, 0.12, 0.10])
+            scribe["chord_shorthand_dialect"] = _pick_weighted(_chord_dialects, [0.56, 0.12, 0.12, 0.10, 0.10])
+    if "chord_superscript_prob" not in scribe:
+        scribe["chord_superscript_prob"] = 0.75 if _is_jazz else 0.25
 
     if "staff_ruling_mode" not in scribe or (base_style is None and j > 0.0 and rng.random() < 0.35):
         if _is_tablet:
