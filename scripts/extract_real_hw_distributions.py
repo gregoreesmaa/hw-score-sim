@@ -6,7 +6,7 @@ Reads a manifest JSONL (or image directory) of real handwritten music pages and:
 2. Enforces ``VARIANCE.md §5.1`` anti-collapse bounds (``variance_ratio ∈ [0.85, 1.25]``
    and ``min_std_floor``) in the emitted calibration JSON.
 3. Optionally extracts clean, ink-free blank-margin paper/foxing/bleed patches
-   (``256x256`` PNG/JPEG, verified ink-free via Sauvola + high-pass checks)
+   (``128x128`` PNG/JPEG, verified ink-free via Sauvola + high-pass checks)
    exclusively from commercial-clean Tier-1 pages and writes
    ``paper_patches_manifest.jsonl``.
 
@@ -74,6 +74,7 @@ _TIER1_EXACT_LICENSES = {
     "pdm",
     "cc0-1.0",
     "cc0_1.0",
+    "cc0 1.0",
     "cc0",
     "cc-by-4.0",
     "cc_by_4.0",
@@ -90,6 +91,14 @@ _TIER1_EXACT_LICENSES = {
     "public-domain",
 }
 
+_DISALLOWED_LICENSE_SUBSTRINGS = (
+    "all rights reserved",
+    "art4",
+    "fair_use",
+    "proprietary",
+)
+_NC_ND_TOKEN_RE = re.compile(r"(?:^|[^a-z0-9])(?:nc|nd)(?:$|[^a-z0-9])")
+
 
 def is_tier1_commercial_clean(row: Dict[str, Any]) -> bool:
     """Return True iff ``row`` passes VARIANCE.md §6.1 Tier-1 commercial-clean rules."""
@@ -99,7 +108,7 @@ def is_tier1_commercial_clean(row: Dict[str, Any]) -> bool:
     lic_raw = str(row.get("license") or row.get("license_id") or "").strip()
     lic_l = lic_raw.lower()
 
-    if any(tok in lic_l for tok in ("nc", "nd", "all rights reserved", "art4", "fair_use", "proprietary")):
+    if _NC_ND_TOKEN_RE.search(lic_l) or any(tok in lic_l for tok in _DISALLOWED_LICENSE_SUBSTRINGS):
         return False
     if lic_l in ("", "unknown", "none"):
         if tier_raw in ("tier1", "tier_1", "1") or bool(row.get("commercial_clean")):
@@ -107,7 +116,15 @@ def is_tier1_commercial_clean(row: Dict[str, Any]) -> bool:
         return False
     if lic_l in _TIER1_EXACT_LICENSES:
         return True
-    if lic_l.startswith("pd ") or lic_l.startswith("pd(") or lic_l.startswith("public domain"):
+    if (
+        lic_l.startswith("pd ")
+        or lic_l.startswith("pd(")
+        or lic_l.startswith("public domain")
+        or lic_l.startswith("pdm 1.0 (")
+        or lic_l.startswith("cc0 1.0 ")
+        or lic_l.startswith("cc0 1.0(")
+        or "creativecommons.org/publicdomain/mark/1.0" in lic_l
+    ):
         return True
     if tier_raw in ("tier1", "tier_1", "1"):
         return True
@@ -483,7 +500,7 @@ def verify_blank_paper_patch(patch_rgb01: np.ndarray) -> Tuple[bool, Dict[str, f
 def extract_blank_margin_patches_from_page(
     rgb_img: Union[np.ndarray, Image.Image],
     *,
-    patch_size: int = 256,
+    patch_size: int = 128,
     max_patches: int = 4,
     seed: int = 42,
 ) -> List[Tuple[np.ndarray, Tuple[int, int, int, int], Dict[str, float]]]:
@@ -685,6 +702,35 @@ def build_stratum_calibration_summary(
 # ---------------------------------------------------------------------------
 
 
+def _extract_sampling_weights(rows: Sequence[Dict[str, Any]]) -> Optional[np.ndarray]:
+    """Return non-negative float weights from ``cluster_inv_sqrt_weight`` or ``sample_weight``, or None."""
+    parsed: List[Optional[float]] = []
+    has_any = False
+    for row in rows:
+        w_raw = row.get("cluster_inv_sqrt_weight")
+        if w_raw is None:
+            w_raw = row.get("sample_weight")
+        if w_raw is not None:
+            try:
+                wf = float(w_raw)
+                if math.isfinite(wf) and wf >= 0.0:
+                    parsed.append(wf)
+                    has_any = True
+                    continue
+            except (TypeError, ValueError):
+                pass
+        parsed.append(None)
+
+    if not has_any:
+        return None
+    pos_vals = [w for w in parsed if w is not None and w > 0.0]
+    fallback = float(np.median(pos_vals)) if pos_vals else 1.0
+    arr = np.asarray([fallback if w is None else w for w in parsed], dtype=np.float64)
+    if float(arr.sum()) <= 0.0:
+        return None
+    return arr
+
+
 def _load_manifest_rows(
     *,
     manifest_path: Optional[Path] = None,
@@ -731,8 +777,24 @@ def _load_manifest_rows(
         raise FileNotFoundError("No valid real-HW images found for the given manifest/dir.")
 
     if max_pages is not None and len(rows) > int(max_pages):
+        k = max(0, int(max_pages))
+        if k == 0:
+            return []
         rng = np.random.default_rng(int(seed))
-        order = rng.permutation(len(rows))[: int(max_pages)]
+        weights_arr = _extract_sampling_weights(rows)
+        if weights_arr is not None:
+            pos_idx = np.flatnonzero(weights_arr > 0.0)
+            if len(pos_idx) >= k:
+                probs = weights_arr / float(weights_arr.sum())
+                order = rng.choice(len(rows), size=k, replace=False, p=probs)
+            elif len(pos_idx) > 0:
+                zero_idx = np.flatnonzero(weights_arr <= 0.0)
+                fill = rng.choice(zero_idx, size=k - len(pos_idx), replace=False)
+                order = np.concatenate([pos_idx, fill])
+            else:
+                order = rng.permutation(len(rows))[:k]
+        else:
+            order = rng.permutation(len(rows))[:k]
         rows = [rows[int(i)] for i in sorted(order)]
     return rows
 
@@ -744,7 +806,7 @@ def extract_real_hw_distributions(
     out_json: Optional[Path] = None,
     merge_cmaes_preset: Optional[Path] = None,
     extract_paper_patches_dir: Optional[Path] = None,
-    patch_size: int = 256,
+    patch_size: int = 128,
     patches_per_page: int = 4,
     patch_format: str = "png",
     max_pages: Optional[int] = None,
@@ -902,9 +964,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--extract-paper-patches-dir",
         type=Path,
         default=None,
-        help="Optional output directory for ink-free 256x256 blank-margin paper patches + manifest.",
+        help="Optional output directory for ink-free 128x128 blank-margin paper patches + manifest.",
     )
-    ap.add_argument("--patch-size", type=int, default=256, help="Blank-margin patch size in pixels.")
+    ap.add_argument("--patch-size", type=int, default=128, help="Blank-margin patch size in pixels.")
     ap.add_argument("--patches-per-page", type=int, default=4, help="Max paper patches extracted per Tier-1 page.")
     ap.add_argument("--patch-format", type=str, default="png", choices=("png", "jpg", "jpeg"))
     ap.add_argument("--max-pages", type=int, default=None, help="Optional cap on pages processed.")

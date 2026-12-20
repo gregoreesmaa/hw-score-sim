@@ -19,6 +19,7 @@ Covers:
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import os
@@ -397,3 +398,115 @@ def test_beer_lambert_compositing_preserves_1px_staccato_and_ledger_lines(
 
         sample = render_sample(SAMPLE_SCORE_MUSICXML, "chopin_delicate_salon", seed=43, page_w=512, page_h=640, include_musicxml=False)
         assert sample.image.size == (512, 640)
+
+
+def test_is_tier1_commercial_clean_accepts_pdm_urls_cc0_and_pdm_prefixes() -> None:
+    """Tier-1 commercial-clean filter accepts PDM 1.0 URLs, CC0 1.0, and 'PDM 1.0 (...)' prefixes."""
+    accepted_licenses = [
+        "https://creativecommons.org/publicdomain/mark/1.0/",
+        "http://creativecommons.org/publicdomain/mark/1.0/deed.en",
+        "creativecommons.org/publicdomain/mark/1.0",
+        "CC0 1.0",
+        "cc0 1.0",
+        "CC0 1.0 Universal",
+        "PDM 1.0 (IMSLP)",
+        "pdm 1.0 (Public Domain Mark)",
+        "PDM 1.0 (France / BnF)",
+    ]
+    for lic in accepted_licenses:
+        assert extractor.is_tier1_commercial_clean({"license": lic}) is True, f"False rejection for {lic!r}"
+
+    rejected_rows = [
+        {"license": "CC-BY-NC-4.0"},
+        {"license": "CC-BY-ND-4.0"},
+        {"license": "https://creativecommons.org/licenses/by-nc-sa/4.0/"},
+        {"license": "All Rights Reserved"},
+        {"license": "unknown"},
+        {"license": "PDM 1.0 (IMSLP)", "private_train_art4": True},
+        {"license": "CC0 1.0", "is_art4": True},
+    ]
+    for row in rejected_rows:
+        assert extractor.is_tier1_commercial_clean(row) is False, f"False acceptance for {row!r}"
+
+
+def test_default_patch_size_is_128(tmp_path: Path) -> None:
+    """Default blank-margin patch size must be 128 across CLI, API, and end-to-end extraction."""
+    args = extractor.parse_args(["--out-json", str(tmp_path / "out.json")])
+    assert args.patch_size == 128
+    assert inspect.signature(extractor.extract_real_hw_distributions).parameters["patch_size"].default == 128
+    assert inspect.signature(extractor.extract_blank_margin_patches_from_page).parameters["patch_size"].default == 128
+
+    # Narrow 17% margins on 900x1200 (~153px) fail 256x256 but yield clean 128x128 patches by default
+    page = _make_synthetic_page(
+        width=900, height=1200, ml_frac=0.17, mr_frac=0.17, mt_frac=0.16, mb_frac=0.16, seed=77
+    )
+    img_p = tmp_path / "narrow_margin.png"
+    Image.fromarray(page, mode="RGB").save(img_p)
+    m_path = tmp_path / "manifest.jsonl"
+    m_path.write_text(
+        json.dumps({"image_path": str(img_p), "era": "19c", "license": "CC0 1.0", "source": "test_src"}) + "\n",
+        encoding="utf-8",
+    )
+
+    bank_dir = tmp_path / "bank_128"
+    res = extractor.extract_real_hw_distributions(
+        manifest_path=m_path,
+        out_json=tmp_path / "cal_128.json",
+        extract_paper_patches_dir=bank_dir,
+        patches_per_page=2,
+        workers=1,
+        seed=42,
+    )
+    assert res["paper_patches"]["patch_size"] == 128
+    assert res["paper_patches"]["count"] >= 1
+    rows = [json.loads(ln) for ln in (bank_dir / "paper_patches_manifest.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert rows[0]["width"] == 128 and rows[0]["height"] == 128
+    p_arr = np.asarray(Image.open(rows[0]["patch_path"]).convert("RGB"))
+    assert p_arr.shape == (128, 128, 3)
+
+
+def test_load_manifest_rows_weighted_subsampling_and_uniform_fallback(tmp_path: Path) -> None:
+    """Honor cluster_inv_sqrt_weight / sample_weight when subsampling; keep uniform fallback when absent."""
+    img_paths = []
+    for i in range(25):
+        fp = tmp_path / f"p_{i:02d}.png"
+        Image.new("RGB", (16, 16), (240, 235, 220)).save(fp)
+        img_paths.append(fp)
+
+    # 20 rows in one heavy cluster (weight 0.005) vs 5 unique rows (weight 1.0)
+    weighted_rows = []
+    for i, fp in enumerate(img_paths):
+        w = 1.0 if i < 5 else 0.005
+        weighted_rows.append({"image_path": str(fp), "era": "19c", "cluster_inv_sqrt_weight": w, "idx": i})
+    m_weighted = tmp_path / "weighted.jsonl"
+    m_weighted.write_text("\n".join(json.dumps(r) for r in weighted_rows) + "\n", encoding="utf-8")
+
+    # Deterministic for fixed seed, without replacement, and heavily favors weight=1.0 rows
+    s1 = extractor._load_manifest_rows(manifest_path=m_weighted, max_pages=5, seed=123)
+    s2 = extractor._load_manifest_rows(manifest_path=m_weighted, max_pages=5, seed=123)
+    assert [r["idx"] for r in s1] == [r["idx"] for r in s2]
+    assert len({r["idx"] for r in s1}) == 5
+
+    hi_weight_hits = 0
+    for seed in range(20):
+        picked = extractor._load_manifest_rows(manifest_path=m_weighted, max_pages=5, seed=seed)
+        assert len(picked) == 5
+        assert len({r["idx"] for r in picked}) == 5
+        hi_weight_hits += sum(1 for r in picked if r["idx"] < 5)
+    # Expected under uniform is 20 * 5 * (5/25) = 20; under weighted ~90+
+    assert hi_weight_hits >= 80, f"Weighted subsampling did not favor high-weight rows: {hi_weight_hits}/100"
+
+    # Also honors sample_weight fallback when cluster_inv_sqrt_weight is absent
+    sw_rows = [{"image_path": str(fp), "era": "19c", "sample_weight": (1.0 if i < 5 else 0.0), "idx": i} for i, fp in enumerate(img_paths)]
+    m_sw = tmp_path / "sample_weight.jsonl"
+    m_sw.write_text("\n".join(json.dumps(r) for r in sw_rows) + "\n", encoding="utf-8")
+    picked_sw = extractor._load_manifest_rows(manifest_path=m_sw, max_pages=5, seed=7)
+    assert [r["idx"] for r in picked_sw] == [0, 1, 2, 3, 4]
+
+    # Uniform fallback when no weights are present matches deterministic permutation
+    unweighted_rows = [{"image_path": str(fp), "era": "19c", "idx": i} for i, fp in enumerate(img_paths)]
+    m_unweighted = tmp_path / "unweighted.jsonl"
+    m_unweighted.write_text("\n".join(json.dumps(r) for r in unweighted_rows) + "\n", encoding="utf-8")
+    picked_u = extractor._load_manifest_rows(manifest_path=m_unweighted, max_pages=5, seed=42)
+    expected_idx = sorted(int(i) for i in np.random.default_rng(42).permutation(25)[:5])
+    assert [r["idx"] for r in picked_u] == expected_idx
