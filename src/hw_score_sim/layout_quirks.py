@@ -1421,6 +1421,22 @@ def build_curved_staff_y(
     inv_span = 1.0 / span_x
     sp_out = float(sp)
 
+    bspline_offset_fn: Optional[Callable[[float | np.ndarray], float | np.ndarray]] = None
+    if bool(style.get("use_bspline_staff", False)):
+        from .mung_conditional_sampler import build_bspline_staff_evaluator
+
+        n_knots = max(2, int(style.get("staff_bspline_knots", 5)))
+        amp_sp = float(style.get("staff_bspline_amp_sp", 0.45))
+        bspline_offset_fn = build_bspline_staff_evaluator(
+            x0=float(x0),
+            x1=float(x1),
+            y_base=0.0,
+            sp=sp_out,
+            rng=rng,
+            n_knots=n_knots,
+            amplitude_sp=amp_sp,
+        )
+
     def y_fn(x: float | np.ndarray, line_idx: int | float = 0) -> float | np.ndarray:
         is_scalar = np.ndim(x) == 0
         x_arr = np.asarray(x, dtype=np.float64)
@@ -1432,6 +1448,8 @@ def build_curved_staff_y(
             + 3.0 * omt * (t * t) * cy2
             + (t * t * t) * cy3
         )
+        if bspline_offset_fn is not None:
+            y_mid = y_mid + np.asarray(bspline_offset_fn(x_arr), dtype=np.float64)
         li_f = float(line_idx)
         idx = int(round(li_f))
         offset = line_offsets.get(idx, 0.0)
