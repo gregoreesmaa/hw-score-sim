@@ -24,6 +24,8 @@ import json
 import math
 import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # Hard CPU-only guard
@@ -50,7 +52,15 @@ from hw_score_sim import (  # noqa: E402
     resolve_page_and_expressive_profile,
     sample_random_scribe,
 )
-from hw_score_sim.real_hw_calibration import clamp_raw_anchor_prob  # noqa: E402
+from hw_score_sim import real_hw_calibration as cal  # noqa: E402
+from hw_score_sim.real_hw_calibration import (  # noqa: E402
+    clamp_raw_anchor_prob,
+    load_calibrated_preset,
+    load_real_paper_bank,
+    resolve_calibrated_knobs_for_era,
+    sample_calibrated_style_overrides,
+    sample_real_paper_patch,
+)
 
 try:
     from examples._sample_score import SAMPLE_SCORE_MUSICXML
@@ -510,3 +520,167 @@ def test_load_manifest_rows_weighted_subsampling_and_uniform_fallback(tmp_path: 
     picked_u = extractor._load_manifest_rows(manifest_path=m_unweighted, max_pages=5, seed=42)
     expected_idx = sorted(int(i) for i in np.random.default_rng(42).permutation(25)[:5])
     assert [r["idx"] for r in picked_u] == expected_idx
+
+
+def test_summarize_knob_anti_collapse_uses_prior_std_reference() -> None:
+    """variance_ratio must measure calibrated_std / ref_std (prior_std), not 1.0 tautology."""
+    lo, hi, prior_std = extractor.KNOB_BOUNDS_AND_PRIOR_STD["margin_left_frac"]
+    min_floor = 0.08 * (hi - lo)
+    ref_std = max(float(prior_std), min_floor, 1e-9)
+
+    # Collapsed empirical std (0.0) clamps up to max(min_floor, 0.85 * ref_std) -> vr == 0.85
+    collapsed = extractor.summarize_knob_with_anti_collapse([0.10, 0.10, 0.10, 0.10], "margin_left_frac")
+    assert collapsed["raw_empirical_std"] == pytest.approx(0.0)
+    assert collapsed["std"] == pytest.approx(max(min_floor, 0.85 * ref_std), abs=1e-6)
+    assert collapsed["variance_ratio"] == pytest.approx(collapsed["std"] / ref_std, abs=1e-5)
+    assert collapsed["variance_ratio"] == pytest.approx(0.85, abs=1e-5)
+
+    # Over-dispersed empirical std clamps down to 1.25 * ref_std -> vr == 1.25
+    over = extractor.summarize_knob_with_anti_collapse([lo, lo, hi, hi], "margin_left_frac")
+    assert over["raw_empirical_std"] > 1.25 * ref_std
+    assert over["std"] == pytest.approx(1.25 * ref_std, abs=1e-6)
+    assert over["variance_ratio"] == pytest.approx(1.25, abs=1e-5)
+
+    # In-band empirical std (~1.05 * prior_std) stays unclipped with exact vr != 1.0
+    target_sd = 1.05 * prior_std
+    # Construct 2-element sample with ddof=1 std == target_sd: |[m-d, m+d]| -> std = sqrt(2)*d
+    d = target_sd / math.sqrt(2.0)
+    in_band = extractor.summarize_knob_with_anti_collapse([0.10 - d, 0.10 + d], "margin_left_frac")
+    assert in_band["std"] == pytest.approx(target_sd, abs=1e-5)
+    assert in_band["variance_ratio"] == pytest.approx(1.05, abs=1e-4)
+
+
+def test_extract_page_metrics_flat_uniform_images_no_nan() -> None:
+    """Flat/uniform bright or dark images must never emit NaN in ink/paper color stats."""
+    for rgb_val in ((240, 238, 232), (24, 24, 24), (128, 128, 128)):
+        flat = np.full((128, 128, 3), rgb_val, dtype=np.uint8)
+        m = extractor.extract_page_metrics(flat)
+        for key in ("delta_e_ink_paper", "michelson_contrast", "paper_luminance", "ink_luminance"):
+            assert math.isfinite(m[key]), f"{key} not finite for {rgb_val}: {m[key]}"
+        for vec_key in ("paper_rgb_mean", "ink_rgb_mean", "paper_lab_mean", "ink_lab_mean"):
+            assert all(math.isfinite(v) for v in m[vec_key]), f"{vec_key} has NaN for {rgb_val}: {m[vec_key]}"
+
+
+def test_resolve_calibrated_knobs_merges_top_level_cmaes_knobs_with_era_overrides() -> None:
+    """Top-level CMA-ES preset['knobs'] must survive as base defaults under era macro_layout & knobs."""
+    preset = {
+        "knobs": {
+            "stroke_scale": {"mean": 1.12, "std": 0.12, "min": 0.5, "max": 1.8},
+            "nib_min_ratio": {"mean": 0.35, "std": 0.08, "min": 0.1, "max": 0.9},
+            "wobble_px": {"mean": 1.80, "std": 0.30, "min": 0.0, "max": 4.0},
+        },
+        "eras": {
+            "19c": {
+                "macro_layout": {
+                    "margin_left_frac": {"mean": 0.13, "std": 0.02, "min": 0.025, "max": 0.20},
+                },
+                "knobs": {
+                    "wobble_px": {"mean": 2.45, "std": 0.35, "min": 0.0, "max": 4.0},
+                },
+                "color_stats": {"paper_rgb": {"mean": [0.91, 0.87, 0.78], "std": [0.02, 0.02, 0.02]}},
+            },
+            "all": {
+                "macro_layout": {
+                    "margin_left_frac": {"mean": 0.10, "std": 0.02, "min": 0.025, "max": 0.20},
+                },
+            },
+        },
+    }
+    knobs_19c, cs_19c = resolve_calibrated_knobs_for_era(preset, "19c")
+    assert "stroke_scale" in knobs_19c and knobs_19c["stroke_scale"]["mean"] == pytest.approx(1.12)
+    assert "nib_min_ratio" in knobs_19c and knobs_19c["nib_min_ratio"]["mean"] == pytest.approx(0.35)
+    assert "margin_left_frac" in knobs_19c and knobs_19c["margin_left_frac"]["mean"] == pytest.approx(0.13)
+    assert knobs_19c["wobble_px"]["mean"] == pytest.approx(2.45)  # era knob overrides top-level knob
+    assert cs_19c is not None and cs_19c["paper_rgb"]["mean"][0] == pytest.approx(0.91)
+
+    # Era missing from eras_block falls back to eras["all"] while preserving top-level CMA-ES knobs
+    knobs_20c, _ = resolve_calibrated_knobs_for_era(preset, "20c_21c")
+    assert knobs_20c["stroke_scale"]["mean"] == pytest.approx(1.12)
+    assert knobs_20c["wobble_px"]["mean"] == pytest.approx(1.80)
+    assert knobs_20c["margin_left_frac"]["mean"] == pytest.approx(0.10)
+
+
+def test_tablet_stylus_and_dark_mode_short_circuit_calibration() -> None:
+    """modern_tablet_stylus / tablet_dark / is_tablet_stylus must bypass calibrated overrides."""
+    preset = {
+        "knobs": {
+            "wobble_px": {"mean": 2.4, "std": 0.35, "min": 0.0, "max": 4.0},
+            "paper_grain": {"mean": 0.45, "std": 0.1, "min": 0.0, "max": 1.0},
+        },
+        "color_stats": {
+            "paper_rgb": {"mean": [0.92, 0.87, 0.77], "std": [0.02, 0.02, 0.02]},
+            "ink_rgb": {"mean": [0.14, 0.11, 0.09], "std": [0.02, 0.02, 0.02]},
+        },
+    }
+    cases = [
+        {"name": "modern_tablet_stylus", "era": "20c_21c", "paper_rgb": (1.0, 1.0, 1.0)},
+        {"name": "custom_dark", "era": "20c_21c", "substrate": "tablet_dark", "paper_rgb": (0.07, 0.07, 0.07)},
+        {"name": "custom_stylus", "era": "20c_21c", "is_tablet_stylus": True, "paper_rgb": (0.95, 0.95, 0.93)},
+    ]
+    for st in cases:
+        for seed in range(25):
+            overrides, mode = sample_calibrated_style_overrides(
+                st, preset, seed=seed, raw_anchor_prob=0.25
+            )
+            assert overrides == {}
+            assert mode == "raw_broad_prior"
+
+
+def test_cache_thread_safety_dir_scan_cache_and_paper_patch_all_preference(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify lock-guarded caches, directory scan mtime caching, and 'all' era preference."""
+    assert hasattr(cal, "_CACHE_LOCK")
+
+    # 1. Directory scan caching by (resolved_path, mtime_ns)
+    patch_dir = tmp_path / "dir_bank"
+    patch_dir.mkdir()
+    Image.new("RGB", (32, 32), (240, 236, 225)).save(patch_dir / "a.png")
+    Image.new("RGB", (32, 32), (235, 230, 218)).save(patch_dir / "b.png")
+
+    rglob_calls = 0
+    orig_rglob = Path.rglob
+
+    def _counting_rglob(self: Path, pattern: str):
+        nonlocal rglob_calls
+        if self.resolve() == patch_dir.resolve():
+            rglob_calls += 1
+        return orig_rglob(self, pattern)
+
+    monkeypatch.setattr(Path, "rglob", _counting_rglob)
+    with cal._CACHE_LOCK:
+        cal._BANK_CACHE.clear()
+        cal._PRESET_CACHE.clear()
+
+    b1 = load_real_paper_bank(patch_dir)
+    b2 = load_real_paper_bank(patch_dir)
+    assert b1 is not None and len(b1) == 2
+    assert b2 == b1
+    assert rglob_calls == 1, f"Expected cached directory scan (1 rglob call), got {rglob_calls}"
+
+    # 2. Thread-safe concurrent reads of preset & paper bank caches
+    preset_p = tmp_path / "concurrent_preset.json"
+    preset_p.write_text(json.dumps({"knobs": {"wobble_px": {"mean": 1.2, "std": 0.2}}}), encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        p_futs = [ex.submit(load_calibrated_preset, preset_p) for _ in range(18)]
+        b_futs = [ex.submit(load_real_paper_bank, patch_dir) for _ in range(18)]
+        for f in p_futs:
+            assert f.result()["knobs"]["wobble_px"]["mean"] == pytest.approx(1.2)
+        for f in b_futs:
+            assert len(f.result()) == 2
+
+    # 3. sample_real_paper_patch prefers 'all' entries before arbitrary other eras
+    bank = [
+        {"array": np.full((16, 16, 3), 0.70, dtype=np.float32), "era": "<=18c", "patch_id": "p_18c"},
+        {"array": np.full((16, 16, 3), 0.80, dtype=np.float32), "era": "19c", "patch_id": "p_19c"},
+        {"array": np.full((16, 16, 3), 0.92, dtype=np.float32), "era": "all", "patch_id": "p_all"},
+    ]
+    for s in range(20):
+        _, pid = sample_real_paper_patch(bank, era="20c_21c", seed=s)
+        assert pid == "p_all"
+
+    # When neither requested era nor 'all' exists, fall back to remaining entries
+    bank_no_all = bank[:2]
+    _, pid_fb = sample_real_paper_patch(bank_no_all, era="20c_21c", seed=0)
+    assert pid_fb in {"p_18c", "p_19c"}

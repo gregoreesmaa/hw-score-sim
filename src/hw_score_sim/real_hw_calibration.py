@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -32,6 +33,7 @@ VARIANCE_RATIO_BOUNDS: Tuple[float, float] = (0.85, 1.25)
 ENV_CALIBRATED_PRESET: str = "HWSIM_CALIBRATED_PRESET"
 ENV_REAL_PAPER_BANK: str = "HWSIM_REAL_PAPER_BANK"
 
+_CACHE_LOCK = threading.Lock()
 _PRESET_CACHE: Dict[Tuple[str, int], Dict[str, Any]] = {}
 _BANK_CACHE: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
 
@@ -101,6 +103,7 @@ def normalize_calibration_era(raw_era: Any, year: Any = None) -> str:
             "20c",
             "21c",
             "modern",
+            "modern_classic",
             "modernist",
             "mid_century",
             "contemporary",
@@ -170,14 +173,16 @@ def load_calibrated_preset(
 
     mtime_ns = int(p.stat().st_mtime_ns)
     cache_key = (str(p.resolve()), mtime_ns)
-    if cache_key in _PRESET_CACHE:
-        return _PRESET_CACHE[cache_key]
+    with _CACHE_LOCK:
+        cached = _PRESET_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
 
     payload = json.loads(p.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError(f"Calibrated preset at {p} must be a JSON object")
-    _PRESET_CACHE[cache_key] = payload
-    return payload
+    with _CACHE_LOCK:
+        return _PRESET_CACHE.setdefault(cache_key, payload)
 
 
 def resolve_calibrated_knobs_for_era(
@@ -185,19 +190,31 @@ def resolve_calibrated_knobs_for_era(
     era: str = "all",
 ) -> Tuple[Dict[str, Dict[str, float]], Optional[Dict[str, Any]]]:
     """Return ``(knob_specs, color_stats)`` for ``era`` from ``preset`` with ``all`` fallback."""
+    base_knobs = _merge_knobs_and_macro({"knobs": preset.get("knobs")})
     eras_block = preset.get("eras")
     if isinstance(eras_block, dict) and eras_block:
         for alias in _era_aliases(era):
             entry = eras_block.get(alias)
             if isinstance(entry, dict):
-                knobs = _merge_knobs_and_macro(entry)
-                if knobs:
-                    return knobs, entry.get("color_stats")
+                entry_knobs = _merge_knobs_and_macro(entry)
+                if entry_knobs:
+                    merged = dict(base_knobs)
+                    merged.update(entry_knobs)
+                    color_stats = entry.get("color_stats")
+                    if color_stats is None:
+                        color_stats = preset.get("color_stats")
+                    return merged, color_stats
         # Fallback to "all" in eras_block if present
         if "all" in eras_block and isinstance(eras_block["all"], dict):
-            knobs = _merge_knobs_and_macro(eras_block["all"])
-            if knobs:
-                return knobs, eras_block["all"].get("color_stats")
+            all_entry = eras_block["all"]
+            entry_knobs = _merge_knobs_and_macro(all_entry)
+            if entry_knobs:
+                merged = dict(base_knobs)
+                merged.update(entry_knobs)
+                color_stats = all_entry.get("color_stats")
+                if color_stats is None:
+                    color_stats = preset.get("color_stats")
+                return merged, color_stats
 
     knobs = _merge_knobs_and_macro(preset)
     return knobs, preset.get("color_stats")
@@ -248,8 +265,17 @@ def sample_calibrated_style_overrides(
     Returns ``(overrides_dict, calibration_mode)`` where ``calibration_mode`` is
     either ``"raw_broad_prior"`` (empty overrides) or ``"calibrated"``.
     """
+    style_name = str(style.get("name", "unnamed"))
+    if (
+        bool(style.get("is_tablet_stylus", False))
+        or str(style.get("substrate", "")).lower() == "tablet_dark"
+        or style_name in ("modern_tablet_stylus", "tablet_dark")
+        or str(style.get("modern_preset", "")) in ("modern_tablet_stylus", "tablet_dark")
+    ):
+        return {}, "raw_broad_prior"
+
     eff_anchor_prob = clamp_raw_anchor_prob(raw_anchor_prob)
-    name = str(style.get("name", "unnamed"))
+    name = style_name
     raw_era = str(style.get("subera") or style.get("era_bucket") or style.get("era") or "all")
     canon_era = normalize_calibration_era(raw_era)
 
@@ -369,20 +395,31 @@ def load_real_paper_bank(
         if manifest_candidate.exists():
             p = manifest_candidate
         else:
+            mtime_ns = int(p.stat().st_mtime_ns)
+            cache_key = (str(p.resolve()), mtime_ns)
+            with _CACHE_LOCK:
+                cached = _BANK_CACHE.get(cache_key)
+            if cached is not None:
+                return list(cached)
             files = sorted(
                 fp for fp in p.rglob("*") if fp.is_file() and fp.suffix.lower() in _IMAGE_EXTS
             )
             if not files:
                 return None
-            return [{"patch_path": str(fp), "era": "all"} for fp in files]
+            entries = [{"patch_path": str(fp), "era": "all"} for fp in files]
+            with _CACHE_LOCK:
+                stored = _BANK_CACHE.setdefault(cache_key, entries)
+            return list(stored)
 
     if p.is_file():
         if p.suffix.lower() in _IMAGE_EXTS:
             return [{"patch_path": str(p), "era": "all"}]
         mtime_ns = int(p.stat().st_mtime_ns)
         cache_key = (str(p.resolve()), mtime_ns)
-        if cache_key in _BANK_CACHE:
-            return _BANK_CACHE[cache_key]
+        with _CACHE_LOCK:
+            cached = _BANK_CACHE.get(cache_key)
+        if cached is not None:
+            return list(cached)
         entries = []
         base_dir = p.parent
         with p.open("r", encoding="utf-8") as fh:
@@ -393,21 +430,34 @@ def load_real_paper_bank(
                 row = json.loads(s)
                 if not isinstance(row, dict):
                     continue
-                p_str = row.get("patch_path") or row.get("rel_path") or row.get("image_path") or row.get("path")
-                if not p_str:
-                    continue
-                fp = Path(str(p_str))
-                if not fp.is_absolute():
-                    fp = base_dir / fp
-                if fp.exists():
+                fp: Optional[Path] = None
+                for path_key in ("patch_path", "rel_path", "image_path", "path"):
+                    p_val = row.get(path_key)
+                    if not p_val:
+                        continue
+                    cand = Path(str(p_val))
+                    if cand.is_absolute():
+                        if cand.is_file():
+                            fp = cand
+                            break
+                    else:
+                        rel_cand = base_dir / cand
+                        if rel_cand.is_file():
+                            fp = rel_cand
+                            break
+                        if cand.is_file():
+                            fp = cand
+                            break
+                if fp is not None:
                     entry = dict(row)
                     entry["patch_path"] = str(fp)
                     entry["era"] = normalize_calibration_era(row.get("era", "all"))
                     entries.append(entry)
         if not entries:
             return None
-        _BANK_CACHE[cache_key] = entries
-        return entries
+        with _CACHE_LOCK:
+            stored = _BANK_CACHE.setdefault(cache_key, entries)
+        return list(stored)
 
     return None
 
@@ -424,6 +474,8 @@ def sample_real_paper_patch(
 
     canon_era = normalize_calibration_era(era)
     pool = [entry for entry in bank if normalize_calibration_era(entry.get("era", "all")) == canon_era]
+    if not pool and canon_era != "all":
+        pool = [entry for entry in bank if normalize_calibration_era(entry.get("era", "all")) == "all"]
     if not pool:
         pool = list(bank)
 

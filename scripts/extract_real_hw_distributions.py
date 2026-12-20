@@ -383,7 +383,14 @@ def extract_page_metrics(rgb_img: Union[np.ndarray, Image.Image]) -> Dict[str, A
     paper_mask = (~ink_dilated) & (~border_mask)
     if not np.any(paper_mask):
         paper_mask = ~border_mask
-    ink_core = ink_mask if int(ink_mask.sum()) >= 10 else (gray < float(np.percentile(gray, 5.0)))
+    if not np.any(paper_mask):
+        paper_mask = np.ones((h, w), dtype=bool)
+    p5 = float(np.percentile(gray, 5.0))
+    ink_core = ink_mask if int(ink_mask.sum()) >= 10 else (gray <= p5)
+    if not np.any(ink_core):
+        ink_core = ~border_mask
+    if not np.any(ink_core):
+        ink_core = np.ones((h, w), dtype=bool)
 
     paper_rgb_mean = rgb_f32[paper_mask].mean(axis=0).astype(np.float64)
     ink_rgb_mean = rgb_f32[ink_core].mean(axis=0).astype(np.float64)
@@ -594,11 +601,13 @@ def summarize_knob_with_anti_collapse(
     emp_std = float(arr.std(ddof=1)) if len(arr) >= 2 else 0.0
     q10, q50, q90 = (float(v) for v in np.percentile(arr, [10.0, 50.0, 90.0]))
 
-    # Enforce anti-collapse floor AND VARIANCE.md §5.1 [0.85, 1.25] band relative to target spread
-    ref_std = max(emp_std, min_std_floor)
+    # Enforce anti-collapse floor AND VARIANCE.md §5.1 [0.85, 1.25] band relative to prior spread
+    ref_std = max(float(prior_std), min_std_floor, 1e-9)
     low_vr, high_vr = VARIANCE_RATIO_BOUNDS
-    calibrated_std = float(np.clip(emp_std, max(min_std_floor, low_vr * ref_std), high_vr * ref_std))
-    vr = calibrated_std / max(ref_std, 1e-9)
+    lo_std = max(min_std_floor, low_vr * ref_std)
+    hi_std = max(lo_std, high_vr * ref_std)
+    calibrated_std = float(np.clip(emp_std, lo_std, hi_std))
+    vr = calibrated_std / ref_std
 
     return {
         "mean": round(emp_mean, 6),
@@ -860,7 +869,7 @@ def extract_real_hw_distributions(
                     patch_rgb_m = crop_f32.mean(axis=(0, 1))
                     patch_records.append(
                         {
-                            "patch_path": str(out_fp),
+                            "patch_path": str(out_fp.resolve()),
                             "rel_path": f"patches/{fname}",
                             "era": era,
                             "source": str(row.get("source") or row.get("source_repo") or "unknown"),
