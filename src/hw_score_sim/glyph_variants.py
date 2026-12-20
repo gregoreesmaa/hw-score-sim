@@ -1427,20 +1427,22 @@ def draw_notehead(
             default_weights=_DEFAULT_NOTEHEAD_WEIGHTS,
         )
 
-    # Intra-page coherent allograph mixing (0.18-0.42, +0.15 on 16th/32nd runs, 0.0 if exact_archetype=True).
+    # Intra-page coherent allograph mixing (0.04-0.10 default, +0.05 on 16th/32nd runs capped at 0.15;
+    # 0.0 if exact_archetype=True). Explicit style["allograph_mix_prob"] overrides for callers/tests.
     _is_tab_nh = bool(style.get("is_tablet_stylus", False))
     if not bool(style.get("exact_archetype", False)):
-        if "allograph_mix_prob" in style:
-            base_mix = float(np.clip(style["allograph_mix_prob"], 0.0, 1.0))
-        else:
-            wob = float(style.get("wobble_px", 0.7))
-            base_mix = float(np.clip(0.18 + 0.07 * wob, 0.18, 0.32))
-            if not _is_tab_nh:
-                base_mix = min(0.55, base_mix + 0.16)
         is_fast_run = raw_dk in ("16th", "32nd", "16", "32", "semiquaver", "demisemiquaver") or bool(
             style.get("_in_fast_run", False)
         )
-        mix_prob = float(np.clip(base_mix + (0.15 if is_fast_run else 0.0), 0.0, 0.75))
+        if "allograph_mix_prob" in style:
+            base_mix = float(np.clip(style["allograph_mix_prob"], 0.0, 1.0))
+            mix_prob = float(np.clip(base_mix + (0.15 if is_fast_run else 0.0), 0.0, 0.75))
+        else:
+            wob = float(style.get("wobble_px", 0.7))
+            base_mix = float(np.clip(0.04 + 0.04 * wob, 0.04, 0.10))
+            if _is_tab_nh:
+                base_mix = min(base_mix, 0.04)
+            mix_prob = float(np.clip(base_mix + (0.05 if is_fast_run else 0.0), 0.0, 0.15))
         neighbors = NOTEHEAD_FAMILY_NEIGHBORS.get(arch)
         if mix_prob > 0.0 and neighbors and rng.random() < mix_prob:
             arch = neighbors[int(rng.integers(0, len(neighbors)))]
@@ -2202,7 +2204,9 @@ def draw_notehead(
         local_style["wobble_px"] = min(float(local_style.get("wobble_px", 0.7)), 0.75)
         local_style["ink_feather"] = min(float(local_style.get("ink_feather", 0.0)), 0.20)
         # Solid interior core so filled lozenge noteheads carry real ink mass and never look hollow
-        draw_filled_blob(canvas, nx, ny, rx * 0.96, ry * 0.96, angle_l, color_rgb, local_style, hollow=False)
+        _loz_fill_x = float(np.clip(fill_w, 0.55, 1.05))
+        _loz_fill_y = float(np.clip(fill_w, 0.55, 1.00))
+        draw_filled_blob(canvas, nx, ny, rx * 0.96 * _loz_fill_x, ry * 0.96 * _loz_fill_y, angle_l, color_rgb, local_style, hollow=False)
         verts = np.array([
             [-rx + shear, -ry],
             [rx + shear, -ry],
@@ -2212,7 +2216,7 @@ def draw_notehead(
         ], dtype=np.float64)
         verts += rng.normal(0.0, 0.02 * sp, size=verts.shape)
         draw_calligraphic_polyline(
-            canvas, _rot_pts(verts, nx, ny, rad), color_rgb, max(0.80, min(sp * 0.20 * size_j * stroke_mult, sp * 0.16)), local_style, kind="notehead_lozenge"
+            canvas, _rot_pts(verts, nx, ny, rad), color_rgb, max(0.80, min(sp * 0.20 * size_j * stroke_mult * _loz_fill_y, sp * 0.16)), local_style, kind="notehead_lozenge"
         )
         return
 

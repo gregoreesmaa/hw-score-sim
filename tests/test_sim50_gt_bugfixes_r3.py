@@ -9,11 +9,11 @@ from hw_score_sim.styles import get_style
 
 
 def test_bug3_2_dense_24_note_measure_no_right_edge_collapse() -> None:
-    """Bug 3-2: Dense 24-note measure (e.g. 6:4x4) attenuates end_bar_cram & panic_str smoothly."""
+    """Bug 3-2: Dense 24-note measure retains 0.35 cram floor without right-edge collapse."""
     sp = 12.0
     n = 24
     beats = np.linspace(0.0, 4.0, n, endpoint=False)
-    # Tight measure width: usable_w / (n * sp) <= 1.25 -> full attenuation
+    # Tight measure width: usable_w / (n * sp) <= 1.25 -> 0.35 attenuation floor
     x_min, x_max = 100.0, 420.0
     style = {
         "end_bar_cram": 0.90,
@@ -27,10 +27,16 @@ def test_bug3_2_dense_24_note_measure_no_right_edge_collapse() -> None:
     assert len(xs) == n
     diffs = np.diff(xs)
     assert np.all(diffs > 0.0), f"Non-monotonic x positions: min diff = {diffs.min()}"
-    # Rightmost 6 gaps must NOT collapse relative to the leftmost 6 gaps
+    assert float(diffs.min()) >= 0.58 * sp, (
+        f"Minimum notehead separation violated: min_diff={diffs.min():.2f} < 0.58*sp={0.58 * sp:.2f}"
+    )
+    # Rightmost 6 gaps must exhibit realistic burst-crowding without collapsing
     left_mean = float(diffs[:6].mean())
     right_mean = float(diffs[-6:].mean())
-    assert right_mean >= 0.55 * left_mean, (
+    assert right_mean < left_mean, (
+        f"Expected burst-crowding on dense 24-note bar: left_mean={left_mean:.2f}, right_mean={right_mean:.2f}"
+    )
+    assert right_mean >= 0.45 * left_mean, (
         f"Right-edge pile-up detected on dense 24-note bar: left_mean={left_mean:.2f}, right_mean={right_mean:.2f}"
     )
 

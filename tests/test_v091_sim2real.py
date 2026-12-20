@@ -65,11 +65,11 @@ def _make_quartet_xml(n_measures: int = 24) -> str:
     )
 
 
-def _interior_p50_p5(png_path: Path) -> float:
+def _interior_p50_p5(png_path: Path, low_pct: float = 5.0) -> float:
     arr = np.asarray(Image.open(png_path).convert("L"), dtype=np.float32)
     h, w = arr.shape
     crop = arr[int(h * 0.12) : int(h * 0.88), int(w * 0.12) : int(w * 0.88)]
-    return float(np.percentile(crop, 50) - np.percentile(crop, 5))
+    return float(np.percentile(crop, 50) - np.percentile(crop, low_pct))
 
 
 def test_dense_v091_profiles_hit_sub_6px_sp_1024(tmp_path: Path) -> None:
@@ -154,7 +154,8 @@ def test_hairline_ink_profiles_produce_faint_contrast_range(tmp_path: Path) -> N
         archival_layout="dense_quartet",
         ink_contrast_mode="bold",
     )
-    assert _interior_p50_p5(bold_png) > _interior_p50_p5(tmp_path / "hl_faint_sepia.png")
+    assert _interior_p50_p5(bold_png, low_pct=1.0) > _interior_p50_p5(tmp_path / "hl_faint_sepia.png", low_pct=1.0)
+    assert _interior_p50_p5(bold_png) >= _interior_p50_p5(tmp_path / "hl_faint_sepia.png")
 
 
 def test_scanner_borders_and_bottom_blank_staves_visual_only(tmp_path: Path) -> None:

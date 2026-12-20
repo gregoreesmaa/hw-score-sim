@@ -575,10 +575,37 @@ def draw_slur_variant(
     w_mult = 1.45 if arch == "heavy_broad_nib_crescent" else (0.78 if arch == "high_romantic_dome" else 1.0)
     slur_wp: Optional[Callable[[np.ndarray], np.ndarray]] = None
     _tp_shift = 0.50 - t_peak
+    _is_tab_sl = bool(style.get("is_tablet_stylus", False))
+    _is_engraved_sl = bool(style.get("is_engraved", False))
+    _is_neat_dome = (
+        arch == "high_romantic_dome"
+        and not is_tie
+        and float(style.get("end_bar_cram", 0.15)) <= 0.12
+        and float(style.get("wobble_px", 0.7)) <= 0.55
+    )
     if arch == "heavy_broad_nib_crescent" and span > sp * 1.3:
         slur_wp = lambda t_arr, sh=_tp_shift: 0.55 + 1.45 * np.sin(math.pi * np.clip(t_arr + sh * 4.0 * t_arr * (1.0 - t_arr), 0.0, 1.0))
-    elif arch in ("classic_tapered_arc", "high_romantic_dome") and span > sp * 1.3:
+    elif (_is_tab_sl or _is_engraved_sl or _is_neat_dome) and arch in ("classic_tapered_arc", "high_romantic_dome") and span > sp * 1.3:
         slur_wp = lambda t_arr, sh=_tp_shift: 0.65 + 0.85 * np.sin(math.pi * np.clip(t_arr + sh * 4.0 * t_arr * (1.0 - t_arr), 0.0, 1.0))
+    elif (
+        span > sp * 1.3
+        and not _is_tab_sl
+        and not bool(style.get("dense_archival", False))
+        and not bool(style.get("hairline_ink_mode"))
+    ):
+        # Inverse-velocity / wrist-sweep profile: fast mid-span runs thinner/drier while entry/exit hooks stay heavier.
+        _wp_seed = (int(round(x0 * 16.0)) * 73856093 ^ int(round(x1 * 16.0)) * 19349663 ^ 0x51A7B3) & 0x7FFFFFFF
+        _wrist_asym = float(np.random.default_rng(_wp_seed).uniform(-0.12, 0.12))
+        lst = _st(
+            lst,
+            taper_start=min(float(lst.get("taper_start", 0.12)), 0.12),
+            taper_end=min(float(lst.get("taper_end", 0.12)), 0.12),
+        )
+        slur_wp = lambda t_arr, sh=_tp_shift, wa=_wrist_asym: np.clip(
+            1.20 - 0.50 * np.sin(math.pi * np.clip(t_arr + sh * 4.0 * t_arr * (1.0 - t_arr), 0.0, 1.0)) + wa * (0.5 - t_arr),
+            0.58,
+            1.38,
+        )
     draw_calligraphic_polyline(
         canvas, curve, color_rgb, base_w * w_mult, lst, kind="slur", width_profile=slur_wp
     )

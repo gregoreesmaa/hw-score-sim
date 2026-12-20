@@ -1272,10 +1272,10 @@ def compute_quirky_note_positions(
         u = (u - u[0]) / max(u[-1] - u[0], 1e-9)
 
     # 1. Right-barline cramming + piecewise late-bar panic elbow
-    # Attenuate linearly to 0.0 as usable_w / (n * sp) drops from 2.0 down to 1.25
-    # so dense measures (e.g. 24-note 6:4 tuplets) spread cleanly instead of piling up at the right barline.
+    # Smoothly attenuate from 1.0 down to a 0.35 floor as usable_w / (n * sp) drops from 2.0 to 1.25
+    # so dense beamed runs still exhibit human burst-crowding while min_gap preserves core separation.
     _density_ratio = usable_w / max(1.0, float(n) * max(1e-3, float(sp)))
-    _cram_atten = float(np.clip((_density_ratio - 1.25) / 0.75, 0.0, 1.0))
+    _cram_atten = float(np.clip(0.35 + 0.65 * (_density_ratio - 1.25) / 0.75, 0.35, 1.0))
     eff_end_bar_cram = end_bar_cram * _cram_atten
     eff_panic_str = panic_str * _cram_atten
 
