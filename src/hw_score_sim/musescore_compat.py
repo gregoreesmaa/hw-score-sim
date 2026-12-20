@@ -81,6 +81,9 @@ CLEF_BOTTOM_DIATONIC: Dict[str, int] = {
     "T-4": 30,
     "T-5": 30,
     "T-6": 30,
+    "T-7": 30,
+    "T-8": 30,
+    "none": 30,
 }
 
 LETTER_TO_DIATONIC: Dict[str, int] = {
@@ -166,7 +169,7 @@ class NoteEvent:
     lyrics: List[Tuple[int, str]] = field(default_factory=list)  # (verse_index, text)
     x_nudge_sp: float = 0.0
     head_x_nudges_sp: List[float] = field(default_factory=list)
-    pitches_info: List[Tuple[str, int, int]] = field(default_factory=list)
+    pitches_info: List[Tuple[str, int, Union[int, float]]] = field(default_factory=list)
     noteheads: List[Optional[str]] = field(default_factory=list)  # 'x', 'circle-x', 'diamond', 'slash', 'normal', None
     unpitched: bool = False
     strings: List[Optional[int]] = field(default_factory=list)
@@ -213,6 +216,7 @@ class RestEvent:
     tuplet_normal: Optional[int] = None
     tuplet_pos: Optional[str] = None
     is_cue: bool = False
+    hidden: bool = False
 
     @property
     def beats(self) -> float:
@@ -441,9 +445,14 @@ class MeasureData:
     measure_repeat: int = 0  # 0 = none, 1 = 1-bar ditto (%), 2 = 2-bar ditto (//), 4 = 4-bar ditto
     volta: Optional[VoltaBracket] = None
     voices_present: List[int] = field(default_factory=lambda: [1])
-    staff_lines: int = 5  # 1..6 lines (e.g. 1-line snare, 2-4 line percussion/bass, 5-line standard, 6-line TAB)
+    staff_lines: int = 5  # 1..8 lines (e.g. 1-line snare, 2-4 line percussion/bass, 5-line standard, 6..8-line TAB)
     transpose: Optional[Tuple[int, int, int]] = None  # (diatonic, chromatic, octave_change)
     inst_change: Optional[str] = None
+    start_clef: Optional[str] = None
+    slash_style: bool = False
+    slash_use_stems: bool = False
+    staff_hidden: bool = False
+    implicit: bool = False
 
 
 @dataclass
@@ -465,6 +474,7 @@ class PartData:
     trill_lines: List[TrillLineSpan] = field(default_factory=list)
     glissandos: List[GlissandoSpan] = field(default_factory=list)
     staff_lines: int = 5
+    staff_tunings: List[Tuple[int, str, int, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -497,6 +507,8 @@ def base_clef_code(clef: str) -> str:
             break
     if c.lower() in ("clef-p-2", "p-2"):
         return "percussion-2"
+    if c.lower() in ("none", "clef-none", "n-0"):
+        return "none"
     return c
 
 
@@ -887,10 +899,16 @@ def _resolve_part_ties_and_slurs(part: PartData) -> None:
 def _mxml_clef_code(clef_el: ET.Element, staff_lines: int = 5) -> str:
     sign = (clef_el.findtext("sign") or "G").strip().upper()
     line_txt = (clef_el.findtext("line") or "").strip()
+    if sign in ("NONE", "N"):
+        return "none"
     if sign == "TAB":
         if line_txt == "2":
             return "T-2"
-        return f"T-{max(4, min(6, int(staff_lines)))}"
+        if int(staff_lines) != 5:
+            return f"T-{max(4, min(8, int(staff_lines)))}"
+        if line_txt.isdigit() and 4 <= int(line_txt) <= 8:
+            return f"T-{int(line_txt)}"
+        return f"T-{max(4, min(8, int(staff_lines)))}"
     if sign in ("PERCUSSION", "PERC", "P"):
         try:
             line = int(line_txt) if line_txt else 2
@@ -1027,6 +1045,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
         active_ts: Dict[int, Tuple[int, int]] = {s: (4, 4) for s in range(1, n_staves + 1)}
         active_ts_sym: Dict[int, Optional[str]] = {s: None for s in range(1, n_staves + 1)}
         active_staff_lines: Dict[int, int] = {s: 5 for s in range(1, n_staves + 1)}
+        active_staff_tunings: Dict[int, List[Tuple[int, str, int, int]]] = {s: [] for s in range(1, n_staves + 1)}
         staff_measures: Dict[int, List[MeasureData]] = {s: [] for s in range(1, n_staves + 1)}
         staff_hairpins: Dict[int, List[HairpinSpan]] = {s: [] for s in range(1, n_staves + 1)}
         staff_ottavas: Dict[int, List[OttavaSpan]] = {s: [] for s in range(1, n_staves + 1)}
@@ -1043,6 +1062,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
         open_volta: Dict[int, VoltaBracket] = {}
         active_measure_repeat: Dict[int, int] = {s: 0 for s in range(1, n_staves + 1)}
         active_slash: Dict[int, bool] = {s: False for s in range(1, n_staves + 1)}
+        active_slash_use_stems: Dict[int, bool] = {s: False for s in range(1, n_staves + 1)}
         staff_has_unpitched: Dict[int, bool] = {s: False for s in range(1, n_staves + 1)}
         explicit_clef_seen: Dict[int, bool] = {s: False for s in range(1, n_staves + 1)}
         # Per-staff voice normalization map: (staff, raw_voice_id) -> normalized voice in 1..4
@@ -1053,6 +1073,10 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
 
         for m_idx, m_el in enumerate(xml_measures):
             m_num_raw = m_el.attrib.get("number", str(m_idx + 1))
+            is_implicit = (
+                (m_el.attrib.get("implicit") or "").strip().lower() == "yes"
+                or m_num_raw.strip() == "0"
+            )
             try:
                 m_num = int(re.sub(r"[^0-9]", "", m_num_raw) or (m_idx + 1))
             except ValueError:
@@ -1061,6 +1085,8 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
             clef_change = {s: False for s in range(1, n_staves + 1)}
             key_change = {s: False for s in range(1, n_staves + 1)}
             time_change = {s: False for s in range(1, n_staves + 1)}
+            meas_start_clef = {s: active_clef[s] for s in range(1, n_staves + 1)}
+            measure_staff_hidden = {s: False for s in range(1, n_staves + 1)}
             mid_changes: Dict[int, List[MidMeasureChange]] = {s: [] for s in range(1, n_staves + 1)}
             dynamics: Dict[int, List[DynamicEvent]] = {s: [] for s in range(1, n_staves + 1)}
             tempos: Dict[int, List[TempoEvent]] = {s: [] for s in range(1, n_staves + 1)}
@@ -1153,21 +1179,54 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             except ValueError:
                                 pass
 
-                    # Staff details (1..6 staff lines for percussion / bass / ukulele / standard / 6-line TAB)
+                    # Staff details (1..8 staff lines, print-object="no", and TAB staff-tuning)
                     for sd_el in child.findall("staff-details"):
+                        sd_num = sd_el.attrib.get("number")
+                        target_staves = (
+                            [int(sd_num)] if (sd_num and sd_num.isdigit()) else list(range(1, n_staves + 1))
+                        )
+                        sd_po = (sd_el.attrib.get("print-object") or "").strip().lower()
+                        if sd_po == "no":
+                            for s in target_staves:
+                                if s in measure_staff_hidden:
+                                    measure_staff_hidden[s] = True
+                        elif sd_po == "yes":
+                            for s in target_staves:
+                                if s in measure_staff_hidden:
+                                    measure_staff_hidden[s] = False
                         sl_txt = sd_el.findtext("staff-lines")
                         if sl_txt:
                             try:
-                                sl_val = max(1, min(6, int(sl_txt.strip())))
-                                sd_num = sd_el.attrib.get("number")
-                                target_staves = (
-                                    [int(sd_num)] if (sd_num and sd_num.isdigit()) else list(range(1, n_staves + 1))
-                                )
+                                sl_val = max(1, min(8, int(sl_txt.strip())))
                                 for s in target_staves:
                                     if s in active_staff_lines:
                                         active_staff_lines[s] = sl_val
                             except ValueError:
                                 pass
+                        tunings_parsed: List[Tuple[int, str, int, int]] = []
+                        for st_t_el in sd_el.findall("staff-tuning"):
+                            try:
+                                t_line = int(st_t_el.attrib.get("line", str(len(tunings_parsed) + 1)) or (len(tunings_parsed) + 1))
+                            except ValueError:
+                                t_line = len(tunings_parsed) + 1
+                            t_step = (st_t_el.findtext("tuning-step") or "").strip().upper()
+                            t_alt_txt = (st_t_el.findtext("tuning-alter") or "0").strip()
+                            try:
+                                t_alt = int(round(float(t_alt_txt)))
+                            except ValueError:
+                                t_alt = 0
+                            t_oct_txt = (st_t_el.findtext("tuning-octave") or "").strip()
+                            if t_step and t_oct_txt:
+                                try:
+                                    t_oct = int(t_oct_txt)
+                                    tunings_parsed.append((t_line, t_step, t_alt, t_oct))
+                                except ValueError:
+                                    pass
+                        if tunings_parsed:
+                            tunings_parsed.sort(key=lambda t: t[0])
+                            for s in target_staves:
+                                if s in active_staff_tunings and not active_staff_tunings[s]:
+                                    active_staff_tunings[s] = list(tunings_parsed)
 
                     # Clef(s)
                     for clef_el in child.findall("clef"):
@@ -1185,6 +1244,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             if new_clef != active_clef[s] or m_idx == 0:
                                 clef_change[s] = m_idx > 0 and new_clef != active_clef[s]
                                 active_clef[s] = new_clef
+                                meas_start_clef[s] = new_clef
 
                     # Transposition (<transpose>)
                     for tr_el in child.findall("transpose"):
@@ -1241,14 +1301,17 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         slash_el = ms_el.find("slash")
                         if slash_el is not None:
                             sl_type = (slash_el.attrib.get("type") or "").strip().lower()
+                            sl_stems = (slash_el.attrib.get("use-stems") or "").strip().lower() == "yes"
                             if sl_type == "start":
                                 for s in ms_staves:
                                     if s in active_slash:
                                         active_slash[s] = True
+                                        active_slash_use_stems[s] = sl_stems
                             elif sl_type == "stop":
                                 for s in ms_staves:
                                     if s in active_slash:
                                         active_slash[s] = False
+                                        active_slash_use_stems[s] = False
 
                 elif tag == "backup":
                     beam_open_by_voice.clear()
@@ -1337,9 +1400,11 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             p_line = (ped_el.attrib.get("line") or "yes").strip().lower() != "no"
                             p_sign = (ped_el.attrib.get("sign") or "yes").strip().lower() != "no"
                             p_kind_attr = (ped_el.attrib.get("kind") or "").strip().lower()
-                            if ptype == "sostenuto" or "sost" in p_kind_attr:
+                            p_sost_attr = (ped_el.attrib.get("sostenuto") or "").strip().lower() == "yes"
+                            p_soft_attr = (ped_el.attrib.get("soft") or "").strip().lower() == "yes"
+                            if ptype in ("sostenuto", "sost") or p_sost_attr or "sost" in p_kind_attr:
                                 p_kind = "sostenuto"
-                            elif ptype in ("una-corda", "soft") or "una" in p_kind_attr or "soft" in p_kind_attr or "uc" in p_kind_attr:
+                            elif ptype in ("una-corda", "soft") or p_soft_attr or "una" in p_kind_attr or "soft" in p_kind_attr or "uc" in p_kind_attr:
                                 p_kind = "una-corda"
                             else:
                                 p_kind = "sustain"
@@ -1428,10 +1493,11 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         if met_el is not None:
                             bu = (met_el.findtext("beat-unit") or "quarter").strip()
                             pm = (met_el.findtext("per-minute") or "").strip()
+                            bu_dots = "." * len(met_el.findall("beat-unit-dot"))
                             if pm:
-                                sym = {"quarter": "q", "half": "h", "eighth": "e"}.get(bu, "q")
+                                sym = {"quarter": "q", "half": "h", "eighth": "e", "whole": "w", "16th": "s"}.get(bu, "q")
                                 tempos[d_staff].append(
-                                    TempoEvent(beat_offset=beat_cursor, text=f"{sym} = {pm}", placement=words_placement)
+                                    TempoEvent(beat_offset=beat_cursor, text=f"{sym}{bu_dots} = {pm}", placement=words_placement)
                                 )
                     snd_el = child.find("sound")
                     if snd_el is not None:
@@ -1754,6 +1820,10 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                     # Rest
                     rest_el = child.find("rest")
                     if rest_el is not None:
+                        is_hidden_r = (
+                            (child.attrib.get("print-object") or "").strip().lower() == "no"
+                            or (rest_el.attrib.get("print-object") or "").strip().lower() == "no"
+                        )
                         is_mr = rest_el.attrib.get("measure") == "yes"
                         dur_kind = "whole" if is_mr else _normalize_duration_kind(raw_type)
                         if raw_type is None and not is_mr and dur_beats > 0:
@@ -1784,6 +1854,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             tuplet_normal=t_normal,
                             tuplet_pos=t_pos,
                             is_cue=is_cue,
+                            hidden=is_hidden_r,
                         )
                         events_by_staff[s].append(ev_r)
                         beam_open[(s, voice)] = None
@@ -1817,7 +1888,13 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         letter = (pitch_el.findtext("step") or "C").strip().upper()
                         octave = int(pitch_el.findtext("octave") or "4")
                         alter_txt = pitch_el.findtext("alter")
-                        alter = int(round(float(alter_txt))) if alter_txt else 0
+                        if alter_txt:
+                            _alt_f = float(alter_txt)
+                            alter: Union[int, float] = (
+                                int(round(_alt_f)) if abs(_alt_f - round(_alt_f)) < 1e-6 else _alt_f
+                            )
+                        else:
+                            alter = 0
                         is_unpitched = False
                     else:
                         letter = (unpitched_el.findtext("display-step") or "B").strip().upper()
@@ -2046,6 +2123,8 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                         stem_dir = 1
                     elif stem_txt == "down":
                         stem_dir = -1
+                    elif stem_txt == "none":
+                        stem_dir = 0
 
                     # If <chord/>, merge into previous NoteEvent of same (staff, voice)
                     if is_chord and (s, voice) in last_note:
@@ -2100,6 +2179,8 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                             prev.is_cue = True
                         if note_sticking and not prev.sticking:
                             prev.sticking = note_sticking
+                        if fingerings_n:
+                            prev.fingerings.extend(fingerings_n)
                         for a in arts_n:
                             if a not in prev.articulations:
                                 prev.articulations.append(a)
@@ -2293,6 +2374,11 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                     staff_lines=active_staff_lines[s],
                     transpose=measure_transpose[s],
                     inst_change=measure_inst_change[s],
+                    start_clef=meas_start_clef[s],
+                    slash_style=active_slash[s],
+                    slash_use_stems=active_slash_use_stems[s],
+                    staff_hidden=measure_staff_hidden[s],
+                    implicit=is_implicit,
                 )
                 resolve_polyphony_and_collisions(md)
                 staff_measures[s].append(md)
@@ -2356,6 +2442,7 @@ def _parse_musicxml_xml(xml_text: str, source_path: str) -> ParsedScore:
                 trill_lines=staff_trill_lines[s],
                 glissandos=staff_glissandos[s],
                 staff_lines=active_staff_lines[s],
+                staff_tunings=active_staff_tunings[s],
             )
             _resolve_part_ties_and_slurs(pd)
             parsed_parts.append(pd)
@@ -2438,10 +2525,12 @@ def _mscx_clef_code(raw: Optional[str], staff_lines: int = 5) -> str:
     if not raw:
         return "G-2"
     r = raw.strip().upper()
-    if r in ("T-4", "T-5", "T-6"):
+    if r == "NONE":
+        return "none"
+    if r in ("T-4", "T-5", "T-6", "T-7", "T-8"):
         return r
     if "TAB" in r:
-        return f"T-{max(4, min(6, int(staff_lines)))}"
+        return f"T-{max(4, min(8, int(staff_lines)))}"
     if "PERC" in r:
         return "percussion-2"
     if "15MB" in r:
@@ -2575,14 +2664,14 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                 lines_txt = st_type_el.findtext("lines")
                 if lines_txt:
                     try:
-                        st_lines = max(1, min(6, int(lines_txt.strip())))
+                        st_lines = max(1, min(8, int(lines_txt.strip())))
                     except ValueError:
                         st_lines = 5
             def_clef_el = st_el.find("defaultClef")
             if def_clef_el is not None and def_clef_el.text:
                 def_clef = _mscx_clef_code(def_clef_el.text, staff_lines=st_lines)
             elif st_group == "tablature":
-                def_clef = f"T-{max(4, min(6, st_lines))}"
+                def_clef = f"T-{max(4, min(8, st_lines))}"
             elif st_group == "percussion" or part_drum_map:
                 def_clef = "percussion-2"
             elif len(p_staves) >= 2 and s_pos == 1:
@@ -2621,6 +2710,8 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
             clef_change = False
             key_change = False
             time_change = False
+            meas_start_clef_m = active_clef
+            is_irregular_m = m_el.find("irregular") is not None
             barline = "single"
             left_barline = "none"
             multi_bar_rest = 0
@@ -2679,6 +2770,7 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                             if new_clef != active_clef:
                                 clef_change = m_idx > 0
                                 active_clef = new_clef
+                                meas_start_clef_m = new_clef
 
                     elif tag == "KeySig":
                         acc_txt = child.findtext("accidental") or child.findtext("concertKey")
@@ -2979,6 +3071,8 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                             stem_dir = 1
                         elif sdir_txt == "down":
                             stem_dir = -1
+                        elif sdir_txt == "none":
+                            stem_dir = 0
 
                         # Tuplet assignment
                         t_id = None
@@ -3104,6 +3198,8 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                 measure_repeat=measure_repeat,
                 volta=volta_for_m,
                 staff_lines=active_staff_lines,
+                start_clef=meas_start_clef_m,
+                implicit=is_irregular_m,
             )
             resolve_polyphony_and_collisions(md)
             measures_out.append(md)
@@ -3227,11 +3323,28 @@ _ARTICULATION_TO_MXML: Dict[str, str] = {
     "staccatissimo": "staccatissimo",
     "marcato": "strong-accent",
     "strong-accent": "strong-accent",
+    "soft-accent": "soft-accent",
+    "soft_accent": "soft-accent",
     "detached-legato": "detached-legato",
     "detached_legato": "detached-legato",
     "breath-mark": "breath-mark",
     "breath": "breath-mark",
     "caesura": "caesura",
+}
+
+_METRONOME_EXPORT_RE = re.compile(
+    r"(?:(?<!\w)([qhe])(\.?)|([♩♪𝅗𝅥𝅘𝅥𝅘𝅥𝅮])(\.?))\s*=\s*(\d+(?:\s*[-–]\s*\d+)?)"
+)
+
+_METRONOME_SYM_TO_UNIT: Dict[str, str] = {
+    "q": "quarter",
+    "♩": "quarter",
+    "𝅘𝅥": "quarter",
+    "h": "half",
+    "𝅗𝅥": "half",
+    "e": "eighth",
+    "♪": "eighth",
+    "𝅘𝅥𝅮": "eighth",
 }
 
 _TECHNICAL_TO_MXML: Dict[str, str] = {
@@ -3283,18 +3396,70 @@ def _emit_direction_el(
         if onum is not None:
             o_el.set("number", str(onum))
     elif kind == "pedal":
-        ptype, pline, psign = payload
+        if len(payload) == 4:
+            ptype, pline, psign, pkind = payload
+        else:
+            ptype, pline, psign = payload
+            pkind = "sustain"
         p_el = ET.SubElement(dt, "pedal", type=str(ptype))
+        if pkind == "sostenuto":
+            p_el.set("sostenuto", "yes")
+        elif pkind == "una-corda":
+            p_el.set("soft", "yes")
         p_el.set("line", "yes" if pline else "no")
         p_el.set("sign", "yes" if psign else "no")
+    elif kind in ("segno", "coda"):
+        ET.SubElement(dt, kind)
     elif kind == "words":
-        ET.SubElement(dt, "words").text = str(payload)
+        raw_t = str(payload)
+        m_met = _METRONOME_EXPORT_RE.search(raw_t)
+        if m_met is not None:
+            ascii_sym, ascii_dot, uni_sym, uni_dot, bpm_str = m_met.groups()
+            sym = ascii_sym or uni_sym or "q"
+            has_dot = bool(ascii_dot or uni_dot)
+            prefix = raw_t[: m_met.start()].strip()
+            suffix = raw_t[m_met.end() :].strip()
+            if prefix.endswith("(") and suffix.startswith(")"):
+                prefix = prefix[:-1].strip()
+                suffix = suffix[1:].strip()
+            extra_words = " ".join(p for p in (prefix, suffix) if p).strip()
+            if extra_words:
+                ET.SubElement(dt, "words").text = extra_words
+                dt = ET.SubElement(dir_el, "direction-type")
+            met_el = ET.SubElement(dt, "metronome")
+            ET.SubElement(met_el, "beat-unit").text = _METRONOME_SYM_TO_UNIT.get(sym, "quarter")
+            if has_dot:
+                ET.SubElement(met_el, "beat-unit-dot")
+            ET.SubElement(met_el, "per-minute").text = bpm_str.strip()
+        else:
+            ET.SubElement(dt, "words").text = raw_t
     elif kind == "rehearsal":
         reh_text, reh_enc = payload
         r_el = ET.SubElement(dt, "rehearsal")
         if reh_enc and reh_enc != "auto":
             r_el.set("enclosure", str(reh_enc))
         r_el.text = str(reh_text)
+
+
+def _append_clef_el(attr_el: ET.Element, clef_code: str) -> None:
+    base_c = base_clef_code(clef_code)
+    c_el = ET.SubElement(attr_el, "clef")
+    if base_c == "none":
+        ET.SubElement(c_el, "sign").text = "none"
+        return
+    if "-" in base_c:
+        sign, line = base_c.split("-", 1)
+    else:
+        sign, line = base_c, "2"
+    if sign == "T":
+        ET.SubElement(c_el, "sign").text = "TAB"
+        ET.SubElement(c_el, "line").text = line
+    else:
+        ET.SubElement(c_el, "sign").text = sign
+        ET.SubElement(c_el, "line").text = line
+    shift = clef_octave_shift(clef_code)
+    if shift != 0:
+        ET.SubElement(c_el, "clef-octave-change").text = str(shift)
 
 
 def _append_notations_el(
@@ -3311,6 +3476,10 @@ def _append_notations_el(
     hopo_stops: Optional[List[int]] = None,
     bend: Optional[Tuple[float, bool, bool]] = None,
     sticking: Optional[str] = None,
+    fingerings: Optional[Sequence[str]] = None,
+    wavy_lines: Optional[Sequence[Tuple[str, int, str]]] = None,
+    tremolo_2n: Optional[Sequence[Tuple[str, int]]] = None,
+    glissandos: Optional[Sequence[Tuple[str, str, int, str, str]]] = None,
 ) -> None:
     arts_in = articulations or []
     mxml_arts: List[str] = []
@@ -3356,6 +3525,10 @@ def _append_notations_el(
     s_starts = slur_starts or []
     ho_starts = hopo_starts or []
     ho_stops = hopo_stops or []
+    fings = [str(f).strip() for f in (fingerings or ()) if str(f).strip()]
+    wl_list = list(wavy_lines or ())
+    t2_list = list(tremolo_2n or ())
+    gl_list = list(glissandos or ())
     has_tuplet = tuplet_pos in ("start", "stop")
     has_tech = bool(
         mxml_tech
@@ -3365,6 +3538,7 @@ def _append_notations_el(
         or ho_stops
         or bend is not None
         or (sticking and str(sticking).strip())
+        or fings
     )
 
     if not (
@@ -3377,6 +3551,9 @@ def _append_notations_el(
         or has_tech
         or mxml_orns
         or tremolo_marks
+        or wl_list
+        or t2_list
+        or gl_list
         or has_fermata
         or has_arpeggiate
         or has_non_arpeggiate
@@ -3394,6 +3571,12 @@ def _append_notations_el(
         ET.SubElement(not_el, "slur", type="start", number=str(sid))
     if has_tuplet:
         ET.SubElement(not_el, "tuplet", type=str(tuplet_pos), number="1")
+    for g_tag, g_type, g_num, g_lt, g_txt in gl_list:
+        g_el = ET.SubElement(not_el, g_tag, type=str(g_type), number=str(int(g_num)))
+        if g_type == "start" and g_lt:
+            g_el.set("line-type", str(g_lt))
+        if g_type == "start" and g_txt:
+            g_el.text = g_txt
     if mxml_arts:
         a_el = ET.SubElement(not_el, "articulations")
         for tag in mxml_arts:
@@ -3422,13 +3605,22 @@ def _append_notations_el(
                 ET.SubElement(b_el, "release")
         if sticking and str(sticking).strip():
             ET.SubElement(t_el, "sticking").text = str(sticking).strip()
-    if mxml_orns or tremolo_marks:
+        for fg in fings:
+            ET.SubElement(t_el, "fingering").text = fg
+    if mxml_orns or tremolo_marks or wl_list or t2_list:
         o_el = ET.SubElement(not_el, "ornaments")
         for tag in mxml_orns:
             ET.SubElement(o_el, tag)
         for marks in tremolo_marks:
             tr_el = ET.SubElement(o_el, "tremolo", type="single")
             tr_el.text = marks
+        for t2_type, t2_marks in t2_list:
+            tr2_el = ET.SubElement(o_el, "tremolo", type=str(t2_type))
+            tr2_el.text = str(int(t2_marks))
+        for wl_type, wl_num, wl_pl in wl_list:
+            wl_el = ET.SubElement(o_el, "wavy-line", type=str(wl_type), number=str(int(wl_num)))
+            if wl_type == "start" and wl_pl in ("above", "below"):
+                wl_el.set("placement", wl_pl)
     if has_fermata:
         ET.SubElement(not_el, "fermata")
     if has_arpeggiate:
@@ -3465,9 +3657,43 @@ def export_score_to_musicxml(
         parts_to_export = score.parts[:max_parts] if max_parts is not None else list(score.parts)
 
     part_list = ET.SubElement(root, "part-list")
+    # Build contiguous <part-group> spans for bracket, brace, and barline groups (>= 2 parts).
+    group_spans: List[Tuple[int, int, str, bool]] = []
+    for attr_name, sym_name in (("bracket_group", "bracket"), ("brace_group", "brace"), ("barline_group", "none")):
+        cur_gid: Optional[int] = None
+        g_start = 0
+        for idx_p, pt in enumerate(parts_to_export):
+            gid = getattr(pt, attr_name, None)
+            if gid != cur_gid:
+                if cur_gid is not None and idx_p - g_start >= 2:
+                    has_bar = any(getattr(parts_to_export[k], "barline_group", None) is not None for k in range(g_start, idx_p))
+                    group_spans.append((g_start, idx_p - 1, sym_name, has_bar))
+                cur_gid = gid
+                g_start = idx_p
+        if cur_gid is not None and len(parts_to_export) - g_start >= 2:
+            has_bar = any(getattr(parts_to_export[k], "barline_group", None) is not None for k in range(g_start, len(parts_to_export)))
+            group_spans.append((g_start, len(parts_to_export) - 1, sym_name, has_bar))
+    # Deduplicate standalone barline-only spans already covered by an identical brace/bracket span.
+    covered_spans = {(s, e) for s, e, sym, _ in group_spans if sym != "none"}
+    filtered_groups: List[Tuple[int, int, str, bool, int]] = []
+    grp_num = 1
+    for s, e, sym, has_bar in group_spans:
+        if sym == "none" and (s, e) in covered_spans:
+            continue
+        filtered_groups.append((s, e, sym, has_bar, grp_num))
+        grp_num += 1
+
     for p_idx, part in enumerate(parts_to_export):
+        for gs, ge, sym, has_bar, gnum in filtered_groups:
+            if gs == p_idx:
+                pg_s = ET.SubElement(part_list, "part-group", type="start", number=str(gnum))
+                ET.SubElement(pg_s, "group-symbol").text = sym
+                ET.SubElement(pg_s, "group-barline").text = "yes" if (has_bar or sym == "none") else "no"
         sp = ET.SubElement(part_list, "score-part", id=f"P{p_idx + 1}")
         ET.SubElement(sp, "part-name").text = part.name
+        for gs, ge, sym, has_bar, gnum in reversed(filtered_groups):
+            if ge == p_idx:
+                ET.SubElement(part_list, "part-group", type="stop", number=str(gnum))
 
     acc_to_mxml = {
         "sharp": "sharp",
@@ -3475,6 +3701,10 @@ def export_score_to_musicxml(
         "natural": "natural",
         "double_sharp": "double-sharp",
         "double_flat": "flat-flat",
+        "quarter_sharp": "quarter-sharp",
+        "quarter_flat": "quarter-flat",
+        "three_quarters_sharp": "three-quarters-sharp",
+        "three_quarters_flat": "three-quarters-flat",
     }
 
     bar_style_map = {
@@ -3563,6 +3793,7 @@ def export_score_to_musicxml(
                     (int(round(e_beat * divisions)), 0, "octave-shift", ("stop", ot.size, onum), ot.placement)
                 )
 
+            clipped_peds: List[Tuple[int, float, int, float, str, bool, bool]] = []
             for ped in getattr(part, "pedals", []):
                 if ped.end_measure < slice_start or ped.start_measure >= slice_end:
                     continue
@@ -3576,27 +3807,127 @@ def export_score_to_musicxml(
                     e_beat = e_ts[0] * (4.0 / max(1, e_ts[1]))
                 else:
                     e_rel, e_beat = ped.end_measure - slice_start, ped.end_beat
-                p_start_type = (
-                    "sostenuto"
-                    if ped.kind == "sostenuto"
-                    else ("una-corda" if ped.kind == "una-corda" else "start")
+                clipped_peds.append((s_rel, float(s_beat), e_rel, float(e_beat), ped.kind, bool(ped.line), bool(ped.sign)))
+
+            for p_i, (s_rel, s_beat, e_rel, e_beat, pkind, pline, psign) in enumerate(clipped_peds):
+                prev_touches = (
+                    p_i > 0
+                    and clipped_peds[p_i - 1][4] == pkind
+                    and clipped_peds[p_i - 1][2] == s_rel
+                    and abs(clipped_peds[p_i - 1][3] - s_beat) < 1e-4
                 )
-                span_dirs_by_rel_m.setdefault(s_rel, []).append(
-                    (int(round(s_beat * divisions)), 2, "pedal", (p_start_type, ped.line, ped.sign), "below")
+                next_touches = (
+                    p_i + 1 < len(clipped_peds)
+                    and clipped_peds[p_i + 1][4] == pkind
+                    and e_rel == clipped_peds[p_i + 1][0]
+                    and abs(e_beat - clipped_peds[p_i + 1][1]) < 1e-4
                 )
-                span_dirs_by_rel_m.setdefault(e_rel, []).append(
-                    (int(round(e_beat * divisions)), 0, "pedal", ("stop", ped.line, ped.sign), "below")
-                )
+                if prev_touches:
+                    span_dirs_by_rel_m.setdefault(s_rel, []).append(
+                        (int(round(s_beat * divisions)), 2, "pedal", ("change", pline, psign, pkind), "below")
+                    )
+                else:
+                    span_dirs_by_rel_m.setdefault(s_rel, []).append(
+                        (int(round(s_beat * divisions)), 2, "pedal", ("start", pline, psign, pkind), "below")
+                    )
+                if not next_touches:
+                    span_dirs_by_rel_m.setdefault(e_rel, []).append(
+                        (int(round(e_beat * divisions)), 0, "pedal", ("stop", pline, psign, pkind), "below")
+                    )
+
+        # Precompute note-level spanners (2-note tremolo, glissando/slide, trill wavy-line) keyed by (abs_m_idx, ev_idx)
+        tremolo_by_ev: Dict[Tuple[int, int], List[Tuple[str, int]]] = {}
+        gliss_by_ev: Dict[Tuple[int, int], List[Tuple[str, str, int, str, str]]] = {}
+        wavy_by_ev: Dict[Tuple[int, int], List[Tuple[str, int, str]]] = {}
+        if meas_slice:
+            for tr in getattr(part, "tremolo_spans", []):
+                if slice_start <= tr.start_measure < slice_end and slice_start <= tr.end_measure < slice_end:
+                    nmk = max(1, min(4, int(getattr(tr, "marks", 3) or 3)))
+                    tremolo_by_ev.setdefault((tr.start_measure, tr.start_event_idx), []).append(("start", nmk))
+                    tremolo_by_ev.setdefault((tr.end_measure, tr.end_event_idx), []).append(("stop", nmk))
+            for gl_idx, gl in enumerate(getattr(part, "glissandos", [])):
+                if slice_start <= gl.start_measure < slice_end and slice_start <= gl.end_measure < slice_end:
+                    gnum = (gl_idx % 6) + 1
+                    lt = str(getattr(gl, "line_type", "wavy") or "wavy").strip().lower()
+                    tag_name = "slide" if lt == "solid" else "glissando"
+                    gtxt = str(getattr(gl, "text", "") or "").strip()
+                    gliss_by_ev.setdefault((gl.start_measure, gl.start_event_idx), []).append((tag_name, "start", gnum, lt, gtxt))
+                    gliss_by_ev.setdefault((gl.end_measure, gl.end_event_idx), []).append((tag_name, "stop", gnum, lt, ""))
+            for trl_idx, trl in enumerate(getattr(part, "trill_lines", [])):
+                if trl.end_measure < slice_start or trl.start_measure >= slice_end:
+                    continue
+                wnum = (trl_idx % 6) + 1
+                s_abs = max(slice_start, trl.start_measure)
+                e_abs = min(slice_end - 1, trl.end_measure)
+                s_target_beat = 0.0 if trl.start_measure < slice_start else float(trl.start_beat)
+                start_key: Optional[Tuple[int, int]] = None
+                for am in range(s_abs, e_abs + 1):
+                    md_w = meas_slice[am - slice_start]
+                    fallback_k: Optional[Tuple[int, int]] = None
+                    for ei_w, ev_w in enumerate(md_w.events):
+                        if isinstance(ev_w, NoteEvent) and not ev_w.is_grace:
+                            if fallback_k is None:
+                                fallback_k = (am, ei_w)
+                            if am > trl.start_measure or ev_w.beat_offset >= s_target_beat - 1e-3:
+                                start_key = (am, ei_w)
+                                break
+                    if start_key is not None:
+                        break
+                    if fallback_k is not None:
+                        start_key = fallback_k
+                        break
+                stop_key: Optional[Tuple[int, int]] = None
+                for am in range(e_abs, s_abs - 1, -1):
+                    md_w = meas_slice[am - slice_start]
+                    fallback_k = None
+                    for ei_w in range(len(md_w.events) - 1, -1, -1):
+                        ev_w = md_w.events[ei_w]
+                        if isinstance(ev_w, NoteEvent) and not ev_w.is_grace:
+                            if fallback_k is None:
+                                fallback_k = (am, ei_w)
+                            if trl.end_measure >= slice_end or am < trl.end_measure or ev_w.beat_offset < float(trl.end_beat) - 1e-3:
+                                stop_key = (am, ei_w)
+                                break
+                    if stop_key is not None:
+                        break
+                    if fallback_k is not None:
+                        stop_key = fallback_k
+                        break
+                if start_key is not None and stop_key is not None and start_key <= stop_key:
+                    wl_pl = str(getattr(trl, "placement", "above") or "above")
+                    wavy_by_ev.setdefault(start_key, []).append(("start", wnum, wl_pl))
+                    wavy_by_ev.setdefault(stop_key, []).append(("stop", wnum, wl_pl))
 
         in_measure_repeat = False
+        in_slash_style = False
+        in_hyphen_word: Dict[Tuple[int, int], bool] = {}
+        staff_tunings = list(getattr(part, "staff_tunings", []) or ())
         for m_idx, meas in enumerate(meas_slice):
             abs_m_idx = slice_start + m_idx
             m_num_out = (m_idx + 1) if measure_range is not None else meas.number
             m_el = ET.SubElement(part_el, "measure", number=str(m_num_out))
+            nominal_beats_m = meas.time_sig[0] * (4.0 / max(1, meas.time_sig[1]))
+            max_fill_m = max(
+                ((ev.beat_offset + ev.beats) for ev in meas.events if not (isinstance(ev, NoteEvent) and ev.is_grace)),
+                default=0.0,
+            )
+            has_mr_ev = any(isinstance(ev, RestEvent) and ev.is_measure_rest for ev in meas.events)
+            is_pickup_m = bool(getattr(meas, "implicit", False)) or (
+                abs_m_idx == 0
+                and len(part.measures) > 1
+                and bool(meas.events)
+                and not has_mr_ev
+                and max_fill_m < nominal_beats_m - 1e-3
+            )
+            if is_pickup_m:
+                m_el.set("implicit", "yes")
             need_mrep_start = meas.measure_repeat > 0 and not in_measure_repeat
             need_mrep_stop = meas.measure_repeat == 0 and in_measure_repeat
+            need_slash_start = bool(getattr(meas, "slash_style", False)) and not in_slash_style
+            need_slash_stop = (not bool(getattr(meas, "slash_style", False))) and in_slash_style
             need_multirest = int(getattr(meas, "multi_bar_rest", 0) or 0) > 1
             need_transpose = getattr(meas, "transpose", None) is not None
+            need_staff_hidden = bool(getattr(meas, "staff_hidden", False))
             if (
                 m_idx == 0
                 or meas.clef_change
@@ -3604,8 +3935,11 @@ def export_score_to_musicxml(
                 or meas.time_change
                 or need_mrep_start
                 or need_mrep_stop
+                or need_slash_start
+                or need_slash_stop
                 or need_multirest
                 or need_transpose
+                or need_staff_hidden
             ):
                 attr = ET.SubElement(m_el, "attributes")
                 if m_idx == 0:
@@ -3623,31 +3957,32 @@ def export_score_to_musicxml(
                         t_el.set("symbol", t_sym)
                     ET.SubElement(t_el, "beats").text = str(meas.time_sig[0])
                     ET.SubElement(t_el, "beat-type").text = str(meas.time_sig[1])
-                base_c = base_clef_code(meas.clef)
+                bar_clef = getattr(meas, "start_clef", None) or meas.clef
+                base_c = base_clef_code(bar_clef)
                 if m_idx == 0 or meas.clef_change:
-                    c_el = ET.SubElement(attr, "clef")
-                    sign, line = base_c.split("-", 1)
-                    if sign == "T":
-                        ET.SubElement(c_el, "sign").text = "TAB"
-                        ET.SubElement(c_el, "line").text = "2" if line == "2" else "5"
-                    else:
-                        ET.SubElement(c_el, "sign").text = sign
-                        ET.SubElement(c_el, "line").text = line
-                    shift = clef_octave_shift(meas.clef)
-                    if shift != 0:
-                        ET.SubElement(c_el, "clef-octave-change").text = str(shift)
+                    _append_clef_el(attr, bar_clef)
                 sl_val = int(getattr(meas, "staff_lines", 5) or 5)
                 is_tab_clef = base_c.startswith("T-")
                 if is_tab_clef:
                     try:
                         tab_n = int(base_c.split("-", 1)[1])
-                        if sl_val == 5 and tab_n != 5:
+                        if sl_val == 5 and tab_n >= 4 and tab_n != 5:
                             sl_val = tab_n
                     except ValueError:
                         pass
-                if m_idx == 0 and (sl_val != 5 or is_tab_clef):
+                emit_staff_details_m0 = m_idx == 0 and (sl_val != 5 or is_tab_clef or bool(staff_tunings))
+                if emit_staff_details_m0 or need_staff_hidden:
                     sd_el = ET.SubElement(attr, "staff-details")
-                    ET.SubElement(sd_el, "staff-lines").text = str(max(1, min(6, sl_val)))
+                    if need_staff_hidden:
+                        sd_el.set("print-object", "no")
+                    if emit_staff_details_m0:
+                        ET.SubElement(sd_el, "staff-lines").text = str(max(1, min(8, sl_val)))
+                        for t_line, t_step, t_alt, t_oct in staff_tunings:
+                            st_el = ET.SubElement(sd_el, "staff-tuning", line=str(int(t_line)))
+                            ET.SubElement(st_el, "tuning-step").text = str(t_step)
+                            if int(t_alt) != 0:
+                                ET.SubElement(st_el, "tuning-alter").text = str(int(t_alt))
+                            ET.SubElement(st_el, "tuning-octave").text = str(int(t_oct))
                 if need_transpose and meas.transpose is not None:
                     tr_dia, tr_chr, tr_oct = meas.transpose
                     tr_el = ET.SubElement(attr, "transpose")
@@ -3667,6 +4002,16 @@ def export_score_to_musicxml(
                     ms_el = ET.SubElement(attr, "measure-style")
                     ET.SubElement(ms_el, "measure-repeat", type="stop")
                     in_measure_repeat = False
+                if need_slash_start:
+                    ms_sl_el = ET.SubElement(attr, "measure-style")
+                    sl_tag = ET.SubElement(ms_sl_el, "slash", type="start")
+                    if getattr(meas, "slash_use_stems", False):
+                        sl_tag.set("use-stems", "yes")
+                    in_slash_style = True
+                elif need_slash_stop:
+                    ms_sl_el = ET.SubElement(attr, "measure-style")
+                    ET.SubElement(ms_sl_el, "slash", type="stop")
+                    in_slash_style = False
 
             # Left barline: forward repeat and/or volta ending start
             volta_start_here = False
@@ -3708,6 +4053,17 @@ def export_score_to_musicxml(
                     meas_dirs.append(
                         (int(round(reh.beat_offset * divisions)), 0, "rehearsal", (reh.text.strip(), reh.enclosure), reh_pl)
                     )
+            for nav in getattr(meas, "navigations", []):
+                n_kind = str(getattr(nav, "kind", "") or "").strip().lower()
+                if n_kind in ("segno", "coda"):
+                    n_pl = nav.placement if getattr(nav, "placement", None) in ("above", "below") else "above"
+                    meas_dirs.append(
+                        (int(round(nav.beat_offset * divisions)), 0, n_kind, None, n_pl)
+                    )
+            for mc in getattr(meas, "mid_changes", []):
+                meas_dirs.append(
+                    (int(round(mc.beat_offset * divisions)), -1, "mid-attributes", mc, "none")
+                )
             for harm in getattr(meas, "harmonies", []):
                 if (harm.text and harm.text.strip()) or getattr(harm, "frame", None) is not None:
                     h_pl = harm.placement if getattr(harm, "placement", None) in ("above", "below") else "above"
@@ -3806,6 +4162,19 @@ def export_score_to_musicxml(
                                 ET.SubElement(fig_sub, "suffix").text = suffix_xml
                             if d_payload.extend:
                                 ET.SubElement(fig_sub, "extend")
+                    elif d_kind == "mid-attributes":
+                        mc_attr = ET.SubElement(m_el, "attributes")
+                        if d_payload.kind == "clef":
+                            _append_clef_el(mc_attr, str(d_payload.value))
+                        elif d_payload.kind == "key":
+                            k_mid = ET.SubElement(mc_attr, "key")
+                            ET.SubElement(k_mid, "fifths").text = str(int(d_payload.value))
+                        elif d_payload.kind == "time" and isinstance(d_payload.value, tuple):
+                            t_mid = ET.SubElement(mc_attr, "time")
+                            if len(d_payload.value) >= 3 and d_payload.value[2] in ("common", "cut"):
+                                t_mid.set("symbol", str(d_payload.value[2]))
+                            ET.SubElement(t_mid, "beats").text = str(int(d_payload.value[0]))
+                            ET.SubElement(t_mid, "beat-type").text = str(int(d_payload.value[1]))
                     else:
                         _emit_direction_el(m_el, d_kind, d_payload, d_pl)
                     dir_cursor += 1
@@ -3826,12 +4195,30 @@ def export_score_to_musicxml(
                 voices = sorted({getattr(e, "voice", 1) for e in meas.events}) or [1]
                 prev_cursor_div = 0
                 for v_pos, v in enumerate(voices):
-                    v_evs = [e for e in meas.events if getattr(e, "voice", 1) == v]
+                    v_evs = [
+                        (ev_idx, e)
+                        for ev_idx, e in enumerate(meas.events)
+                        if getattr(e, "voice", 1) == v
+                    ]
+                    beam_grp_indices: Dict[int, List[int]] = {}
+                    for ev_idx, e in v_evs:
+                        if isinstance(e, NoteEvent) and not e.is_grace and e.beam_group is not None:
+                            beam_grp_indices.setdefault(e.beam_group, []).append(ev_idx)
+                    beam_state_by_ev: Dict[int, str] = {}
+                    for _bg_id, _idxs in beam_grp_indices.items():
+                        if len(_idxs) >= 2:
+                            for pos_b, ei_b in enumerate(_idxs):
+                                if pos_b == 0:
+                                    beam_state_by_ev[ei_b] = "begin"
+                                elif pos_b == len(_idxs) - 1:
+                                    beam_state_by_ev[ei_b] = "end"
+                                else:
+                                    beam_state_by_ev[ei_b] = "continue"
                     if v_pos > 0 and prev_cursor_div > 0:
                         bk = ET.SubElement(m_el, "backup")
                         ET.SubElement(bk, "duration").text = str(prev_cursor_div)
                     cursor_div = 0
-                    for ev in v_evs:
+                    for ev_idx, ev in v_evs:
                         if isinstance(ev, RestEvent):
                             target_div = int(round(ev.beat_offset * divisions))
                             if target_div > cursor_div:
@@ -3841,6 +4228,8 @@ def export_score_to_musicxml(
                             if v_pos == 0:
                                 _flush_dirs_up_to(cursor_div)
                             n_el = ET.SubElement(m_el, "note")
+                            if getattr(ev, "hidden", False):
+                                n_el.set("print-object", "no")
                             if getattr(ev, "is_cue", False):
                                 ET.SubElement(n_el, "cue")
                             r_el = ET.SubElement(n_el, "rest")
@@ -3936,6 +4325,12 @@ def export_score_to_musicxml(
                                     tm = ET.SubElement(n_el, "time-modification")
                                     ET.SubElement(tm, "actual-notes").text = str(ev.tuplet_actual)
                                     ET.SubElement(tm, "normal-notes").text = str(ev.tuplet_normal)
+                                if h_i == 0 and ev.stem_dir in (1, -1, 0):
+                                    stem_str = "up" if ev.stem_dir == 1 else ("down" if ev.stem_dir == -1 else "none")
+                                    ET.SubElement(n_el, "stem").text = stem_str
+                                if h_i == 0 and ev_idx in beam_state_by_ev:
+                                    ET.SubElement(n_el, "beam", number="1").text = beam_state_by_ev[ev_idx]
+                                ev_key = (abs_m_idx, ev_idx)
                                 _append_notations_el(
                                     n_el,
                                     tie_stop=has_tie_stop,
@@ -3954,16 +4349,38 @@ def export_score_to_musicxml(
                                     hopo_stops=getattr(ev, "hopo_stops", None) if h_i == 0 else None,
                                     bend=ev.bends[h_i] if h_i < len(getattr(ev, "bends", ())) else None,
                                     sticking=getattr(ev, "sticking", None) if h_i == 0 else None,
+                                    fingerings=getattr(ev, "fingerings", None) if h_i == 0 else None,
+                                    wavy_lines=wavy_by_ev.get(ev_key) if h_i == 0 else None,
+                                    tremolo_2n=tremolo_by_ev.get(ev_key) if h_i == 0 else None,
+                                    glissandos=gliss_by_ev.get(ev_key) if h_i == 0 else None,
                                 )
-                                if h_i == 0 and ev.lyrics:
-                                    for vno, l_txt in ev.lyrics:
+                                ev_exts = getattr(ev, "lyric_extends", None) or ()
+                                if h_i == 0 and (ev.lyrics or ev_exts):
+                                    ext_by_v = {int(ev_v): str(ev_t) for ev_v, ev_t in ev_exts}
+                                    lyr_by_v = {int(lv): str(lt) for lv, lt in ev.lyrics}
+                                    verse_order: List[int] = []
+                                    for lv, _ in ev.lyrics:
+                                        if int(lv) not in verse_order:
+                                            verse_order.append(int(lv))
+                                    for ev_v, _ in ev_exts:
+                                        if int(ev_v) not in verse_order:
+                                            verse_order.append(int(ev_v))
+                                    for vno in verse_order:
                                         lyr_el = ET.SubElement(n_el, "lyric", number=str(vno))
-                                        if l_txt.endswith("-") and len(l_txt) > 1:
-                                            ET.SubElement(lyr_el, "syllabic").text = "begin"
-                                            ET.SubElement(lyr_el, "text").text = l_txt[:-1]
-                                        else:
-                                            ET.SubElement(lyr_el, "syllabic").text = "single"
-                                            ET.SubElement(lyr_el, "text").text = l_txt
+                                        if vno in lyr_by_v:
+                                            l_txt = lyr_by_v[vno]
+                                            h_key = (v, vno)
+                                            was_hyph = in_hyphen_word.get(h_key, False)
+                                            if l_txt.endswith("-") and len(l_txt) > 1:
+                                                ET.SubElement(lyr_el, "syllabic").text = "middle" if was_hyph else "begin"
+                                                ET.SubElement(lyr_el, "text").text = l_txt[:-1]
+                                                in_hyphen_word[h_key] = True
+                                            else:
+                                                ET.SubElement(lyr_el, "syllabic").text = "end" if was_hyph else "single"
+                                                ET.SubElement(lyr_el, "text").text = l_txt
+                                                in_hyphen_word[h_key] = False
+                                        if vno in ext_by_v:
+                                            ET.SubElement(lyr_el, "extend", type=ext_by_v[vno])
                             if not ev.is_grace:
                                 cursor_div += dur_div
                     if v_pos == 0:

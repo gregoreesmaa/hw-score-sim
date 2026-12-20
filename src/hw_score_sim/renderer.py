@@ -61,31 +61,20 @@ class StaffLayout:
 
 
 def _staff_line_offsets(staff_lines: int) -> Tuple[float, ...]:
-    """Return vertical line offsets (in staff spaces from y_center) for 1..6-line staves."""
-    n = max(1, min(6, int(staff_lines)))
+    """Return vertical line offsets (in staff spaces from y_center) for 1..8-line staves."""
+    n = max(1, min(8, int(staff_lines)))
     if n == 1:
         return (0.0,)
-    if n == 2:
-        return (-0.5, 0.5)
-    if n == 3:
-        return (-1.0, 0.0, 1.0)
-    if n == 4:
-        return (-1.5, -0.5, 0.5, 1.5)
-    if n == 6:
-        return (-2.5, -1.5, -0.5, 0.5, 1.5, 2.5)
-    return (-2.0, -1.0, 0.0, 1.0, 2.0)
+    return tuple(-0.5 * (n - 1) + i for i in range(n))
 
 
 def _staff_barline_span(staff_lines: int) -> Tuple[float, float]:
-    """Return (top_offset_sp, bot_offset_sp) for barlines on a 1..6-line staff."""
-    n = max(1, min(6, int(staff_lines)))
+    """Return (top_offset_sp, bot_offset_sp) for barlines on a 1..8-line staff."""
+    n = max(1, min(8, int(staff_lines)))
     if n <= 3:
         return (-1.0, 1.0)
-    if n == 4:
-        return (-1.5, 1.5)
-    if n == 6:
-        return (-2.5, 2.5)
-    return (-2.0, 2.0)
+    half_h = 0.5 * (n - 1)
+    return (-half_h, half_h)
 
 
 @dataclass
@@ -116,8 +105,8 @@ def _estimate_system_vertical_extents(
         return (2.8, 2.8)
     top_part = parts[0]
     bot_part = parts[-1]
-    top_ext = 2.6
-    bot_ext = 2.6
+    top_ext = max(2.6, 0.5 * (max(1, min(8, int(getattr(top_part, "staff_lines", 5) or 5))) - 1) + 0.6)
+    bot_ext = max(2.6, 0.5 * (max(1, min(8, int(getattr(bot_part, "staff_lines", 5) or 5))) - 1) + 0.6)
     for m_i in range(m_start, m_end):
         if m_i < len(top_part.measures):
             for ev in top_part.measures[m_i].events:
@@ -672,8 +661,11 @@ def layout_score_pages(
                         if not is_part_whole_rest:
                             all_whole_rest = False
 
-                        if pm.clef_change:
+                        if pm.clef_change and str(getattr(pm, "clef", "G-2")).strip().lower() not in ("none", "clef-none"):
                             has_clef = True
+                        if m_i == m_start and str(getattr(pm, "start_clef", None) or getattr(pm, "clef", "G-2")).strip().lower() in ("none", "clef-none"):
+                            if len(parts) == 1:
+                                has_clef = False
                         if m_i == m_start or pm.key_change:
                             max_key_fifths = max(max_key_fifths, abs(int(pm.key_fifths)))
                         if pm.time_change:
@@ -775,7 +767,7 @@ def layout_score_pages(
                         x_right=x_right,
                         y_center=yc,
                         sp=sp_staff,
-                        staff_lines=max(1, min(6, int(getattr(p, "staff_lines", 5) or 5))),
+                        staff_lines=max(1, min(8, int(getattr(p, "staff_lines", 5) or 5))),
                         bracket_group=getattr(p, "bracket_group", None),
                         barline_group=getattr(p, "barline_group", None),
                     )
@@ -2897,14 +2889,18 @@ def _draw_rehearsal_mark(
     style: Dict[str, Any],
     np_rng: np.random.Generator,
     prose_boxes: Optional[List[Dict[str, Any]]] = None,
+    above_harm_xs: Optional[Sequence[float]] = None,
 ) -> None:
-    """Render a handwritten rehearsal mark (<reh>) with box, circle, or plain letter enclosure."""
+    """Render a handwritten rehearsal mark (<reh>) with box, circle, diamond, bracket, or plain letter enclosure."""
     if not text:
         return
     enc = (enclosure or "rectangle").strip().lower()
     if enc == "auto":
         u = float(np_rng.random())
         enc = "none" if u < 0.50 else ("rectangle" if u < 0.85 else "circle")
+
+    if above_harm_xs and any(abs(float(hx_a) - x) <= sp * 4.0 for hx_a in above_harm_xs):
+        y_baseline = max(sp * 1.75, y_baseline - sp * 1.70)
 
     ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
     m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
@@ -2977,6 +2973,42 @@ def _draw_rehearsal_mark(
             ]
         )
         stroke_mod.draw_calligraphic_polyline(canvas, _rot_frame(ring), ink_rgb, frame_w, style, kind="annotation")
+    elif enc == "diamond":
+        dx_d = rx * 1.38
+        dy_d = ry * 1.38
+        diam = np.array(
+            [
+                [cx, cy - dy_d],
+                [cx + dx_d, cy],
+                [cx, cy + dy_d],
+                [cx - dx_d, cy],
+                [cx, cy - dy_d],
+            ],
+            dtype=np.float64,
+        ) + np_rng.normal(0.0, sp * 0.04, size=(5, 2))
+        stroke_mod.draw_calligraphic_polyline(canvas, _rot_frame(diam), ink_rgb, frame_w, style, kind="annotation")
+    elif enc == "bracket":
+        hook_w = max(sp * 0.28, rx * 0.30)
+        left_br = np.array(
+            [
+                [cx - rx + hook_w, cy - ry],
+                [cx - rx, cy - ry],
+                [cx - rx, cy + ry],
+                [cx - rx + hook_w, cy + ry],
+            ],
+            dtype=np.float64,
+        ) + np_rng.normal(0.0, sp * 0.03, size=(4, 2))
+        right_br = np.array(
+            [
+                [cx + rx - hook_w, cy - ry],
+                [cx + rx, cy - ry],
+                [cx + rx, cy + ry],
+                [cx + rx - hook_w, cy + ry],
+            ],
+            dtype=np.float64,
+        ) + np_rng.normal(0.0, sp * 0.03, size=(4, 2))
+        stroke_mod.draw_calligraphic_polyline(canvas, _rot_frame(left_br), ink_rgb, frame_w, style, kind="annotation")
+        stroke_mod.draw_calligraphic_polyline(canvas, _rot_frame(right_br), ink_rgb, frame_w, style, kind="annotation")
 
 
 def _draw_figured_bass(
@@ -4500,48 +4532,72 @@ def render_score_handwritten(
                     round(float(_bw * draw_staff_rgb[c] + (1.0 - _bw) * paper_rgb[c]), 4)
                     for c in range(3)
                 )
-            n_staff_lines = max(1, min(6, int(getattr(st_lay, "staff_lines", 5) or 5)))
+            n_staff_lines = max(1, min(8, int(getattr(st_lay, "staff_lines", 5) or 5)))
             line_offsets = _staff_line_offsets(n_staff_lines)
-            if staff_contrast_info["staff_contrast_mode"] == "ghosted" and n_staff_lines == 5:
-                # Per-line ghosting variation while strictly preserving >= 3 L1-L5 lines >= 10% contrast
-                l_scales = staff_contrast_info["staff_line_contrast_scales"]
-                for idx_l, line_idx in enumerate(line_offsets):
-                    sc_l = float(l_scales[idx_l]) if idx_l < len(l_scales) else 1.0
-                    l_rgb = tuple(
-                        round(float(np.clip(paper_rgb[c] + sc_l * (draw_staff_rgb[c] - paper_rgb[c]), 0.0, 1.0)), 4)
-                        for c in range(3)
-                    )
-                    stroke_engine.draw_staff_line(
-                        canvas=canvas,
-                        x0=st_lay.x_left,
-                        x1=st_lay.x_right,
-                        y_fn=(lambda x, fn=y_fn_2, li=line_idx: fn(x, li)),
-                        color_rgb=l_rgb,
-                        base_width=staff_lw,
-                        style=style,
-                    )
-            elif use_rastrum:
-                stroke_engine.draw_rastrum_staff(
-                    canvas=canvas,
-                    x0=st_lay.x_left,
-                    x1=st_lay.x_right,
-                    y_fn=y_fn_2,
-                    color_rgb=draw_staff_rgb,
-                    base_width=staff_lw,
-                    style=style,
-                    line_indices=line_offsets,
-                )
+            part_obj_s = score.parts[st_lay.part_index]
+            any_staff_hidden_sys = any(
+                _mi_s < len(part_obj_s.measures) and bool(getattr(part_obj_s.measures[_mi_s], "staff_hidden", False))
+                for _mi_s in range(sys_lay.measure_start, sys_lay.measure_end)
+            )
+            if not any_staff_hidden_sys:
+                visible_x_spans = [(float(st_lay.x_left), float(st_lay.x_right))]
             else:
-                for line_idx in line_offsets:
-                    stroke_engine.draw_staff_line(
+                visible_x_spans = []
+                for _rm_s, _mi_s in enumerate(range(sys_lay.measure_start, sys_lay.measure_end)):
+                    _is_hid_s = (
+                        _mi_s < len(part_obj_s.measures)
+                        and bool(getattr(part_obj_s.measures[_mi_s], "staff_hidden", False))
+                    )
+                    if not _is_hid_s and _rm_s < len(sys_lay.bar_x_bounds):
+                        _bx0_s, _bx1_s = sys_lay.bar_x_bounds[_rm_s]
+                        if _rm_s == 0:
+                            _bx0_s = float(st_lay.x_left)
+                        if visible_x_spans and abs(visible_x_spans[-1][1] - _bx0_s) <= 2.0:
+                            visible_x_spans[-1] = (visible_x_spans[-1][0], float(_bx1_s))
+                        else:
+                            visible_x_spans.append((float(_bx0_s), float(_bx1_s)))
+
+            for _sx0, _sx1 in visible_x_spans:
+                if staff_contrast_info["staff_contrast_mode"] == "ghosted" and n_staff_lines == 5:
+                    # Per-line ghosting variation while strictly preserving >= 3 L1-L5 lines >= 10% contrast
+                    l_scales = staff_contrast_info["staff_line_contrast_scales"]
+                    for idx_l, line_idx in enumerate(line_offsets):
+                        sc_l = float(l_scales[idx_l]) if idx_l < len(l_scales) else 1.0
+                        l_rgb = tuple(
+                            round(float(np.clip(paper_rgb[c] + sc_l * (draw_staff_rgb[c] - paper_rgb[c]), 0.0, 1.0)), 4)
+                            for c in range(3)
+                        )
+                        stroke_engine.draw_staff_line(
+                            canvas=canvas,
+                            x0=_sx0,
+                            x1=_sx1,
+                            y_fn=(lambda x, fn=y_fn_2, li=line_idx: fn(x, li)),
+                            color_rgb=l_rgb,
+                            base_width=staff_lw,
+                            style=style,
+                        )
+                elif use_rastrum:
+                    stroke_engine.draw_rastrum_staff(
                         canvas=canvas,
-                        x0=st_lay.x_left,
-                        x1=st_lay.x_right,
-                        y_fn=(lambda x, fn=y_fn_2, li=line_idx: fn(x, li)),
+                        x0=_sx0,
+                        x1=_sx1,
+                        y_fn=y_fn_2,
                         color_rgb=draw_staff_rgb,
                         base_width=staff_lw,
                         style=style,
+                        line_indices=line_offsets,
                     )
+                else:
+                    for line_idx in line_offsets:
+                        stroke_engine.draw_staff_line(
+                            canvas=canvas,
+                            x0=_sx0,
+                            x1=_sx1,
+                            y_fn=(lambda x, fn=y_fn_2, li=line_idx: fn(x, li)),
+                            color_rgb=draw_staff_rgb,
+                            base_width=staff_lw,
+                            style=style,
+                        )
 
             overhang_drawn_px = 0.0
             if sys_do_overhang:
@@ -4851,7 +4907,7 @@ def render_score_handwritten(
                         and sys0_h is not None
                         and (mm.clef, int(mm.key_fifths)) == sys0_h
                     )
-                    if (rel_m == 0 or mm.clef_change) and not omit_h:
+                    if (rel_m == 0 or mm.clef_change) and not omit_h and str(getattr(mm, "start_clef", None) or mm.clef).strip().lower() not in ("none", "clef-none"):
                         hdr_w += clef_adv_sp_base * sp_sys
                     if (rel_m == 0 or mm.key_change) and mm.key_fifths != 0 and not omit_h:
                         hdr_w += (abs(int(mm.key_fifths)) * 0.85 + key_post_sp_base) * sp_sys
@@ -4907,12 +4963,14 @@ def render_score_handwritten(
             rendered_notes: Dict[Tuple[int, int], Tuple[float, Dict[int, float], int, float, float]] = {}
             measure_beat_to_x: Dict[int, Callable[[float], float]] = {}
             below_dyn_spans: List[Tuple[float, float]] = []
+            below_hp_spans: List[Tuple[float, float, float]] = []
             mrep_anchors = _plan_measure_repeat_anchors(part.measures, sys_lay.measure_start, sys_lay.measure_end)
 
             for rel_m, m_idx in enumerate(range(sys_lay.measure_start, sys_lay.measure_end)):
                 if m_idx >= len(part.measures):
                     continue
                 meas = part.measures[m_idx]
+                is_staff_hidden_m = bool(getattr(meas, "staff_hidden", False))
                 bx0_raw, _bx1_raw = sys_lay.bar_x_bounds[rel_m]
                 bx0 = staff_bar_x[s_idx][rel_m - 1] if rel_m > 0 else bx0_raw
                 bx1 = staff_bar_x[s_idx][rel_m]
@@ -4934,9 +4992,11 @@ def render_score_handwritten(
                     and (meas.clef, int(meas.key_fifths)) == sys0_hdr
                 )
 
+                bar_clef_here = getattr(meas, "start_clef", None) or meas.clef
+                is_clef_none_here = str(bar_clef_here).strip().lower() in ("none", "clef-none")
                 drew_hdr_here = False
                 # Clef at start of system or on clef change
-                if (rel_m == 0 or meas.clef_change) and not omit_cont_header_here:
+                if (rel_m == 0 or meas.clef_change) and not omit_cont_header_here and not is_clef_none_here and not is_staff_hidden_m:
                     clef_x = cursor_x + sp * (clef_adv_sp * 0.36)
                     clef_style_ev = style
                     if (
@@ -4951,7 +5011,7 @@ def render_score_handwritten(
                     _draw_clef_with_octave(
                         canvas=canvas,
                         glyph_mod=glyph_variants,
-                        clef_name=meas.clef,
+                        clef_name=bar_clef_here,
                         cx=clef_x,
                         cy=y_mid(clef_x),
                         sp=sp,
@@ -4963,14 +5023,14 @@ def render_score_handwritten(
                     drew_hdr_here = True
 
                 # Key signature at start of system or on key change
-                if (rel_m == 0 or meas.key_change) and meas.key_fifths != 0 and not omit_cont_header_here:
+                if (rel_m == 0 or meas.key_change) and meas.key_fifths != 0 and not omit_cont_header_here and not is_staff_hidden_m:
                     end_x = glyph_variants.draw_key_sig(
                         canvas=canvas,
                         x_start=cursor_x,
                         y_lines=y_fn_2,
                         sp=sp,
                         fifths=meas.key_fifths,
-                        clef_kind=meas.clef,
+                        clef_kind=bar_clef_here,
                         color_rgb=ink_rgb,
                         style=style,
                         rng=np_rng,
@@ -4979,7 +5039,7 @@ def render_score_handwritten(
                     drew_hdr_here = True
 
                 # Time signature on measure 0 or on time change
-                if m_idx == 0 or meas.time_change:
+                if (m_idx == 0 or meas.time_change) and not is_staff_hidden_m:
                     eff_ts_sym = expressive_glyphs.resolve_time_sig_symbol(
                         meas.time_sig[0],
                         meas.time_sig[1],
@@ -5155,12 +5215,17 @@ def render_score_handwritten(
                                 canvas, harm.frame, cx_rep + sp * 0.5, f_ybot, sp, ink_rgb, style, np_rng
                             )
                             layer3_counts["chord_frames"] += 1
+                    _rep_above_harm_xs = [
+                        cx_rep for h in getattr(meas, "harmonies", [])
+                        if getattr(h, "placement", "above") != "below"
+                    ]
                     for reh in getattr(meas, "rehearsals", []):
                         r_pl = getattr(reh, "placement", "above")
                         ry = float(y_fn_2(cx_rep, 2)) + sp * 3.85 if r_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 2.65
                         _draw_rehearsal_mark(
                             canvas, stroke_engine, reh.text, getattr(reh, "enclosure", "rectangle"),
                             cx_rep, ry, sp, ink_rgb, style, np_rng,
+                            above_harm_xs=_rep_above_harm_xs if r_pl != "below" else None,
                         )
                         layer3_counts["rehearsals"] += 1
                 else:
@@ -5311,9 +5376,10 @@ def render_score_handwritten(
                         mx = max(cursor_x + sp * 0.4, beat_to_x(mc.beat_offset) - sp * 1.15)
                         my = y_mid(mx)
                         if mc.kind == "clef":
-                            _draw_clef_with_octave(
-                                canvas, glyph_variants, str(mc.value), mx, my, sp * 0.80, ink_rgb, style, np_rng
-                            )
+                            if str(mc.value).strip().lower() not in ("none", "clef-none"):
+                                _draw_clef_with_octave(
+                                    canvas, glyph_variants, str(mc.value), mx, my, sp * 0.80, ink_rgb, style, np_rng
+                                )
                         elif mc.kind == "key" and isinstance(mc.value, int) and mc.value != 0:
                             y_lines_mid = [float(y_fn_2(mx, li)) for li in range(-2, 3)]
                             glyph_variants.draw_key_sig(
@@ -5494,7 +5560,7 @@ def render_score_handwritten(
                     tuplet_groups: Dict[int, List[Tuple[float, float, float, int, int, Optional[int], bool]]] = {}
                     prev_note_by_voice: Dict[int, Dict[str, Any]] = {}
                     open_hopo: Dict[int, Tuple[float, float, str]] = {}
-                    n_staff_lines_m = max(1, min(6, int(getattr(st_lay, "staff_lines", 5) or 5)))
+                    n_staff_lines_m = max(1, min(8, int(getattr(st_lay, "staff_lines", 5) or 5)))
                     tab_line_offsets = _staff_line_offsets(n_staff_lines_m)
                     is_tab_measure = str(meas.clef or "").upper().startswith("T-")
                     n_meas_in_sys = max(1, sys_lay.measure_end - sys_lay.measure_start)
@@ -5671,6 +5737,8 @@ def render_score_handwritten(
                         ev_ink_rgb, ev_pressure = _eval_x_wave(ex)
 
                         if isinstance(ev, RestEvent):
+                            if getattr(ev, "hidden", False) or (is_staff_hidden_m and ev.is_measure_rest):
+                                continue
                             # Shift rests slightly up/down in polyphonic measures;
                             # whole rest hangs cleanly from line 4 (yc - sp) in single-voice measures.
                             rest_sp = sp * (0.70 if getattr(ev, "is_cue", False) else 1.0)
@@ -5770,7 +5838,7 @@ def render_score_handwritten(
                         ev_frets = getattr(ev, "frets", ()) or ()
                         ev_strings = getattr(ev, "strings", ()) or ()
                         has_tab_frets = any(f is not None for f in ev_frets)
-                        is_tab_ev = is_tab_measure or (n_staff_lines_m == 6 and has_tab_frets)
+                        is_tab_ev = is_tab_measure or (n_staff_lines_m >= 6 and has_tab_frets)
                         if not ev.staff_steps and not has_tab_frets:
                             continue
                         eff_sp = sp * (0.64 if ev.is_grace else (0.70 if getattr(ev, "is_cue", False) else 1.0))
@@ -6082,7 +6150,7 @@ def render_score_handwritten(
                         stem_x = ex + (eff_sp * 0.52 if stem_dir == 1 else -eff_sp * 0.52)
                         far_y = max(ys_note) if stem_dir == 1 else min(ys_note)
                         n_flags_ev = 0
-                        if ev.duration_kind not in ("whole", "breve") and not is_tab_ev:
+                        if ev.duration_kind not in ("whole", "breve") and not is_tab_ev and ev.stem_dir != 0:
                             anchor_y = min(ys_note) if stem_dir == 1 else max(ys_note)
                             far_y = max(ys_note) if stem_dir == 1 else min(ys_note)
                             stem_len_mult = glyph_variants.get_stem_length_multiplier(ev_style)
@@ -6845,6 +6913,7 @@ def render_score_handwritten(
                         _draw_rehearsal_mark(
                             canvas, stroke_engine, reh.text, getattr(reh, "enclosure", "rectangle"),
                             rx, ry, sp, ink_rgb, style, np_rng, prose_boxes=prose_boxes,
+                            above_harm_xs=above_harm_xs if r_pl != "below" else None,
                         )
                         layer3_counts["rehearsals"] += 1
 
@@ -6901,20 +6970,21 @@ def render_score_handwritten(
                             layer3_counts["colla_parte"] += 1
 
                 # Measure right barline
-                bl_top_off, bl_bot_off = _staff_barline_span(getattr(st_lay, "staff_lines", 5))
-                bar_y0 = float(y_fn_2(bx1, bl_top_off))
-                bar_y1 = float(y_fn_2(bx1, bl_bot_off))
-                glyph_variants.draw_barline(
-                    canvas=canvas,
-                    x=bx1,
-                    y_top=bar_y0,
-                    y_bot=bar_y1,
-                    sp=sp,
-                    kind=meas.barline,
-                    color_rgb=ink_rgb,
-                    style=style,
-                    rng=np_rng,
-                )
+                if not is_staff_hidden_m:
+                    bl_top_off, bl_bot_off = _staff_barline_span(getattr(st_lay, "staff_lines", 5))
+                    bar_y0 = float(y_fn_2(bx1, bl_top_off))
+                    bar_y1 = float(y_fn_2(bx1, bl_bot_off))
+                    glyph_variants.draw_barline(
+                        canvas=canvas,
+                        x=bx1,
+                        y_top=bar_y0,
+                        y_bot=bar_y1,
+                        sp=sp,
+                        kind=meas.barline,
+                        color_rgb=ink_rgb,
+                        style=style,
+                        rng=np_rng,
+                    )
 
             # §3.2 Right-margin custos (direct) at end of non-final systems pointing to next system's opening pitch
             custos_prob = float(np.clip(style.get("custodes_prob", 0.0), 0.0, 1.0))
@@ -7040,6 +7110,13 @@ def render_score_handwritten(
                 if hp.placement != "above":
                     local_bot = max((rn[4] for rn in hp_notes), default=ym_hp + sp * 2.0)
                     hy = max(ym_hp + sp * 3.9, local_bot + sp * 1.25)
+                    _hp_overlap_dyn_ys = [
+                        dy_d for (dx_d, dy_d) in below_dyn_spans
+                        if (hx0 - sp * 1.4) <= dx_d <= (hx1 + sp * 1.4)
+                    ]
+                    if _hp_overlap_dyn_ys:
+                        hy = min(float(page_h) - sp * 1.2, max(hy, max(_hp_overlap_dyn_ys) + sp * 1.25))
+                    below_hp_spans.append((hx0, hx1, hy))
                 else:
                     local_top = min((rn[3] for rn in hp_notes), default=ym_hp - sp * 2.0)
                     hy = max(sp * 1.2, min(ym_hp - sp * 3.6, local_top - sp * 1.25))
@@ -7152,13 +7229,18 @@ def render_score_handwritten(
                     else (float(np_rng.uniform(-0.05, 0.05)) * sp if _mj_pd > 1e-4 else 0.0)
                 )
                 py = y_mid(0.5 * (px0 + px1)) + sp * 4.25 + _pd_dy0
-                # Ensure clean vertical lane separation below any dynamics in the same x-span
+                # Ensure clean vertical lane separation below any dynamics or hairpins in the same x-span
                 _overlap_dyn_ys = [
                     dy_d for (dx_d, dy_d) in below_dyn_spans
                     if (px0 - sp * 1.8) <= dx_d <= (px1 + sp * 1.8)
                 ]
-                if _overlap_dyn_ys:
-                    py = min(float(page_h) - sp * 1.1, max(py, max(_overlap_dyn_ys) + sp * 1.60))
+                _overlap_hp_ys = [
+                    hy_h for (hx0_h, hx1_h, hy_h) in below_hp_spans
+                    if not (hx1_h + sp * 1.2 < px0 or hx0_h - sp * 1.2 > px1)
+                ]
+                if _overlap_dyn_ys or _overlap_hp_ys:
+                    _max_below = max(_overlap_dyn_ys + _overlap_hp_ys)
+                    py = min(float(page_h) - sp * 1.1, max(py, _max_below + sp * 1.50))
                 ped_w = max(0.85, sp * 0.11)
                 ped_mode = str(style.get("pedal_style") or "").strip().lower()
                 _rosette_prob = float(np.clip(style.get("ornate_pedal_rosette_prob", 0.0) or 0.0, 0.0, 1.0))

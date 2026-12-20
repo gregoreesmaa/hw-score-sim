@@ -282,6 +282,8 @@ def _parse_clef_spec(clef_kind: str) -> Tuple[str, int, int]:
         return "C", 4, shift
     if "BARITONE" in raw:
         return "F", 3, shift
+    if raw in ("NONE", "CLEF-NONE", "N-0"):
+        return "N", 0, 0
 
     # Strip optional "CLEF-" prefix and octave suffix before parsing sign/line digit
     cleaned = raw
@@ -299,7 +301,7 @@ def _parse_clef_spec(clef_kind: str) -> Tuple[str, int, int]:
     ):
         n_lines = 6
         for ch in reversed(cleaned):
-            if ch.isdigit() and 1 <= int(ch) <= 6:
+            if ch.isdigit() and 1 <= int(ch) <= 8:
                 n_lines = int(ch)
                 break
         return "T", n_lines, 0
@@ -1268,7 +1270,7 @@ def _draw_tab_clef_arch(
     jit = float(cfg.get("jitter", 0.04))
     smooth = bool(cfg.get("smooth", True))
 
-    lines_clamped = max(2, min(6, int(n_lines)))
+    lines_clamped = max(2, min(8, int(n_lines)))
     # Total staff height is (lines_clamped - 1) * sp; fill ~86% vertically with stacked T, A, B.
     half_span = max(0.82, 0.5 * (lines_clamped - 1) * 0.86)
     y_t = -half_span * 0.68
@@ -1356,6 +1358,8 @@ def draw_clef_variant(
     ink = _resolve_ink_rgb(style, color_rgb)
     arch = archetype if archetype in CLEF_ARCHETYPES else "classic_engraved"
     sign, line, octave_shift = _parse_clef_spec(clef_kind)
+    if sign == "N":
+        return
     local_style, cfg = _clef_style_params(arch, style)
     # Round 34 (Tier-4b glyph_self_sim): per-clef organic scale, slant & nib micro-variation (excl. tablet;
     # uses a position-seeded local RNG so page-level rng stays unperturbed!)
