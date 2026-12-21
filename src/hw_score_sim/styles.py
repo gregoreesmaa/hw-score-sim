@@ -96,6 +96,122 @@ L3_SCRIPT_STYLES: tuple[str, ...] = (
     "jazz_copyist",
 )
 
+TEXT_LEGIBILITY_TIERS: tuple[str, ...] = (
+    "auto",
+    "legible",
+    "cursive",
+    "scrawled",
+)
+
+SAMPLED_TEXT_LEGIBILITY_TIERS: tuple[str, ...] = (
+    "legible",
+    "cursive",
+    "scrawled",
+)
+
+HISTORICAL_TEXT_LEGIBILITY_WEIGHTS: tuple[float, float, float] = (0.20, 0.45, 0.35)
+MODERN_TEXT_LEGIBILITY_WEIGHTS: tuple[float, float, float] = (0.50, 0.30, 0.20)
+
+DEFAULT_TEXT_STYLE_KNOBS: dict[str, Any] = {
+    "text_legibility_tier": "auto",
+    "render_score_metadata": True,
+    "lyrics_font_tier": "auto",
+    "header_font_tier": "auto",
+    "chord_font_tier": "auto",
+    "preserve_lyric_case": True,
+}
+
+_HISTORICAL_RAW_ERAS: frozenset[str] = frozenset(
+    {
+        "renaissance",
+        "early_baroque",
+        "baroque",
+        "classical_baroque",
+        "galant_classical",
+        "classical",
+        "classical_romantic",
+        "late_classical_romantic",
+        "early_romantic",
+        "romantic",
+        "late_romantic",
+        "19c_american_folk",
+        "19c_celtic_folk",
+        "archival",
+        "impressionist",
+        "late_romantic_impressionist",
+        "historical",
+        "18c",
+        "19c",
+    }
+)
+
+
+def is_historical_text_era(style: dict[str, Any]) -> bool:
+    """Return True when a style represents a historical/archival 18c-19c manuscript."""
+    if (
+        bool(style.get("historical_clean"))
+        or bool(style.get("historical_era"))
+        or bool(style.get("dense_archival"))
+        or bool(style.get("dense_landscape"))
+        or style.get("archival_layout_profile") is not None
+        or str(style.get("sepia_mode") or "none").strip().lower() not in ("", "none")
+    ):
+        return True
+    if style.get("modern_preset") or bool(style.get("is_tablet_stylus")):
+        return False
+
+    raw_era = str(style.get("era") or "").strip().lower()
+    raw_name = str(style.get("name") or "").strip().lower()
+    if raw_era in _HISTORICAL_RAW_ERAS:
+        return True
+    if any(
+        tok in raw_era
+        for tok in (
+            "20c",
+            "21c",
+            "modern",
+            "contemporary",
+            "mid_century",
+            "1920s",
+            "1940s",
+            "1950s",
+            "1960s",
+            "1970s",
+            "avant_garde",
+            "jazz",
+            "studio",
+            "broadway",
+        )
+    ):
+        return False
+    if any(
+        tok in raw_era or tok in raw_name
+        for tok in ("renaissance", "baroque", "classical", "romantic", "impressionist", "18c", "19c", "archival")
+    ):
+        return True
+    return False
+
+
+def sample_text_legibility_tier(
+    style: dict[str, Any],
+    rng: np.random.Generator,
+) -> str:
+    """Sample an era-appropriate handwriting legibility tier (legible/cursive/scrawled)."""
+    weights = (
+        HISTORICAL_TEXT_LEGIBILITY_WEIGHTS
+        if is_historical_text_era(style)
+        else MODERN_TEXT_LEGIBILITY_WEIGHTS
+    )
+    return str(rng.choice(SAMPLED_TEXT_LEGIBILITY_TIERS, p=weights))
+
+
+def apply_default_text_style_knobs(style: dict[str, Any]) -> dict[str, Any]:
+    """Backfill backwards-compatible text legibility & metadata defaults without overwriting."""
+    for k, v in DEFAULT_TEXT_STYLE_KNOBS.items():
+        if k not in style or style[k] is None:
+            style[k] = v
+    return style
+
 MODERN_PAD_GRIDS: tuple[str, ...] = (
     "graph_5mm",
     "green_pad_grid",
@@ -1036,6 +1152,10 @@ SCRIBE_STYLES: dict[str, dict[str, Any]] = {
     },
 }
 
+for _s_name, _s_spec in SCRIBE_STYLES.items():
+    apply_default_text_style_knobs(_s_spec)
+    if _s_name == "modern_jazz_lead_sheet":
+        _s_spec.setdefault("chord_font_style", "jazz")
 
 # Snapshot of built-in styles for clean reloads.
 _BUILTIN_STYLES: dict[str, dict[str, Any]] = copy.deepcopy(SCRIBE_STYLES)
@@ -1671,6 +1791,25 @@ def _validate_and_normalize_style(name: str, spec: dict[str, Any]) -> dict[str, 
             v = out[key]
             out[key] = lo if v < lo else (hi if v > hi else v)
 
+    apply_default_text_style_knobs(out)
+    for tier_key in ("text_legibility_tier", "lyrics_font_tier", "header_font_tier", "chord_font_tier"):
+        tier_val = str(out.get(tier_key, "auto")).strip().lower()
+        if tier_val not in TEXT_LEGIBILITY_TIERS:
+            raise ValueError(
+                f"Style {name!r} has invalid {tier_key} {out[tier_key]!r}; "
+                f"expected one of {TEXT_LEGIBILITY_TIERS}"
+            )
+        out[tier_key] = tier_val
+    out["render_score_metadata"] = bool(out["render_score_metadata"])
+    out["preserve_lyric_case"] = bool(out["preserve_lyric_case"])
+
+    if (
+        out.get("pack") == "jazz_studio_copyist"
+        or name in ("modern_jazz_lead_sheet", "jazz_leadsheet")
+    ):
+        if out.get("chord_font_style") is None or str(out.get("chord_font_style")).strip().lower() in ("", "auto"):
+            out["chord_font_style"] = "jazz"
+
     return out
 
 
@@ -1831,7 +1970,7 @@ def list_styles(tag: Optional[str] = None) -> list[str]:
 def get_style(name: Union[str, dict[str, Any]]) -> dict[str, Any]:
     """Return an independent copy of a named scribe style or a provided style dict."""
     if isinstance(name, dict):
-        return _copy_style_dict(name)
+        return apply_default_text_style_knobs(_copy_style_dict(name))
     if name not in SCRIBE_STYLES:
         if str(name).strip() == "jazz_leadsheet":
             from .modern_presets import get_jazz_leadsheet_preset
@@ -1839,7 +1978,7 @@ def get_style(name: Union[str, dict[str, Any]]) -> dict[str, Any]:
             return get_jazz_leadsheet_preset()
         valid = ", ".join(SCRIBE_STYLES.keys())
         raise KeyError(f"Unknown scribe style {name!r}. Valid styles: {valid}")
-    return _copy_style_dict(SCRIBE_STYLES[name])
+    return apply_default_text_style_knobs(_copy_style_dict(SCRIBE_STYLES[name]))
 
 
 def interpolate_styles(
@@ -1923,6 +2062,9 @@ def interpolate_styles(
         "dot_archetype", "tuplet_archetype", "grace_slash_archetype",
         "arpeggio_archetype", "courtesy_archetype", "brace_archetype",
         "volta_archetype", "multibar_archetype", "l3_script_style",
+        "text_legibility_tier", "lyrics_font_tier", "header_font_tier",
+        "chord_font_tier", "render_score_metadata", "preserve_lyric_case",
+        "chord_font_style",
         # Wave A/B Handwritten Stylistic Liberties discrete keys
         "navigation_archetype", "tremolo_archetype", "bowing_archetype",
         "trill_symbol_style", "staccato_style", "marcato_aspect",
@@ -2450,6 +2592,16 @@ def sample_random_scribe(
         scribe["use_motor_sampler_prob"] = 0.0 if _is_tablet else 0.85
     if "motor_coupling_strength" not in scribe:
         scribe["motor_coupling_strength"] = 0.0 if _is_tablet else round(float(rng.uniform(0.65, 1.0)), 4)
+
+    apply_default_text_style_knobs(scribe)
+    if base_style is None or str(scribe.get("text_legibility_tier") or "auto").strip().lower() in ("", "auto"):
+        scribe["text_legibility_tier"] = sample_text_legibility_tier(scribe, rng)
+    if not _is_hist and (
+        scribe.get("pack") == "jazz_studio_copyist"
+        or any(k in _era_l or k in _name_l for k in ("jazz", "realbook", "real_book", "bigband", "big_band", "broadway", "studio"))
+    ):
+        if scribe.get("chord_font_style") is None or str(scribe.get("chord_font_style")).strip().lower() in ("", "auto"):
+            scribe["chord_font_style"] = "jazz"
 
     from .real_hw_calibration import load_calibrated_preset, sample_calibrated_style_overrides
 

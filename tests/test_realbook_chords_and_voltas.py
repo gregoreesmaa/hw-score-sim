@@ -38,11 +38,13 @@ def test_jazz_leadsheet_jitter_includes_melody_noteheads_and_realbook_dialects()
     sup_probs = []
     for s in range(30):
         st = modern_presets.get_jazz_leadsheet_preset(seed=100 + s, jitter=True)
+        validated = styles.validate_style(st, name="jazz_leadsheet")
+        assert validated["notehead_archetype"] in styles.NOTEHEAD_ARCHETYPES
         dialects.add(st["chord_shorthand_dialect"])
         noteheads.add(st["notehead_archetype"])
         sup_probs.append(st["chord_superscript_prob"])
     assert "realbook_minus" in dialects
-    assert "standard" in noteheads or "oval_calligraphic" in noteheads
+    assert any(a in noteheads for a in ("oval", "compact", "broad_nib_lozenge", "teardrop"))
     assert "slash" in noteheads
     assert min(sup_probs) >= 0.70
 

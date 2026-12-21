@@ -180,13 +180,82 @@ class SafeZoneGuard:
     protected: List[Tuple[float, float, float, float]] = field(default_factory=list)
     drawn_marks: List[Tuple[float, float, float, float]] = field(default_factory=list)
     crosses_notation: bool = False
+    prose_boxes: Optional[List[Dict[str, Any]]] = field(default=None, repr=False)
+    prose_pad: float = 4.0
+
+    def __post_init__(self) -> None:
+        if self.prose_boxes:
+            self.add_prose_boxes(self.prose_boxes, pad=self.prose_pad)
 
     def add_protected(self, x0: float, y0: float, x1: float, y1: float, pad: float = 0.0) -> None:
-        self.protected.append((x0 - pad, y0 - pad, x1 + pad, y1 + pad))
+        try:
+            fx0, fy0, fx1, fy1, fpad = float(x0), float(y0), float(x1), float(y1), float(pad)
+        except (TypeError, ValueError):
+            return
+        if not all(math.isfinite(v) for v in (fx0, fy0, fx1, fy1, fpad)):
+            return
+        nx0, nx1 = min(fx0, fx1), max(fx0, fx1)
+        ny0, ny1 = min(fy0, fy1), max(fy0, fy1)
+        self.protected.append((nx0 - fpad, ny0 - fpad, nx1 + fpad, ny1 + fpad))
+
+    def add_prose_boxes(
+        self,
+        prose_boxes: Optional[Sequence[Dict[str, Any]]],
+        pad: Optional[float] = None,
+    ) -> int:
+        """Register rendered ``prose_boxes`` rects (with margin pad) as protected safe zones."""
+        if not prose_boxes:
+            return 0
+        eff_pad = float(self.prose_pad if pad is None else pad)
+        added = 0
+        for box in prose_boxes:
+            if not isinstance(box, dict):
+                continue
+            coords: Optional[Tuple[float, float, float, float]] = None
+            if all(k in box for k in ("x0", "y0", "x1", "y1")):
+                try:
+                    coords = (
+                        float(box["x0"]),
+                        float(box["y0"]),
+                        float(box["x1"]),
+                        float(box["y1"]),
+                    )
+                except (TypeError, ValueError):
+                    coords = None
+            elif isinstance(box.get("bbox_xyxy"), (list, tuple)) and len(box["bbox_xyxy"]) == 4:
+                try:
+                    b = box["bbox_xyxy"]
+                    coords = (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
+                except (TypeError, ValueError):
+                    coords = None
+            elif isinstance(box.get("bbox_px"), (list, tuple)) and len(box["bbox_px"]) == 4:
+                try:
+                    b = box["bbox_px"]
+                    coords = (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
+                except (TypeError, ValueError):
+                    coords = None
+            if coords is None:
+                continue
+            x0, y0, x1, y1 = coords
+            if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+                continue
+            if x1 <= x0 or y1 <= y0:
+                continue
+            self.add_protected(x0, y0, x1, y1, pad=eff_pad)
+            added += 1
+        return added
 
     def intersects_protected(self, x0: float, y0: float, x1: float, y1: float) -> bool:
+        try:
+            fx0, fy0, fx1, fy1 = float(x0), float(y0), float(x1), float(y1)
+        except (TypeError, ValueError):
+            return False
+        if not all(math.isfinite(v) for v in (fx0, fy0, fx1, fy1)):
+            return False
+        nx0, nx1 = min(fx0, fx1), max(fx0, fx1)
+        ny0, ny1 = min(fy0, fy1), max(fy0, fy1)
         for px0, py0, px1, py1 in self.protected:
-            if not (x1 < px0 or x0 > px1 or y1 < py0 or y0 > py1):
+            if not (nx1 < px0 or nx0 > px1 or ny1 < py0 or ny0 > py1):
                 return True
         return False
 
@@ -199,14 +268,22 @@ class SafeZoneGuard:
         check_marks: bool = True,
         crosses_notation: Optional[bool] = None,
     ) -> bool:
-        if x0 < 4.0 or y0 < 4.0 or x1 > self.page_w - 4.0 or y1 > self.page_h - 4.0:
+        try:
+            fx0, fy0, fx1, fy1 = float(x0), float(y0), float(x1), float(y1)
+        except (TypeError, ValueError):
+            return False
+        if not all(math.isfinite(v) for v in (fx0, fy0, fx1, fy1)):
+            return False
+        nx0, nx1 = min(fx0, fx1), max(fx0, fx1)
+        ny0, ny1 = min(fy0, fy1), max(fy0, fy1)
+        if nx0 < 4.0 or ny0 < 4.0 or nx1 > self.page_w - 4.0 or ny1 > self.page_h - 4.0:
             return False
         allow_cross = self.crosses_notation if crosses_notation is None else bool(crosses_notation)
-        if not allow_cross and self.intersects_protected(x0, y0, x1, y1):
+        if not allow_cross and self.intersects_protected(nx0, ny0, nx1, ny1):
             return False
         if check_marks:
             for mx0, my0, mx1, my1 in self.drawn_marks:
-                if not (x1 < mx0 or x0 > mx1 or y1 < my0 or y0 > my1):
+                if not (nx1 < mx0 or nx0 > mx1 or ny1 < my0 or ny0 > my1):
                     return False
         return True
 
@@ -221,8 +298,15 @@ class SafeZoneGuard:
         systems: Sequence[Any],
         *,
         crosses_notation: bool = False,
+        prose_boxes: Optional[List[Dict[str, Any]]] = None,
+        prose_pad: float = 4.0,
     ) -> "SafeZoneGuard":
-        guard = cls(page_w=page_w, page_h=page_h, crosses_notation=bool(crosses_notation))
+        guard = cls(
+            page_w=page_w,
+            page_h=page_h,
+            crosses_notation=bool(crosses_notation),
+            prose_pad=float(prose_pad),
+        )
         for sys_lay in systems:
             if getattr(sys_lay, "is_blank_prerule", False):
                 continue
@@ -231,6 +315,8 @@ class SafeZoneGuard:
                 y_top = float(st.y_center) - 2.0 * sp
                 y_bot = float(st.y_center) + 2.0 * sp
                 guard.add_protected(st.x_left, y_top, st.x_right, y_bot, pad=0.85 * sp)
+        if prose_boxes:
+            guard.add_prose_boxes(prose_boxes, pad=float(prose_pad))
         return guard
 
 
@@ -2328,9 +2414,15 @@ def apply_post_notation_manuscript_marks(
     clean_paper: bool = False,
     skip_paper_wear: bool = False,
     allow_non_gt_text: bool = False,
+    prose_boxes: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Apply all post-notation living-manuscript layers (100% OMR GT safe) and return summary."""
-    guard = SafeZoneGuard.from_systems(canvas.width, canvas.height, systems)
+    guard = SafeZoneGuard.from_systems(
+        canvas.width,
+        canvas.height,
+        systems,
+        prose_boxes=prose_boxes,
+    )
     active_systems = [s for s in systems if not getattr(s, "is_blank_prerule", False) and s.staves]
     blank_systems = [s for s in systems if getattr(s, "is_blank_prerule", False) and s.staves]
     avg_sp = float(np.mean([st.sp for s in active_systems for st in s.staves])) if active_systems else 14.0
@@ -2466,7 +2558,38 @@ def apply_post_notation_manuscript_marks(
                     my = float(top_st.y_center) - 3.35 * sp + _mn_dy
                 bbox = (mx - frame_pad_x, my - 1.05 * sp, mx + est_w + frame_pad_x, my + 0.25 * sp)
                 if not guard.is_safe(*bbox):
-                    continue
+                    reloc_candidates: List[Tuple[float, float]] = []
+                    if eff_pos == "above_top":
+                        reloc_candidates = [
+                            (mx, my - 1.35 * sp),
+                            (mx, my - 2.25 * sp),
+                            (mx + 1.85 * sp, my),
+                            (mx - 1.65 * sp, my),
+                            (mx + 1.85 * sp, my - 1.35 * sp),
+                        ]
+                    elif eff_pos == "below_bottom":
+                        sp_b = float(bot_st.sp)
+                        reloc_candidates = [
+                            (mx, my + 1.35 * sp_b),
+                            (mx, my + 2.25 * sp_b),
+                            (mx + 1.85 * sp_b, my),
+                            (mx - 1.65 * sp_b, my),
+                            (mx + 1.85 * sp_b, my + 1.35 * sp_b),
+                        ]
+                    elif eff_pos == "left_margin_outside_clef":
+                        reloc_candidates = [
+                            (mx, my - 1.45 * sp),
+                            (mx, my + 1.45 * sp),
+                        ]
+                    placed_reloc = False
+                    for rmx, rmy in reloc_candidates:
+                        rbbox = (rmx - frame_pad_x, rmy - 1.05 * sp, rmx + est_w + frame_pad_x, rmy + 0.25 * sp)
+                        if guard.is_safe(*rbbox):
+                            mx, my, bbox = rmx, rmy, rbbox
+                            placed_reloc = True
+                            break
+                    if not placed_reloc:
+                        continue
                 _, b2 = draw_mark_text(canvas, mnum, mx, my, sp * 0.88, ink_rgb, style, rng, italic=(mnum_style == "italic_underlined"))
                 lw = max(0.85, sp * 0.10)
                 if mnum_frame == "boxed":
@@ -2626,7 +2749,7 @@ def apply_post_notation_manuscript_marks(
         "non_gt_text_leak": False,
         "erased_noteheads": False,
         "furniture_tags": [str(style.get("page_furniture_mode"))] if style.get("page_furniture_mode") not in (None, "", "none") else [],
-        "prose_gt_boxes": [],
+        "prose_gt_boxes": list(prose_boxes or []),
         "crossing_markup_tags": [],
         "residual_ink_contrast_min": 1.0,
         "crossing_mark_frac": 0.0,
@@ -2640,6 +2763,7 @@ def apply_post_notation_manuscript_marks(
             rng,
             marks_out,
             guard=guard,
+            prose_boxes=prose_boxes,
         )
 
     counts_by_layer: Dict[str, int] = {}

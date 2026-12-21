@@ -154,6 +154,38 @@ def _deterministic_pick(domain: str, name: str, era: str, allowed: Sequence[str]
     return str(allowed[idx])
 
 
+def _resolve_text_style_knobs(
+    out: Dict[str, Any],
+    *,
+    name: str,
+    era: str,
+    is_historical: bool,
+    strip_chord_font: bool = False,
+) -> None:
+    """Populate backwards-compatible text legibility & metadata defaults on ``out``."""
+    out["render_score_metadata"] = (
+        True if out.get("render_score_metadata") is None else bool(out["render_score_metadata"])
+    )
+    out["preserve_lyric_case"] = (
+        True if out.get("preserve_lyric_case") is None else bool(out["preserve_lyric_case"])
+    )
+    for tier_key in ("lyrics_font_tier", "header_font_tier", "chord_font_tier"):
+        if out.get(tier_key) is None or str(out.get(tier_key)).strip() == "":
+            out[tier_key] = "auto"
+    raw_tlt = str(out.get("text_legibility_tier") or "auto").strip().lower()
+    if raw_tlt in ("legible", "cursive", "scrawled"):
+        out["text_legibility_tier"] = raw_tlt
+    else:
+        weights = (
+            [("legible", 0.20), ("cursive", 0.45), ("scrawled", 0.35)]
+            if is_historical
+            else [("legible", 0.50), ("cursive", 0.30), ("scrawled", 0.20)]
+        )
+        out["text_legibility_tier"] = _pick_weighted("text_legibility_tier", name, era, weights)
+    if strip_chord_font:
+        out["chord_font_style"] = "none"
+
+
 def sanitize_historical_clean_style(
     style: Dict[str, Any],
     *,
@@ -227,6 +259,7 @@ def sanitize_historical_clean_style(
     out["overlay_density"] = 0.0
     out["chord_symbols_prob"] = 0.0
     out["chord_symbol_style"] = "none"
+    _resolve_text_style_knobs(out, name=name, era=era, is_historical=True, strip_chord_font=True)
     out["scratch_out_prob"] = 0.0
     out["inline_bar_crossout_prob"] = 0.0
     out["caret_callout_prob"] = 0.0
@@ -329,6 +362,7 @@ def apply_historical_era_profile(
     _enforce("annotation_persona", HISTORICAL_CLEAN_PERSONAS, "he_pers")
     out["chord_symbols_prob"] = 0.0
     out["chord_symbol_style"] = "none"
+    _resolve_text_style_knobs(out, name=name, era=era, is_historical=True, strip_chord_font=True)
     _enforce("page_furniture_mode", HISTORICAL_CLEAN_FURNITURE, "he_furn")
     _enforce("measure_number_style", HISTORICAL_CLEAN_MEASURE_NUMBERS, "he_mnum")
     _enforce("paper_type", HISTORICAL_CLEAN_PAPER_TYPES, "he_paper")
@@ -543,6 +577,7 @@ def apply_dense_landscape_profile(
 
     # Compact archival margins with left clearance for system braces
     out["page_furniture_mode"] = "none"
+    _resolve_text_style_knobs(out, name=name, era=era, is_historical=True)
     out["margin_top_frac"] = round(float(0.048 + 0.014 * _u01("dl_mt", name, era)), 4)
     out["margin_bottom_frac"] = round(float(0.048 + 0.014 * _u01("dl_mb", name, era)), 4)
     out["margin_left_frac"] = round(float(0.068 + 0.014 * _u01("dl_ml", name, era)), 4)
@@ -1015,6 +1050,7 @@ def apply_dense_archival_profile(
             )
         else:
             out["page_furniture_mode"] = "none"
+    _resolve_text_style_knobs(out, name=name, era=era, is_historical=True)
     out["paper_border_mode"] = "none"
     # Strip modern 3-hole punch / wire-spiral rings on 18c-19c archival leaves while preserving book_gutter_shadow_*
     if str(out.get("paper_binding_mode") or "none").strip().lower() in _MODERN_ONLY_BINDINGS:
@@ -1914,15 +1950,25 @@ def resolve_page_and_expressive_profile(
     tier = int(score_legibility(st))
     text = _blob(st)
 
-    wobble = float(st.get("wobble_px", 0.7))
-    stroke = float(st.get("stroke_scale", 1.0))
-    slant = float(st.get("slant_deg", 6.0))
-    cram = float(st.get("end_bar_cram", 0.15))
-    mrg = float(st.get("margin_annotations_prob", 0.15))
-    ers = float(st.get("eraser_smudge_prob", 0.05))
-    bleed = float(st.get("bleed_through", 0.08))
-    rastrum = float(st.get("rastrum_wobble", 0.0))
-    bar_over = float(st.get("barline_overshoot_sp", 0.25))
+    def _st_float(k: str, default: float) -> float:
+        v = st.get(k)
+        return float(v if v is not None else default)
+
+    def _res_float(k: str, default: float) -> float:
+        v = resolved.get(k)
+        if v is None:
+            v = st.get(k)
+        return float(v if v is not None else default)
+
+    wobble = _st_float("wobble_px", 0.7)
+    stroke = _st_float("stroke_scale", 1.0)
+    slant = _st_float("slant_deg", 6.0)
+    cram = _st_float("end_bar_cram", 0.15)
+    mrg = _st_float("margin_annotations_prob", 0.15)
+    ers = _st_float("eraser_smudge_prob", 0.05)
+    bleed = _st_float("bleed_through", 0.08)
+    rastrum = _st_float("rastrum_wobble", 0.0)
+    bar_over = _st_float("barline_overshoot_sp", 0.25)
 
     resolved: Dict[str, Any] = {}
 
@@ -2204,6 +2250,42 @@ def resolve_page_and_expressive_profile(
         _set("l3_script_style", "all_caps_copyist")
     else:
         _set("l3_script_style", "modern_mixed")
+    _eff_sepia_in = sepia_mode if sepia_mode is not None else st.get("sepia_mode")
+    _is_hist_tlt = (
+        is_hist_era
+        or historical_clean
+        or historical_era
+        or dense_archival
+        or dense_landscape
+        or (archival_layout is not None)
+        or (_eff_sepia_in is not None and str(_eff_sepia_in).strip().lower() != "none")
+    )
+    for _k_t in (
+        "render_score_metadata",
+        "preserve_lyric_case",
+        "lyrics_font_tier",
+        "header_font_tier",
+        "chord_font_tier",
+        "text_legibility_tier",
+    ):
+        if _k_t in st and st[_k_t] is not None:
+            resolved[_k_t] = st[_k_t]
+    _resolve_text_style_knobs(resolved, name=name, era=raw_era, is_historical=_is_hist_tlt)
+    _is_jazz_chord_ctx = (
+        not _is_hist_tlt
+        and (
+            st.get("pack") == "jazz_studio_copyist"
+            or medium in ("jazz_lead_sheet", "film_studio")
+            or any(k in text for k in ("jazz", "real_book", "realbook", "big_band", "bigband", "broadway", "nashville", "ozalid"))
+        )
+    )
+    if _is_jazz_chord_ctx:
+        _raw_cfs = str(st.get("chord_font_style") or "").strip().lower()
+        resolved["chord_font_style"] = "jazz" if _raw_cfs in ("", "auto", "jazz") else _raw_cfs
+    elif _is_hist_tlt:
+        _set("chord_font_style", "none")
+    else:
+        _set("chord_font_style", "auto")
     _set("custodes_prob", 0.35 if era in ("renaissance", "baroque") else 0.0)
     colla_parte_def = (
         round(float(0.04 + 0.04 * _u01("colla_parte", name, raw_era)), 4)
@@ -2295,7 +2377,7 @@ def resolve_page_and_expressive_profile(
             for k in ("pencil", "ballpoint", "fineliner", "rapidograph", "hairline", "stylus", "tablet", "sharpie", "marker", "gel")
         )
     )
-    _is_hairline_style = float(st.get("stroke_scale", 1.0)) <= 0.65
+    _is_hairline_style = _st_float("stroke_scale", 1.0) <= 0.65
 
     # Modern 20c-21c / pencil / hairline / ballpoint / gel / fineliner / marker / tablet:
     # ZERO archival bleed! Only isotropic wove paper + subtle human rhythmic spacing.
@@ -2311,17 +2393,17 @@ def resolve_page_and_expressive_profile(
             resolved["paper_laid_orientation"] = "isotropic"
         # Round 32/36 (Tier-4a Modern 20c-21c, excl. tablet_stylus): natural hand-drawn bar-width & stem-length
         # cadence across ALL modern styles (moderately tightened bar_width_var for rhythmic barline spacing).
-        bwv_m = float(resolved.get("bar_width_var", st.get("bar_width_var", 0.12)) or 0.0)
+        bwv_m = _res_float("bar_width_var", 0.12)
         if _is_modern_preset:
             if (bwv_m > 0.0 and (bwv_m < 0.09 or bwv_m > 0.18)) or (bwv_m == 0.0 and st.get("bar_width_var") is None):
                 resolved["bar_width_var"] = round(float(0.09 + 0.08 * _u01("r36_mbwv", name, raw_era)), 4)
-            slj_m = float(resolved.get("stem_len_jitter_frac", st.get("stem_len_jitter_frac", 0.05)) or 0.0)
+            slj_m = _res_float("stem_len_jitter_frac", 0.05)
             if slj_m < 0.08:
                 resolved["stem_len_jitter_frac"] = round(float(0.08 + 0.10 * _u01("r32_mslj", name, raw_era)), 4)
         else:
             if bwv_m > 0.0 and (bwv_m < 0.10 or bwv_m > 0.19):
                 resolved["bar_width_var"] = round(float(0.10 + 0.08 * _u01("r36_mbwv2", name, raw_era)), 4)
-            slj_m = float(resolved.get("stem_len_jitter_frac", st.get("stem_len_jitter_frac", 0.05)))
+            slj_m = _res_float("stem_len_jitter_frac", 0.05)
             if slj_m < 0.08:
                 resolved["stem_len_jitter_frac"] = round(float(0.08 + 0.08 * _u01("r9_mslj", name, raw_era)), 4)
 
@@ -2385,22 +2467,22 @@ def resolve_page_and_expressive_profile(
     ):
         # Round 6: Organic hand-ruled rastrum micro-wobble + richer isotropic rag contrast (breaks horizontal
         # staff-mask FFT periodicity in bg_fft_hv_aniso) + crisp nib edge acutance (edge_acutance_95_50 & michelson).
-        ss_raw = float(resolved.get("stroke_scale", st.get("stroke_scale", 1.0)))
+        ss_raw = _res_float("stroke_scale", 1.0)
         if ss_raw < 1.35:
             ss_new = 1.48 + 0.36 * _u01("r6_ss", name, raw_era)
         else:
             ss_new = min(1.94, ss_raw * 1.18)
         resolved["stroke_scale"] = round(float(ss_new), 4)
 
-        nh_sc = float(resolved.get("notehead_scale", st.get("notehead_scale", 1.0)))
+        nh_sc = _res_float("notehead_scale", 1.0)
         resolved["notehead_scale"] = round(
             float(np.clip(nh_sc if nh_sc >= 1.20 else (1.20 + 0.18 * _u01("r8_nhs", name, raw_era)), 1.20, 1.42)), 4
         )
 
-        nh_asp = float(resolved.get("notehead_aspect", st.get("notehead_aspect", 1.0)))
+        nh_asp = _res_float("notehead_aspect", 1.0)
         resolved["notehead_aspect"] = round(float(np.clip(nh_asp, 0.80, 1.22)), 4)
 
-        nh_fd = float(resolved.get("notehead_fill_density", st.get("notehead_fill_density", 1.0)))
+        nh_fd = _res_float("notehead_fill_density", 1.0)
         resolved["notehead_fill_density"] = round(float(max(1.20, min(1.44, nh_fd))), 4)
 
         nh_arch = str(resolved.get("notehead_archetype") or st.get("notehead_archetype") or "").strip().lower()
@@ -2419,13 +2501,13 @@ def resolve_page_and_expressive_profile(
             resolved["staff_line_width_ratio"] = round(float(0.195 + 0.040 * _u01("r26_slw", name, raw_era)), 4)
 
         # Organic hand-ruled rastrum micro-wobble & folio staff curvature (breaks flat horizontal staff periodicity)
-        rw_cur = float(resolved.get("rastrum_wobble", st.get("rastrum_wobble", 0.0)))
+        rw_cur = _res_float("rastrum_wobble", 0.0)
         if rw_cur < 0.95:
             resolved["rastrum_wobble"] = round(float(0.95 + 1.30 * _u01("r6_rw", name, raw_era)), 4)
-        sc_cur = abs(float(resolved.get("staff_curve_px", st.get("staff_curve_px", 0.0))))
+        sc_cur = abs(_res_float("staff_curve_px", 0.0))
         if sc_cur < 2.2:
             resolved["staff_curve_px"] = round(float(2.2 + 2.4 * _u01("r6_sc", name, raw_era)), 4)
-        spj_cur = float(resolved.get("sp_jitter_frac", st.get("sp_jitter_frac", 0.0)))
+        spj_cur = _res_float("sp_jitter_frac", 0.0)
         if spj_cur < 0.038:
             resolved["sp_jitter_frac"] = round(float(0.038 + 0.028 * _u01("r6_spj", name, raw_era)), 4)
 
@@ -2467,17 +2549,17 @@ def resolve_page_and_expressive_profile(
                     round(float(np.clip(sb * scale_s, 0.07, 0.36)), 4),
                 )
 
-        drop_cur = float(resolved.get("ink_dropout", st.get("ink_dropout", 0.06)))
+        drop_cur = _res_float("ink_dropout", 0.06)
         resolved["ink_dropout"] = round(float(min(drop_cur, 0.08)), 4)
-        op_cur = float(resolved.get("stroke_opacity", st.get("stroke_opacity", 0.98)))
+        op_cur = _res_float("stroke_opacity", 0.98)
         resolved["stroke_opacity"] = round(float(max(op_cur, 0.98)), 4)
 
         # Round 25A/26/35 (Historical-ONLY): crisper nib-edge contrast (0.38-0.58) + tighter feathering
         # (0.025-0.065 -> lifts edge_acutance_95_50 & pushes micro_physics < 0.80!) + sparser quill hooks.
-        ec_cur = float(resolved.get("edge_crispness", st.get("edge_crispness", 0.0)))
+        ec_cur = _res_float("edge_crispness", 0.0)
         resolved["edge_crispness"] = round(float(np.clip(ec_cur if 0.38 <= ec_cur <= 0.58 else (0.38 + 0.20 * _u01("r35_ec", name, raw_era)), 0.38, 0.58)), 4)
         feath_floor = 0.030 if impl in ("quill", "fountain_pen", "felt_tip") else 0.025
-        feath_cur = float(resolved.get("ink_feather", st.get("ink_feather", 0.0)))
+        feath_cur = _res_float("ink_feather", 0.0)
         if feath_cur <= 0.55:
             resolved["ink_feather"] = round(float(np.clip(max(feath_cur, feath_floor), 0.025, 0.065)), 4)
         if resolved.get("quill_terminal_hook") is None and st.get("quill_terminal_hook") is None:
@@ -2523,17 +2605,17 @@ def resolve_page_and_expressive_profile(
             )
 
         # Richer isotropic cotton-rag paper-fiber contrast (lifts bg_lum_iqr & masks horizontal staff periodicity)
-        pg_cur = float(resolved.get("paper_grain", st.get("paper_grain", 0.06)))
+        pg_cur = _res_float("paper_grain", 0.06)
         if pg_cur < 0.095:
             resolved["paper_grain"] = round(float(0.095 + 0.040 * _u01("r6_pg", name, raw_era)), 4)
         pt_eff = str(resolved.get("paper_type") or st.get("paper_type") or "").strip().lower()
         if pt_eff not in ("bright_white", "spiral_notebook"):
-            pm_cur = float(resolved.get("paper_mottle", st.get("paper_mottle", 0.08)))
+            pm_cur = _res_float("paper_mottle", 0.08)
             if pm_cur < 0.15:
                 resolved["paper_mottle"] = round(float(0.15 + 0.06 * _u01("r6_pm", name, raw_era)), 4)
             # Subtle archival verso bleed-through patina on 18c-19c sheets (Round 31: [0.10, 0.16] softens inter-system troughs)
             if not clean_paper and era in ("renaissance", "baroque", "classical", "romantic"):
-                bt_cur = float(resolved.get("bleed_through", st.get("bleed_through", 0.0)))
+                bt_cur = _res_float("bleed_through", 0.0)
                 if bt_cur < 0.10:
                     resolved["bleed_through"] = round(float(0.10 + 0.06 * _u01("r31_bt", name, raw_era)), 4)
 
@@ -2557,7 +2639,7 @@ def resolve_page_and_expressive_profile(
 
         # Organic multi-bar strip cadence (Tier-3 SystemStripCNN: width jitter, end-of-line cram, stem/phrase variance,
         # & subtle non-periodic intra-page system-to-system slant drift — Historical-ONLY; NO periodic ink_dip sawtooth!).
-        bwv_cur = float(resolved.get("bar_width_var", st.get("bar_width_var", 0.12)))
+        bwv_cur = _res_float("bar_width_var", 0.12)
         if bwv_cur > 0.0 and (bwv_cur < 0.11 or bwv_cur > 0.21):
             resolved["bar_width_var"] = round(float(0.11 + 0.09 * _u01("r36_bwv", name, raw_era)), 4)
         if resolved.get("sys_cram_strength") is None and st.get("sys_cram_strength") is None:
@@ -2567,16 +2649,16 @@ def resolve_page_and_expressive_profile(
         # Round 14A (Historical-ONLY): hand-drawn ledger-line & accidental placement micro-jitter
         if resolved.get("ledger_jitter_strength") is None and st.get("ledger_jitter_strength") is None:
             resolved["ledger_jitter_strength"] = round(float(0.55 + 0.35 * _u01("r14_lj", name, raw_era)), 4)
-        axj_cur = float(resolved.get("accidental_x_jitter_sp", st.get("accidental_x_jitter_sp", 0.0)) or 0.0)
+        axj_cur = _res_float("accidental_x_jitter_sp", 0.0)
         if axj_cur < 0.14:
             resolved["accidental_x_jitter_sp"] = round(float(0.14 + 0.10 * _u01("r14_axj", name, raw_era)), 4)
         # Round 15A/16 (Historical-ONLY): span-proportional organic hand-drawn beam bow/arc (<=1.85 px)
         if resolved.get("beam_curve_px") is None and st.get("beam_curve_px") is None:
             resolved["beam_curve_px"] = round(float(0.75 + 1.10 * _u01("r16_bc", name, raw_era)), 4)
-        slj_cur = float(resolved.get("stem_len_jitter_frac", st.get("stem_len_jitter_frac", 0.05)))
+        slj_cur = _res_float("stem_len_jitter_frac", 0.05)
         resolved["stem_len_jitter_frac"] = round(float(np.clip(max(slj_cur, 0.10 + 0.09 * _u01("r4_slj", name, raw_era)), 0.10, 0.24)), 4)
-        resolved["phrase_arc_mod"] = round(float(np.clip(max(float(resolved.get("phrase_arc_mod", 0.12)), 0.15 + 0.14 * _u01("r4_parc", name, raw_era)), 0.14, 0.34)), 4)
-        resolved["downbeat_weight_boost"] = round(float(np.clip(max(float(resolved.get("downbeat_weight_boost", 0.08)), 0.11 + 0.14 * _u01("r4_dwb", name, raw_era)), 0.10, 0.30)), 4)
+        resolved["phrase_arc_mod"] = round(float(np.clip(max(_res_float("phrase_arc_mod", 0.12), 0.15 + 0.14 * _u01("r4_parc", name, raw_era)), 0.14, 0.34)), 4)
+        resolved["downbeat_weight_boost"] = round(float(np.clip(max(_res_float("downbeat_weight_boost", 0.08), 0.11 + 0.14 * _u01("r4_dwb", name, raw_era)), 0.10, 0.30)), 4)
 
         # Full-page vertical fill on pre-ruled manuscript paper (non-GT blank staves below short scores)
         bp_cur = resolved.get("blank_prerule_prob", st.get("blank_prerule_prob"))
@@ -2608,9 +2690,10 @@ def resolve_page_and_expressive_profile(
             clean_paper=clean_paper,
         )
     if dense_landscape or bool(st.get("dense_landscape", False)):
+        _target_staves = st.get("target_staves_per_page")
         resolved = apply_dense_landscape_profile(
             resolved,
-            target_staves=int(st.get("target_staves_per_page", 12)),
+            target_staves=int(_target_staves if _target_staves is not None else 12),
             scanner_margin_frac=scanner_margin_frac if scanner_margin_frac is not None else st.get("scanner_margin_frac"),
             clean_paper=clean_paper,
         )

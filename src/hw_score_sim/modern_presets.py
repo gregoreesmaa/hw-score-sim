@@ -33,7 +33,12 @@ from typing import Any, Dict, Mapping, Optional, Tuple, Union
 import numpy as np
 
 from .renderer import render_score_handwritten
-from .styles import get_style
+from .styles import (
+    DEFAULT_TEXT_STYLE_KNOBS,
+    apply_default_text_style_knobs,
+    get_style,
+    sample_text_legibility_tier,
+)
 
 MODERN_PRESET_NAMES: Tuple[str, ...] = (
     "modern_pencil_hb",
@@ -107,6 +112,8 @@ _MODERN_STATIONERY_BASE: Dict[str, Any] = {
     "iron_gall_corrosion_prob": 0.0,
     "whiteout_pasteover_prob": 0.0,
     "l3_script_style": "auto",
+    "chord_font_style": "auto",
+    **DEFAULT_TEXT_STYLE_KNOBS,
     "use_bspline_staff_prob": 0.0,
     "staff_bspline_knots": 5,
     "staff_bspline_amp_sp": 0.38,
@@ -314,6 +321,7 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "measure_numbers_prob": 0.30,
         "measure_number_style": "boxed",
         "l3_script_style": "all_caps_copyist",
+        "chord_font_style": "jazz",
     },
     "modern_rehearsal_annotated": {
         **_MODERN_STATIONERY_BASE,
@@ -530,6 +538,7 @@ _MODERN_NOTEHEAD_ARCHETYPES: Tuple[str, ...] = (
 def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) -> Dict[str, Any]:
     """Apply realistic, preset-bounded per-page variation (v0.10.9 de-collapsed)."""
     out = copy.deepcopy(spec)
+    apply_default_text_style_knobs(out)
     # Broad handwriting & continuous scribe-DNA jitter (VARIANCE.md v4 §3.2)
     out["slant_deg"] = round(float(np.clip(0.25 * out["slant_deg"] + rng.uniform(-24.0, 26.0), -22.0, 26.0)), 2)
     out["stroke_scale"] = round(float(np.clip(out["stroke_scale"] * rng.uniform(0.78, 1.42), 0.68, 1.65)), 3)
@@ -615,6 +624,7 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
     elif name == "modern_fineliner_jazz":
         out["notehead_archetype"] = str(rng.choice(["slash", "slash", "heavy_wedge", "oval", "compact"]))
         out["l3_script_style"] = "all_caps_copyist"
+        out["chord_font_style"] = "jazz"
         v = float(rng.uniform(0.085, 0.295))
         warm_t = float(rng.uniform(-0.016, 0.030))
         out["ink_rgb"] = (
@@ -713,6 +723,8 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
             out["ink_rgb"] = (round(lv, 4), round(lv, 4), round(min(0.98, lv + 0.02), 4))
             sg = float(rng.uniform(0.42, 0.54))
             out["staff_ink_rgb"] = (round(sg, 4), round(sg, 4), round(min(0.58, sg + 0.02), 4))
+        if str(out.get("text_legibility_tier") or "auto").strip().lower() in ("", "auto"):
+            out["text_legibility_tier"] = sample_text_legibility_tier(out, rng)
         return out
 
     # Zero decorative non-GT text overlays by default (§5.2)
@@ -844,6 +856,8 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         out["scanner_border_mode"] = "none"
         out["scanner_margin_frac"] = 0.0
 
+    if str(out.get("text_legibility_tier") or "auto").strip().lower() in ("", "auto"):
+        out["text_legibility_tier"] = sample_text_legibility_tier(out, rng)
     return out
 
 
@@ -905,6 +919,7 @@ def _jitter_jazz_leadsheet(
 ) -> Dict[str, Any]:
     """Apply deterministic 1950s-2020s Real-Book felt-tip & paper variation."""
     out = copy.deepcopy(spec)
+    apply_default_text_style_knobs(out)
     out["slant_deg"] = round(float(np.clip(rng.uniform(3.0, 14.0), -8.0, 18.0)), 2)
     out["stroke_scale"] = round(float(rng.uniform(1.24, 1.52)), 3)
     out["nib_angle_deg"] = round(float(rng.uniform(36.0, 48.0)), 2)
@@ -916,7 +931,7 @@ def _jitter_jazz_leadsheet(
     out["ink_feather"] = round(float(rng.uniform(0.08, 0.22)), 3)
     out["notehead_archetype"] = str(
         rng.choice(
-            ["standard", "standard", "oval_calligraphic", "oval_calligraphic", "slash", "slash", "chevron_wedge"],
+            ["oval", "compact", "broad_nib_lozenge", "teardrop", "slash", "slash", "chevron_wedge"],
         )
     )
     out["notehead_angle_deg"] = round(float(rng.uniform(-44.0, -32.0)), 2)
@@ -982,6 +997,8 @@ def _jitter_jazz_leadsheet(
 
     if float(rng.random()) < 0.28:
         out["paper_binding_mode"] = str(rng.choice(["wire_spiral_left", "wire_spiral_top", "three_hole_punch"]))
+    if str(out.get("text_legibility_tier") or "auto").strip().lower() in ("", "auto"):
+        out["text_legibility_tier"] = sample_text_legibility_tier(out, rng)
     return out
 
 

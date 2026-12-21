@@ -16,6 +16,7 @@ import copy
 import gc
 import hashlib
 import json
+import math
 import os
 import tempfile
 import unicodedata
@@ -1151,6 +1152,7 @@ def render_sample(
         meta["context_g5"] = raw_gt["context_g5"]
     if "m10_distractors" in raw_gt:
         meta["m10_distractors"] = list(raw_gt["m10_distractors"])
+    meta["prose_boxes"] = _normalize_prose_boxes(raw_gt.get("prose_boxes", []))
     meta["spatial_v6"] = build_spatial_v6(meta, effective_style)
     meta["phys_v7"] = build_phys_v7(meta, effective_style)
     meta["micro_v6"] = build_micro_v6(meta, effective_style)
@@ -1201,6 +1203,132 @@ def _unwrap_meta(meta_or_sample: Union[Dict[str, Any], RenderSample]) -> Dict[st
     raise TypeError(
         f"Expected RenderSample or metadata dict, got {type(meta_or_sample).__name__}"
     )
+
+
+_PROSE_BOX_OPTIONAL_KEYS: Tuple[str, ...] = (
+    "sys_idx",
+    "measure_idx",
+    "part_index",
+    "verse",
+)
+
+
+def _normalize_prose_boxes(raw_boxes: Any) -> List[Dict[str, Any]]:
+    """Normalize raw ``prose_boxes`` entries while preserving required and optional metadata."""
+    if not raw_boxes or not isinstance(raw_boxes, Sequence) or isinstance(raw_boxes, (str, bytes)):
+        return []
+    out: List[Dict[str, Any]] = []
+    for box in raw_boxes:
+        if not isinstance(box, dict):
+            continue
+        try:
+            x0 = float(box["x0"])
+            y0 = float(box["y0"])
+            x1 = float(box["x1"])
+            y1 = float(box["y1"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+            continue
+        if x1 <= x0 or y1 <= y0:
+            continue
+        try:
+            orient = float(box.get("orientation_deg", 0.0) or 0.0)
+            if not math.isfinite(orient):
+                orient = 0.0
+        except (TypeError, ValueError):
+            orient = 0.0
+        text_val = _nfc(box["text"]) if box.get("text") is not None else ""
+        class_val = _nfc(box.get("class_name") or "")
+        if not text_val.strip() or not class_val.strip():
+            continue
+        rec: Dict[str, Any] = {
+            "text": text_val,
+            "class_name": class_val,
+            "x0": float(x0),
+            "y0": float(y0),
+            "x1": float(x1),
+            "y1": float(y1),
+            "orientation_deg": float(orient),
+        }
+        for opt_k in _PROSE_BOX_OPTIONAL_KEYS:
+            if opt_k in box and box[opt_k] is not None:
+                rec[opt_k] = _json_safe(box[opt_k])
+        out.append(rec)
+    return out
+
+
+def export_text_ocr_gt(
+    raw_gt: Union[Dict[str, Any], RenderSample, Sequence[Dict[str, Any]]],
+    page_w: Optional[Union[int, float]] = None,
+    page_h: Optional[Union[int, float]] = None,
+) -> List[Dict[str, Any]]:
+    """Export normalized ``[x0/W, y0/H, x1/W, y1/H]`` and pixel bbox records from ``prose_boxes``.
+
+    Accepts a raw renderer GT dict, ``RenderSample`` (or ``sample.meta``), or sequence of
+    prose box dicts, returning records ready for OCR crop fine-tuning and ``ProseLayoutHead`` training.
+    """
+    if isinstance(raw_gt, RenderSample):
+        source_meta = raw_gt.meta
+        raw_boxes = source_meta.get("prose_boxes", [])
+    elif isinstance(raw_gt, dict):
+        source_meta = raw_gt
+        raw_boxes = raw_gt.get("prose_boxes", [])
+    elif isinstance(raw_gt, Sequence) and not isinstance(raw_gt, (str, bytes)):
+        source_meta = {}
+        raw_boxes = raw_gt
+    else:
+        raise TypeError(
+            f"Expected dict, RenderSample, or prose_boxes sequence, got {type(raw_gt).__name__}"
+        )
+
+    eff_w = source_meta.get("page_w") if page_w is None else page_w
+    eff_h = source_meta.get("page_h") if page_h is None else page_h
+    if eff_w is None or eff_h is None:
+        raise ValueError("page_w and page_h must be provided when not present on raw_gt")
+    w_px = float(eff_w)
+    h_px = float(eff_h)
+    if not (math.isfinite(w_px) and math.isfinite(h_px)) or w_px <= 0.0 or h_px <= 0.0:
+        raise ValueError(f"page_w and page_h must be finite and positive, got ({eff_w}, {eff_h})")
+
+    records: List[Dict[str, Any]] = []
+    for box in _normalize_prose_boxes(raw_boxes):
+        if not str(box.get("text") or "").strip() or not str(box.get("class_name") or "").strip():
+            continue
+        cx0 = _clamp(box["x0"], 0.0, w_px)
+        cy0 = _clamp(box["y0"], 0.0, h_px)
+        cx1 = _clamp(box["x1"], 0.0, w_px)
+        cy1 = _clamp(box["y1"], 0.0, h_px)
+        if cx1 <= cx0 or cy1 <= cy0:
+            continue
+        px0 = round(cx0, 2)
+        py0 = round(cy0, 2)
+        px1 = round(cx1, 2)
+        py1 = round(cy1, 2)
+        if px1 <= px0 or py1 <= py0:
+            continue
+        nx0 = round(cx0 / w_px, 6)
+        ny0 = round(cy0 / h_px, 6)
+        nx1 = round(cx1 / w_px, 6)
+        ny1 = round(cy1 / h_px, 6)
+        if nx1 <= nx0 or ny1 <= ny0:
+            continue
+        rec: Dict[str, Any] = {
+            "text": box["text"],
+            "class_name": box["class_name"],
+            "x0": px0,
+            "y0": py0,
+            "x1": px1,
+            "y1": py1,
+            "bbox_px": [px0, py0, px1, py1],
+            "bbox_norm": [nx0, ny0, nx1, ny1],
+            "orientation_deg": round(float(box["orientation_deg"]), 2),
+        }
+        for opt_k in _PROSE_BOX_OPTIONAL_KEYS:
+            if opt_k in box:
+                rec[opt_k] = box[opt_k]
+        records.append(rec)
+    return records
 
 
 def to_coco_annotations(

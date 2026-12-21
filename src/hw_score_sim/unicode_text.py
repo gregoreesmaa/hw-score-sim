@@ -17,16 +17,18 @@ Provides:
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import struct
 import sys
 import unicodedata
+from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, features
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, features
 
 from .stroke_engine import _normalize_rgb
 
@@ -45,6 +47,10 @@ def normalize_nfc(text: str) -> str:
 def detect_script(ch: str) -> str:
     """Classify a single Unicode character into a rendering script bucket."""
     if not ch:
+        return "latin"
+    # Musical chord/text symbols handled natively in Latin/chord runs (checked BEFORE
+    # Greek 0x0370..0x03FF so U+0394 'Δ' in "CΔ7" is not dead code or fragmented).
+    if ch in ("Δ", "∆", "♭", "♯", "♮", "°", "ø", "©"):
         return "latin"
     cp = ord(ch)
     if cp < 0x0250:
@@ -86,9 +92,6 @@ def detect_script(ch: str) -> str:
         or (0x20000 <= cp <= 0x2A6DF)
     ):
         return "cjk_zh"
-    # Musical symbols / misc symbols handled by _STROKE_FONT (Δ, ø, °)
-    if ch in ("Δ", "ø", "°"):
-        return "latin"
     return "other_non_latin"
 
 
@@ -160,7 +163,9 @@ def segment_text_runs(text: str) -> List[Tuple[str, str]]:
 _CMAP_CACHE: Dict[Tuple[str, int], FrozenSet[int]] = {}
 _FONT_INDEX_CACHE: Dict[Tuple[bool, str], Dict[str, str]] = {}
 _JAZZ_FONT_INDEX_CACHE: Dict[Tuple[bool, str, str], Dict[str, str]] = {}
-_PIL_FONT_CACHE: Dict[Tuple[str, int, int], ImageFont.FreeTypeFont] = {}
+_HANDWRITING_REGISTRY_CACHE: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
+_PIL_FONT_CACHE_MAX: int = 512
+_PIL_FONT_CACHE: OrderedDict[Tuple[str, int, int], ImageFont.FreeTypeFont] = OrderedDict()
 _HAS_RAQM: Optional[bool] = None
 
 DEFAULT_OFL_MUSIC_FONTS_ENV: str = "HW_SCORE_SIM_OFL_FONTS_DIR"
@@ -208,27 +213,45 @@ def is_strict_open_fonts(strict_open_fonts: Optional[bool] = None) -> bool:
 
 
 def _bundled_open_font_dirs() -> List[Path]:
-    """Return bundled SIL OFL 1.1 font directory and optional ``os.pathsep``-separated override dirs."""
+    """Return bundled SIL OFL 1.1 font directories and optional ``os.pathsep``-separated override dirs.
+
+    Includes ``HWSIM_OPEN_FONTS_DIR``, ``fonts_ofl/``, ``fonts_ofl_handwriting/``, and
+    optional ``fonts_ofl_music/handwriting_text/`` when present.
+    """
     dirs: List[Path] = []
     seen: set[Path] = set()
+
+    def _add_dir(p: Path) -> None:
+        if p.is_dir():
+            try:
+                res = p.resolve()
+            except Exception:
+                return
+            if res not in seen:
+                seen.add(res)
+                dirs.append(p)
+
     env_dir = os.environ.get("HWSIM_OPEN_FONTS_DIR", "").strip()
     if env_dir:
         for raw_part in env_dir.split(os.pathsep):
             part = raw_part.strip()
-            if not part:
-                continue
-            p = Path(part)
-            if p.is_dir():
-                res = p.resolve()
-                if res not in seen:
-                    seen.add(res)
-                    dirs.append(p)
-    bundled = Path(__file__).resolve().parent / "fonts_ofl"
-    if bundled.is_dir():
-        res = bundled.resolve()
-        if res not in seen:
-            seen.add(res)
-            dirs.append(bundled)
+            if part:
+                _add_dir(Path(part))
+
+    pkg_dir = Path(__file__).resolve().parent
+    # Keep fonts_ofl/ before fonts_ofl_handwriting/ so existing core OFL mappings remain primary.
+    _add_dir(pkg_dir / "fonts_ofl")
+    _add_dir(pkg_dir / "fonts_ofl_handwriting")
+
+    env_ofl = os.environ.get(DEFAULT_OFL_MUSIC_FONTS_ENV, "").strip()
+    if env_ofl:
+        for raw_part in env_ofl.split(os.pathsep):
+            part = raw_part.strip()
+            if part:
+                _add_dir(Path(part) / "handwriting_text")
+    else:
+        for cand in _DEFAULT_OFL_MUSIC_DISCOVERY_DIRS:
+            _add_dir(cand / "handwriting_text")
     return dirs
 
 
@@ -272,8 +295,14 @@ def is_open_font_path(font_path: str | Path) -> bool:
     low_name = p.name.lower()
     if low_name in _PROPRIETARY_OS_FONT_NAMES:
         return False
+    norm = str(p).replace("\\", "/").lower()
+    if "/windows/fonts/" in norm or "/system/library/fonts/" in norm or "/library/fonts/" in norm:
+        return False
     try:
         resolved = p.resolve()
+        res_norm = str(resolved).replace("\\", "/").lower()
+        if "/windows/fonts/" in res_norm or "/system/library/fonts/" in res_norm or "/library/fonts/" in res_norm:
+            return False
         for open_dir in _bundled_open_font_dirs():
             if resolved.is_relative_to(open_dir.resolve()):
                 return True
@@ -284,9 +313,6 @@ def is_open_font_path(font_path: str | Path) -> bool:
         pass
     if any(hint in low_name for hint in _OPEN_FONT_NAME_HINTS):
         return True
-    norm = str(p).replace("\\", "/").lower()
-    if "/windows/fonts/" in norm or "/system/library/fonts/" in norm or "/library/fonts/" in norm:
-        return False
     return False
 
 
@@ -912,16 +938,541 @@ def resolve_jazz_font_for_text(
 
 
 def _load_pil_font(font_path: str, font_index: int, px_size: int) -> Optional[ImageFont.FreeTypeFont]:
-    key = (font_path, int(font_index), int(px_size))
+    eff_px = max(6, int(px_size))
+    key = (font_path, int(font_index), eff_px)
     cached = _PIL_FONT_CACHE.get(key)
     if cached is not None:
+        _PIL_FONT_CACHE.move_to_end(key)
         return cached
     try:
-        font = ImageFont.truetype(font_path, size=max(6, int(px_size)), index=int(font_index))
+        font = ImageFont.truetype(font_path, size=eff_px, index=int(font_index))
         _PIL_FONT_CACHE[key] = font
+        _PIL_FONT_CACHE.move_to_end(key)
+        while len(_PIL_FONT_CACHE) > _PIL_FONT_CACHE_MAX:
+            _PIL_FONT_CACHE.popitem(last=False)
         return font
     except Exception:
         return None
+
+
+def font_covers_text(
+    font_path: str | Path,
+    text: str,
+    font_index: int = 0,
+) -> bool:
+    """Return True iff the SFNT ``cmap`` of ``font_path`` covers every non-whitespace char in ``text``."""
+    if not font_path:
+        return False
+    cmap = read_sfnt_cmap(font_path, font_index)
+    if not cmap:
+        return False
+    nfc = normalize_nfc(text)
+    req = [ord(c) for c in nfc if not c.isspace()]
+    if not req:
+        return True
+    if all(cp in cmap for cp in req):
+        return True
+    raw_req = [ord(c) for c in text if not c.isspace()]
+    return bool(raw_req) and all(cp in cmap for cp in raw_req)
+
+
+# ---------------------------------------------------------------------------
+# Bundled handwriting font pack discovery, manifest, & zero-tofu resolver
+# ---------------------------------------------------------------------------
+
+HANDWRITING_TIERS: Tuple[str, ...] = (
+    "legible",
+    "cursive",
+    "scrawled",
+    "jazz_copyist",
+    "historical_cursive",
+)
+LEGIBILITY_TIERS: Tuple[str, ...] = ("legible", "cursive", "scrawled")
+
+_TIER_ALIASES: Dict[str, str] = {
+    "legible": "legible",
+    "neat": "legible",
+    "clear": "legible",
+    "high": "legible",
+    "print": "legible",
+    "cursive": "cursive",
+    "hurried": "cursive",
+    "flowing": "cursive",
+    "medium": "cursive",
+    "scrawled": "scrawled",
+    "scrawl": "scrawled",
+    "messy": "scrawled",
+    "illegible": "scrawled",
+    "almost_illegible": "scrawled",
+    "fast": "scrawled",
+    "low": "scrawled",
+    "jazz_copyist": "jazz_copyist",
+    "jazz": "jazz_copyist",
+    "copyist": "jazz_copyist",
+    "historical_cursive": "historical_cursive",
+    "historical": "historical_cursive",
+    "kurrent": "historical_cursive",
+    "archival": "historical_cursive",
+    "calligraphic": "historical_cursive",
+}
+
+_FORBIDDEN_LICENSES: FrozenSet[str] = frozenset({
+    "gpl", "agpl", "lgpl", "proprietary", "commercial-only", "forbidden", "unknown-proprietary",
+    "cc-by-nc", "non-commercial", "all rights reserved",
+})
+
+# Non-Latin / serif / SMuFL-only fonts kept in the fallback pool rather than primary Latin handwriting.
+_NON_PRIMARY_HANDWRITING_BASENAMES: FrozenSet[str] = frozenset({
+    "gfsdidot-regular.ttf",
+    "gentiumplus-regular.ttf",
+    "zenkurenaido-regular.ttf",
+    "mashanzheng-regular.ttf",
+    "nanumpenscript-regular.ttf",
+    "davidlibre-regular.ttf",
+    "arefruqaa-regular.ttf",
+    "amiri-regular.ttf",
+    "notomusic-regular.ttf",
+    "bravura.otf",
+    "bravuratext.otf",
+    "leland.otf",
+    "lelandtext.otf",
+    "gootville.otf",
+    "gootvilletext.otf",
+    "eugene.otf",
+    "eugenetext.otf",
+    "leipzig.otf",
+    "leipzig.ttf",
+    "gutenberg1939-20.otf",
+    "improviso-20.otf",
+    "sebastian.otf",
+    "sebastiantext.otf",
+    "petaluma.otf",
+    "petalumatext.otf",
+    "musejazz.otf",
+})
+
+_KNOWN_HANDWRITING_FONT_META: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
+    "kalam-regular.ttf": (("legible", "jazz_copyist"), ("prose", "lyric", "tempo", "expression", "chord")),
+    "patrickhand-regular.ttf": (("legible", "jazz_copyist"), ("prose", "lyric", "tempo", "expression", "chord")),
+    "indieflower-regular.ttf": (("legible",), ("prose", "lyric", "expression")),
+    "neucha-regular.ttf": (("legible",), ("prose", "lyric", "tempo", "title")),
+    "amaticsc-regular.ttf": (("legible", "jazz_copyist"), ("title", "chord", "tempo", "prose")),
+    "caveat-regular.ttf": (("cursive", "historical_cursive"), ("prose", "lyric", "tempo", "expression")),
+    "dancingscript-regular.ttf": (("cursive", "historical_cursive"), ("prose", "lyric", "tempo", "title")),
+    "marckscript-regular.ttf": (("cursive", "historical_cursive"), ("prose", "lyric", "expression")),
+    "reeniebeanie-regular.ttf": (("scrawled",), ("prose", "lyric", "expression", "tempo")),
+    "architectsdaughter-regular.ttf": (("legible", "jazz_copyist"), ("prose", "chord", "tempo", "lyric")),
+    "playpensans[wght].ttf": (("legible", "jazz_copyist"), ("prose", "chord", "lyric", "tempo")),
+    "shortstack-regular.ttf": (("legible", "jazz_copyist"), ("prose", "chord", "lyric")),
+    "shantellsans[bnce,infm,spac,wght].ttf": (("legible", "cursive", "jazz_copyist"), ("prose", "lyric", "chord")),
+    "shantellsans-italic[bnce,infm,spac,wght].ttf": (("cursive", "jazz_copyist"), ("prose", "expression", "tempo")),
+    "permanentmarker-regular.ttf": (("scrawled", "jazz_copyist"), ("title", "chord", "prose")),
+    "fondamento-regular.ttf": (("historical_cursive", "legible"), ("title", "tempo", "prose")),
+    "fondamento-italic.ttf": (("historical_cursive", "cursive"), ("expression", "tempo", "prose")),
+    "herrvonmuellerhoff-regular.ttf": (("scrawled", "historical_cursive"), ("prose", "expression", "lyric")),
+    "tangerine-regular.ttf": (("cursive", "historical_cursive"), ("prose", "expression", "title")),
+    "tangerine-bold.ttf": (("cursive", "historical_cursive"), ("title", "tempo", "prose")),
+    "petalumascript.otf": (("jazz_copyist", "legible"), ("chord", "tempo", "prose")),
+    "musejazztext.otf": (("jazz_copyist", "legible"), ("chord", "tempo", "prose")),
+    "goldenage.otf": (("jazz_copyist", "legible"), ("chord", "tempo", "prose")),
+}
+
+_TIER_NAME_HINTS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    ("scrawled", (
+        "reenie", "herrvon", "nothingyoucoulddo", "waitingforthesunrise", "lacquer",
+        "rocksalt", "cedarville", "homemadeapple", "overtherainbow", "coveredbyyourgrace",
+        "zeyada", "shadowsintolight", "gloriahallelujah", "swanky", "permanentmarker",
+        "justanotherhand", "justmeagaindownhere", "dawningofanewday", "kristi",
+        "sacramento", "meddon", "stalemate", "monsieurladoulaise", "mrsaintdelafield",
+        "pinyon", "alexbrush", "ruthie", "scrawl", "scribble", "messy", "scratch",
+        "sketch", "rush", "league", "lovedbytheking", "thegirlnextdoor", "craftygirls",
+        "annieuseyourtelescope", "giveyouglory", "schoolbell", "swankyandmoomoo",
+    )),
+    ("historical_cursive", (
+        "fondamento", "herrvon", "unifraktur", "fraktur", "chancery", "kurrent",
+        "tangerine", "dancing", "marck", "italianno", "pinyon", "alexbrush",
+        "monsieur", "mrsaint", "ruthie", "petitformal", "rochester", "almendra",
+        "felipa", "euphoriascript", "engagement", "greatvibes", "parisienne",
+    )),
+    ("cursive", (
+        "script", "cursive", "caveat", "dancing", "marck", "shantell", "italic",
+        "handlee", "satisfy", "courgette", "kaushan", "pacifico", "greatvibes",
+        "parisienne", "allura", "yellowtail", "cookie", "badscript", "bilbo",
+        "calligraffitti", "italianno", "molle", "niconne", "norican", "playball",
+        "qwigley", "rochester", "rougescript", "sofia", "yesteryear", "delius",
+        "dekko", "mali", "sriracha", "kalam",
+    )),
+    ("jazz_copyist", (
+        "petaluma", "musejazz", "goldenage", "permanentmarker", "architects",
+        "playpen", "shantell", "shortstack", "amatic", "patrickhand", "copyist", "jazz",
+    )),
+    ("legible", (
+        "patrick", "indie", "neucha", "architects", "playpen", "shortstack",
+        "kalam", "comic", "amatic", "pangolin", "chilanka", "mansalva", "gaegu",
+        "hiMelody", "solitreo", "bellota", "balsamiq",
+    )),
+)
+
+# Priority fallback fonts when a rare glyph (♭/♯/♮/Δ/∆/©/š/ž/ł/ą/ę/ß) is missing from primary font.
+_GLYPH_FALLBACK_BASENAMES: Tuple[str, ...] = (
+    "caveat-regular.ttf",
+    "kalam-regular.ttf",
+    "dancingscript-regular.ttf",
+    "patrickhand-regular.ttf",
+    "shantellsans[bnce,infm,spac,wght].ttf",
+    "playpensans[wght].ttf",
+    "reeniebeanie-regular.ttf",
+    "amaticsc-regular.ttf",
+    "musejazztext.otf",
+    "petalumascript.otf",
+    "goldenage.otf",
+    "gfsdidot-regular.ttf",
+    "gentiumplus-regular.ttf",
+    "notomusic-regular.ttf",
+    "bravuratext.otf",
+    "sebastiantext.otf",
+    "zenkurenaido-regular.ttf",
+)
+
+
+def _normalize_tiers_from_meta(meta: Dict[str, Any]) -> Tuple[str, ...]:
+    raw_vals: List[str] = []
+    for key in ("tiers", "tier", "legibility_tier", "legibility", "style_tier", "tags"):
+        val = meta.get(key)
+        if isinstance(val, str):
+            raw_vals.extend(p.strip().lower() for p in val.split(",") if p.strip())
+        elif isinstance(val, (list, tuple, set)):
+            for item in val:
+                if isinstance(item, str) and item.strip():
+                    raw_vals.append(item.strip().lower())
+    out: List[str] = []
+    for rv in raw_vals:
+        mapped = _TIER_ALIASES.get(rv)
+        if mapped and mapped not in out:
+            out.append(mapped)
+    return tuple(out)
+
+
+def _infer_tiers_from_filename(low_name: str) -> Tuple[str, ...]:
+    known = _KNOWN_HANDWRITING_FONT_META.get(low_name)
+    if known is not None:
+        return known[0]
+    matched: List[str] = []
+    for tier_name, hints in _TIER_NAME_HINTS:
+        if any(h.lower() in low_name for h in hints):
+            if tier_name not in matched:
+                matched.append(tier_name)
+    if matched:
+        return tuple(matched)
+    # Deterministic spread across all 3 legibility tiers for unmanifested handwriting packs
+    digest = hashlib.sha256(f"hw_tier_infer:{low_name}".encode("utf-8")).digest()
+    bucket = int.from_bytes(digest[:4], "big") % 10
+    if bucket < 4:
+        return ("legible",)
+    if bucket < 8:
+        return ("cursive",)
+    return ("scrawled",)
+
+
+def _load_handwriting_manifest_map(font_dirs: Sequence[Path]) -> Tuple[Dict[str, Dict[str, Any]], Tuple[Tuple[str, float], ...]]:
+    manifest_by_path: Dict[str, Dict[str, Any]] = {}
+    mtimes: List[Tuple[str, float]] = []
+    for fdir in font_dirs:
+        for mname in ("FONT_MANIFEST.json", "MANIFEST.json"):
+            mpath = fdir / mname
+            if not mpath.is_file():
+                continue
+            try:
+                mtimes.append((str(mpath.resolve()), float(mpath.stat().st_mtime)))
+                raw = json.loads(mpath.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            entries: List[Tuple[Optional[str], Dict[str, Any]]] = []
+            if isinstance(raw, dict) and isinstance(raw.get("fonts"), list):
+                for item in raw["fonts"]:
+                    if isinstance(item, dict):
+                        entries.append((None, item))
+            elif isinstance(raw, list):
+                for item in raw:
+                    if isinstance(item, dict):
+                        entries.append((None, item))
+            elif isinstance(raw, dict):
+                for k, v in raw.items():
+                    if isinstance(v, dict):
+                        entries.append((str(k), v))
+            for key_name, item in entries:
+                cand_rel = (
+                    item.get("filename")
+                    or item.get("file")
+                    or item.get("path")
+                    or item.get("rel_path")
+                    or key_name
+                )
+                resolved_p: Optional[Path] = None
+                if cand_rel:
+                    p1 = fdir / str(cand_rel)
+                    if p1.is_file():
+                        resolved_p = p1
+                if resolved_p is None and item.get("abs_path"):
+                    p2 = Path(str(item["abs_path"]))
+                    if p2.is_file():
+                        resolved_p = p2
+                if resolved_p is None:
+                    continue
+                try:
+                    norm_key = str(resolved_p.resolve())
+                except Exception:
+                    norm_key = str(resolved_p)
+                manifest_by_path[norm_key] = item
+                manifest_by_path[resolved_p.name.lower()] = item
+    return manifest_by_path, tuple(mtimes)
+
+
+def _get_handwriting_font_registry(*, strict_open_fonts: Optional[bool] = None) -> List[Dict[str, Any]]:
+    """Index all open handwriting fonts across ``fonts_ofl_handwriting/``, ``fonts_ofl/``,
+    ``fonts_ofl_music/handwriting_text/``, jazz text fonts, and ``HWSIM_OPEN_FONTS_DIR``.
+    """
+    strict = is_strict_open_fonts(strict_open_fonts)
+    open_dirs = _bundled_open_font_dirs()
+    jazz_dirs = _jazz_open_font_dirs()
+    scan_dirs: List[Path] = []
+    seen_dirs: set[Path] = set()
+    for d in list(open_dirs) + list(jazz_dirs):
+        try:
+            rd = d.resolve()
+        except Exception:
+            continue
+        if rd not in seen_dirs and d.is_dir():
+            seen_dirs.add(rd)
+            scan_dirs.append(d)
+
+    manifest_map, mtimes = _load_handwriting_manifest_map(scan_dirs)
+    env_open = os.environ.get("HWSIM_OPEN_FONTS_DIR", "").strip()
+    env_ofl = os.environ.get(DEFAULT_OFL_MUSIC_FONTS_ENV, "").strip()
+    cache_key = (strict, env_open, env_ofl, tuple(str(d) for d in scan_dirs), mtimes)
+    cached = _HANDWRITING_REGISTRY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    entries: List[Dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    seen_basenames: set[str] = set()
+    basic_latin_probes = (0x0041, 0x0061, 0x0065)
+
+    for root_dir in scan_dirs:
+        try:
+            for dirpath, dirnames, filenames in os.walk(root_dir):
+                dirnames.sort()
+                for fn in sorted(filenames):
+                    low = fn.lower()
+                    if not low.endswith((".ttf", ".otf")):
+                        continue
+                    if low in _PROPRIETARY_OS_FONT_NAMES:
+                        continue
+                    if low in _NON_PRIMARY_HANDWRITING_BASENAMES:
+                        continue
+                    full_p = Path(dirpath) / fn
+                    try:
+                        res_str = str(full_p.resolve())
+                    except Exception:
+                        res_str = str(full_p)
+                    if res_str in seen_paths or low in seen_basenames:
+                        continue
+                    if strict and not is_open_font_path(full_p):
+                        continue
+
+                    m_meta = manifest_map.get(res_str) or manifest_map.get(low)
+                    lic_str = ""
+                    if m_meta:
+                        lic_str = str(m_meta.get("verified_license") or m_meta.get("license") or "").strip()
+                        lic_low = lic_str.lower()
+                        if strict and lic_low and any(tok in lic_low for tok in _FORBIDDEN_LICENSES):
+                            continue
+                        if m_meta.get("category") == "music" and low not in _KNOWN_HANDWRITING_FONT_META:
+                            continue
+
+                    cmap = read_sfnt_cmap(full_p, 0)
+                    if not all(cp in cmap for cp in basic_latin_probes):
+                        continue
+
+                    known_meta = _KNOWN_HANDWRITING_FONT_META.get(low)
+                    manifest_tiers = _normalize_tiers_from_meta(m_meta) if m_meta else ()
+                    known_tiers = known_meta[0] if known_meta is not None else ()
+                    if manifest_tiers or known_tiers:
+                        merged_tiers: List[str] = list(manifest_tiers)
+                        for kt in known_tiers:
+                            if kt not in merged_tiers:
+                                merged_tiers.append(kt)
+                        tiers = tuple(merged_tiers)
+                    else:
+                        tiers = _infer_tiers_from_filename(low)
+                    roles: Tuple[str, ...] = ("prose", "lyric", "tempo", "expression", "title")
+                    if m_meta and isinstance(m_meta.get("roles"), (list, tuple)):
+                        parsed_roles = tuple(str(r).strip().lower() for r in m_meta["roles"] if str(r).strip())
+                        if parsed_roles:
+                            roles = parsed_roles
+                    elif known_meta is not None:
+                        roles = known_meta[1]
+                    elif "jazz_copyist" in tiers:
+                        roles = ("prose", "chord", "tempo", "lyric", "title")
+
+                    family = (
+                        str(m_meta.get("family")).strip()
+                        if (m_meta and m_meta.get("family"))
+                        else full_p.stem
+                    )
+                    seen_paths.add(res_str)
+                    seen_basenames.add(low)
+                    entries.append({
+                        "path": str(full_p),
+                        "name": full_p.stem,
+                        "basename": low,
+                        "family": family,
+                        "tier": tiers[0],
+                        "tiers": tiers,
+                        "roles": roles,
+                        "license": lic_str or "OFL-1.1",
+                        "source": "manifest" if m_meta else "dynamic_cmap",
+                        "num_codepoints": len(cmap),
+                    })
+        except Exception:
+            continue
+
+    entries.sort(key=lambda e: (e["basename"], e["path"]))
+    _HANDWRITING_REGISTRY_CACHE[cache_key] = entries
+    return entries
+
+
+def list_handwriting_fonts(
+    tier: Optional[str] = None,
+    *,
+    strict_open_fonts: Optional[bool] = None,
+) -> List[Dict[str, Any]]:
+    """Return discovered open handwriting fonts, optionally filtered by legibility/style ``tier``.
+
+    Supported ``tier`` values: ``None`` (all), ``"legible"``, ``"cursive"``,
+    ``"scrawled"``, ``"jazz_copyist"``, ``"historical_cursive"``.
+    """
+    entries = _get_handwriting_font_registry(strict_open_fonts=strict_open_fonts)
+    if tier is None or str(tier).strip().lower() in ("", "all", "auto"):
+        return [dict(e) for e in entries]
+    tier_norm = _TIER_ALIASES.get(str(tier).strip().lower(), str(tier).strip().lower())
+    if tier_norm not in HANDWRITING_TIERS:
+        raise ValueError(f"Unknown handwriting tier {tier!r}; expected one of {HANDWRITING_TIERS}")
+    return [dict(e) for e in entries if tier_norm in e.get("tiers", ())]
+
+
+def _resolve_glyph_fallback_font(
+    ch: str,
+    *,
+    strict_open_fonts: bool,
+    seed: int,
+    exclude_path: str = "",
+) -> Optional[str]:
+    """Find an open font covering a rare glyph ``ch`` (zero tofu)."""
+    cp = ord(ch)
+    hw_entries = _get_handwriting_font_registry(strict_open_fonts=strict_open_fonts)
+    if hw_entries:
+        order_digest = hashlib.sha256(f"hw_fb:{int(seed)}:{cp}".encode("utf-8")).digest()
+        rng = np.random.default_rng(int.from_bytes(order_digest[:8], "big"))
+        idxs = rng.permutation(len(hw_entries))
+        for idx in idxs:
+            p = hw_entries[int(idx)]["path"]
+            if p == exclude_path:
+                continue
+            if cp in read_sfnt_cmap(p, 0):
+                return p
+
+    jazz_idx = get_jazz_font_file_index(strict_open_fonts=strict_open_fonts)
+    for fn in _GLYPH_FALLBACK_BASENAMES:
+        p = jazz_idx.get(fn)
+        if not p or p == exclude_path:
+            continue
+        if strict_open_fonts and not is_open_font_path(p):
+            continue
+        if cp in read_sfnt_cmap(p, 0):
+            return p
+
+    res = resolve_font_for_char(
+        ch,
+        detect_script(ch),
+        strict_open_fonts=strict_open_fonts,
+        seed=seed,
+    )
+    if res is not None and res[0] != exclude_path:
+        return res[0]
+    return None
+
+
+def resolve_handwriting_font(
+    text: str,
+    *,
+    tier: str = "auto",
+    role: str = "prose",
+    seed: int = 0,
+    strict_open_fonts: Optional[bool] = True,
+) -> Optional[Dict[str, Any]]:
+    """Deterministically resolve a handwriting font + per-glyph fallback map for ``text``.
+
+    Primary font selection depends strictly on ``(seed, tier, role)`` — NOT on word
+    spelling — so every word on a page/phrase keeps a consistent handwriting voice.
+    Any rare character missing from the primary font's SFNT ``cmap`` (such as
+    ``♭``, ``♯``, ``♮``, ``∆``, ``©``, ``š``, ``ž``, ``ł``, ``ą``, ``ę``, ``ß``)
+    is mapped in ``fallback_map`` (or handled via built-in calligraphic vector
+    fallback when ``None``), ensuring zero tofu boxes.
+    """
+    tier_raw = str(tier or "auto").strip().lower()
+    if tier_raw == "auto":
+        tier_digest = hashlib.sha256(f"hw_auto_tier:{int(seed)}:{str(role).strip().lower()}".encode("utf-8")).digest()
+        effective_tier = LEGIBILITY_TIERS[int.from_bytes(tier_digest[:8], "big") % len(LEGIBILITY_TIERS)]
+    else:
+        effective_tier = _TIER_ALIASES.get(tier_raw, tier_raw)
+        if effective_tier not in HANDWRITING_TIERS:
+            raise ValueError(f"Unknown handwriting tier {tier!r}; expected 'auto' or one of {HANDWRITING_TIERS}")
+
+    strict = is_strict_open_fonts(strict_open_fonts)
+    role_norm = str(role or "prose").strip().lower()
+    candidates = list_handwriting_fonts(tier=effective_tier, strict_open_fonts=strict)
+    if not candidates:
+        candidates = list_handwriting_fonts(tier=None, strict_open_fonts=strict)
+    if not candidates:
+        return None
+
+    pick_digest = hashlib.sha256(f"hw_primary_font:{int(seed)}:{effective_tier}:{role_norm}".encode("utf-8")).digest()
+    primary = candidates[int.from_bytes(pick_digest[:8], "big") % len(candidates)]
+    primary_path = primary["path"]
+    primary_cmap = read_sfnt_cmap(primary_path, 0)
+
+    nfc = normalize_nfc(text)
+    fallback_map: Dict[str, Optional[str]] = {}
+    for ch in nfc:
+        if ch.isspace() or ch in fallback_map:
+            continue
+        if ord(ch) not in primary_cmap:
+            fallback_map[ch] = _resolve_glyph_fallback_font(
+                ch,
+                strict_open_fonts=strict,
+                seed=seed,
+                exclude_path=primary_path,
+            )
+
+    fb_counts: Dict[str, int] = {}
+    for fb_p in fallback_map.values():
+        if fb_p:
+            fb_counts[fb_p] = fb_counts.get(fb_p, 0) + 1
+    primary_fb = max(fb_counts.items(), key=lambda kv: (kv[1], kv[0]))[0] if fb_counts else None
+
+    return {
+        "font_path": primary_path,
+        "font_index": 0,
+        "tier": effective_tier,
+        "requested_tier": tier_raw,
+        "role": role_norm,
+        "family": primary["family"],
+        "covers_all": len(fallback_map) == 0,
+        "fallback_map": fallback_map,
+        "fallback_font_path": primary_fb,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1372,3 +1923,560 @@ def draw_non_latin_run(
         cursor += adv_lo + float(np_rng.normal(0.0, size_px * 0.02))
 
     return cursor
+
+
+# ---------------------------------------------------------------------------
+# Realistic per-character handwriting physics renderer (legible/cursive/scrawled)
+# ---------------------------------------------------------------------------
+
+_HANDWRITING_TIER_PHYSICS: Dict[str, Dict[str, Any]] = {
+    "legible": {
+        "vert_jitter_range": (0.02, 0.06),
+        "phrase_amp_mult": 0.025,
+        "scale_jitter": 0.035,
+        "rot_jitter_deg": 1.6,
+        "slant_jitter_deg": 1.5,
+        "kern_range": (-0.04, 0.06),
+        "kern_bias": 0.01,
+        "wobble_mult": 0.025,
+        "nib_swell": 0.08,
+        "stroke_thin": 0.0,
+        "pressure_dropout": 0.06,
+        "bleed_blur_sigma": 0.15,
+        "ligature_prob": 0.0,
+    },
+    "cursive": {
+        "vert_jitter_range": (0.04, 0.10),
+        "phrase_amp_mult": 0.055,
+        "scale_jitter": 0.068,
+        "rot_jitter_deg": 3.8,
+        "slant_jitter_deg": 2.8,
+        "kern_range": (-0.09, 0.05),
+        "kern_bias": -0.02,
+        "wobble_mult": 0.048,
+        "nib_swell": 0.14,
+        "stroke_thin": 0.08,
+        "pressure_dropout": 0.16,
+        "bleed_blur_sigma": 0.30,
+        "ligature_prob": 0.35,
+    },
+    "scrawled": {
+        "vert_jitter_range": (0.08, 0.18),
+        "phrase_amp_mult": 0.11,
+        "scale_jitter": 0.115,
+        "rot_jitter_deg": 6.8,
+        "slant_jitter_deg": 4.8,
+        "kern_range": (-0.12, 0.10),
+        "kern_bias": -0.045,
+        "wobble_mult": 0.085,
+        "nib_swell": 0.10,
+        "stroke_thin": 0.34,
+        "pressure_dropout": 0.38,
+        "bleed_blur_sigma": 0.50,
+        "ligature_prob": 0.25,
+    },
+    "jazz_copyist": {
+        "vert_jitter_range": (0.025, 0.065),
+        "phrase_amp_mult": 0.030,
+        "scale_jitter": 0.045,
+        "rot_jitter_deg": 2.2,
+        "slant_jitter_deg": 1.8,
+        "kern_range": (-0.05, 0.06),
+        "kern_bias": 0.005,
+        "wobble_mult": 0.032,
+        "nib_swell": 0.16,
+        "stroke_thin": 0.02,
+        "pressure_dropout": 0.08,
+        "bleed_blur_sigma": 0.20,
+        "ligature_prob": 0.0,
+    },
+    "historical_cursive": {
+        "vert_jitter_range": (0.04, 0.10),
+        "phrase_amp_mult": 0.060,
+        "scale_jitter": 0.072,
+        "rot_jitter_deg": 4.2,
+        "slant_jitter_deg": 3.2,
+        "kern_range": (-0.09, 0.05),
+        "kern_bias": -0.025,
+        "wobble_mult": 0.052,
+        "nib_swell": 0.18,
+        "stroke_thin": 0.12,
+        "pressure_dropout": 0.20,
+        "bleed_blur_sigma": 0.35,
+        "ligature_prob": 0.40,
+    },
+}
+
+
+def _morph_3x3(arr: np.ndarray, mode: str) -> np.ndarray:
+    """Fast pure-NumPy 3x3 morphological dilation ('max') or erosion ('min')."""
+    if arr.shape[0] < 3 or arr.shape[1] < 3:
+        return arr
+    pad_val = 0.0 if mode == "max" else 1.0
+    p = np.pad(arr, 1, mode="constant", constant_values=pad_val)
+    neighbors = [
+        p[1:-1, 1:-1],
+        p[:-2, 1:-1],
+        p[2:, 1:-1],
+        p[1:-1, :-2],
+        p[1:-1, 2:],
+        p[:-2, :-2],
+        p[:-2, 2:],
+        p[2:, :-2],
+        p[2:, 2:],
+    ]
+    if mode == "max":
+        return np.maximum.reduce(neighbors)
+    return np.minimum.reduce(neighbors)
+
+
+def _render_symbol_fallback_mask_hi(
+    ch: str,
+    char_px_hi: int,
+    bold: bool,
+    np_rng: np.random.Generator,
+) -> Tuple[np.ndarray, float, float, float]:
+    """Render clean musical/chord symbol masks without tofu when no font covers ``ch``.
+
+    Returns ``(mask_hi_float32, top_rel_baseline, left_rel_cursor, adv_hi)``.
+    """
+    h = max(12, int(round(char_px_hi * 1.35)))
+    w = max(10, int(round(char_px_hi * 0.95)))
+    img = Image.new("L", (w, h), 0)
+    draw = ImageDraw.Draw(img)
+    sw = max(2, int(round(char_px_hi * (0.11 if bold else 0.08))))
+    baseline = int(round(h * 0.78))
+    cap_h = float(char_px_hi) * 0.72
+
+    if ch in ("Δ", "∆"):
+        top_y = baseline - cap_h * 0.92
+        draw.line([(w * 0.16, baseline), (w * 0.50, top_y), (w * 0.84, baseline), (w * 0.16, baseline)], fill=255, width=sw)
+        adv = float(char_px_hi) * 0.68
+    elif ch == "♭":
+        stem_x = w * 0.30
+        top_y = baseline - cap_h * 1.05
+        draw.line([(stem_x, top_y), (stem_x, baseline)], fill=255, width=sw)
+        draw.arc([stem_x - sw * 0.2, baseline - cap_h * 0.52, w * 0.82, baseline + sw * 0.3], start=-110, end=125, fill=255, width=sw)
+        adv = float(char_px_hi) * 0.48
+    elif ch == "♯":
+        x1, x2 = w * 0.30, w * 0.66
+        top_y, bot_y = baseline - cap_h * 0.98, baseline + cap_h * 0.08
+        draw.line([(x1, top_y + cap_h * 0.06), (x1, bot_y)], fill=255, width=max(1, sw - 1))
+        draw.line([(x2, top_y), (x2, bot_y - cap_h * 0.06)], fill=255, width=max(1, sw - 1))
+        bar_w = max(2, int(round(sw * 1.35)))
+        y_a, y_b = baseline - cap_h * 0.64, baseline - cap_h * 0.30
+        draw.line([(w * 0.12, y_a + sw), (w * 0.84, y_a - sw)], fill=255, width=bar_w)
+        draw.line([(w * 0.12, y_b + sw), (w * 0.84, y_b - sw)], fill=255, width=bar_w)
+        adv = float(char_px_hi) * 0.54
+    elif ch == "♮":
+        x1, x2 = w * 0.30, w * 0.66
+        top_y, bot_y = baseline - cap_h * 0.98, baseline + cap_h * 0.10
+        y_a, y_b = baseline - cap_h * 0.64, baseline - cap_h * 0.30
+        draw.line([(x1, top_y), (x1, y_b + sw * 0.5)], fill=255, width=max(1, sw - 1))
+        draw.line([(x2, y_a - sw * 0.5), (x2, bot_y)], fill=255, width=max(1, sw - 1))
+        bar_w = max(2, int(round(sw * 1.30)))
+        draw.line([(x1, y_a), (x2, y_a - sw * 0.8)], fill=255, width=bar_w)
+        draw.line([(x1, y_b), (x2, y_b - sw * 0.8)], fill=255, width=bar_w)
+        adv = float(char_px_hi) * 0.50
+    elif ch == "°":
+        r = max(3.0, cap_h * 0.18)
+        cx, cy = w * 0.45, baseline - cap_h * 0.72
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=255, width=max(1, sw - 1))
+        adv = float(char_px_hi) * 0.40
+    elif ch == "ø":
+        rx, ry = cap_h * 0.24, cap_h * 0.26
+        cx, cy = w * 0.48, baseline - ry
+        draw.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], outline=255, width=sw)
+        draw.line([(cx - rx * 1.25, cy + ry * 1.25), (cx + rx * 1.25, cy - ry * 1.25)], fill=255, width=max(1, sw - 1))
+        adv = float(char_px_hi) * 0.54
+    elif ch == "©":
+        r = max(4.0, cap_h * 0.38)
+        cx, cy = w * 0.50, baseline - cap_h * 0.44
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=255, width=max(1, sw - 1))
+        ir = r * 0.55
+        draw.arc([cx - ir, cy - ir, cx + ir, cy + ir], start=45, end=315, fill=255, width=max(1, sw - 1))
+        adv = float(char_px_hi) * 0.74
+    else:
+        # Deterministic organic calligraphic fallback (never a rectangular tofu box)
+        char_rng = np.random.default_rng((ord(ch) * 2654435761) & 0xFFFFFFFF)
+        n_strokes = 2 if ord(ch) < 0x3000 else 3
+        for _ in range(n_strokes):
+            pts = [
+                (
+                    float(w * char_rng.uniform(0.18, 0.82) + np_rng.normal(0.0, 1.0)),
+                    float(baseline - cap_h * char_rng.uniform(0.05, 0.85) + np_rng.normal(0.0, 1.0)),
+                )
+                for _ in range(int(char_rng.integers(3, 5)))
+            ]
+            draw.line(pts, fill=255, width=sw, joint="curve")
+        adv = float(char_px_hi) * (0.62 if ord(ch) < 0x3000 else 0.86)
+
+    mask = np.asarray(img, dtype=np.float32) / 255.0
+    return mask, float(-baseline), float(-w * 0.12), adv
+
+
+def render_handwritten_word_mask(
+    text: str,
+    font_path: Union[str, Path, Dict[str, Any], None],
+    size_px: float,
+    *,
+    tier: str = "cursive",
+    seed: int = 0,
+    slant_deg: float = 0.0,
+    bold: bool = False,
+    fallback_font_path: Optional[Union[str, Path, Dict[str, Optional[str]]]] = None,
+    strict_open_fonts: Optional[bool] = True,
+) -> Tuple[np.ndarray, float, Tuple[float, float, float, float]]:
+    """Render handwritten text into a tight float32 ink mask with realistic handwriting physics.
+
+    Returns ``(mask_float32_2d, advance_px, tight_bbox_xyxy)`` where:
+    - ``mask_float32_2d`` has dtype ``np.float32`` in ``[0.0, 1.0]``;
+    - ``advance_px`` is the 1x horizontal cursor advance;
+    - ``tight_bbox_xyxy`` is the exact ``(x0, y0, x1, y1)`` bounding box computed directly
+      from nonzero ink pixels in ``mask_float32_2d``.
+    """
+    if not text:
+        return np.zeros((1, 1), dtype=np.float32), 0.0, (0.0, 0.0, 0.0, 0.0)
+
+    strict = is_strict_open_fonts(strict_open_fonts)
+    sz = max(4.0, float(size_px))
+    if isinstance(font_path, dict):
+        if fallback_font_path is None:
+            fallback_font_path = font_path.get("fallback_map") or font_path.get("fallback_font_path")
+        font_path = font_path.get("font_path")
+
+    if font_path is not None and strict and not is_open_font_path(font_path):
+        font_path = None
+    if isinstance(fallback_font_path, dict):
+        if strict:
+            fallback_font_path = {
+                k: (v if (v is None or is_open_font_path(v)) else None)
+                for k, v in fallback_font_path.items()
+            }
+    elif isinstance(fallback_font_path, (str, Path)):
+        if strict and not is_open_font_path(fallback_font_path):
+            fallback_font_path = None
+
+    tier_raw = str(tier or "cursive").strip().lower()
+    if tier_raw == "auto":
+        t_dig = hashlib.sha256(f"hw_word_tier:{int(seed)}".encode("utf-8")).digest()
+        tier_norm = LEGIBILITY_TIERS[int.from_bytes(t_dig[:4], "big") % len(LEGIBILITY_TIERS)]
+    else:
+        tier_norm = _TIER_ALIASES.get(tier_raw, tier_raw)
+        if tier_norm not in HANDWRITING_TIERS:
+            raise ValueError(f"Unknown handwriting tier {tier!r}; expected one of {HANDWRITING_TIERS}")
+
+    phys = _HANDWRITING_TIER_PHYSICS[tier_norm]
+    if font_path is None:
+        resolved_auto = resolve_handwriting_font(text, tier=tier_norm, seed=seed, strict_open_fonts=strict)
+        if resolved_auto is not None:
+            font_path = resolved_auto["font_path"]
+            if fallback_font_path is None:
+                fallback_font_path = resolved_auto["fallback_map"]
+
+    primary_str = str(font_path) if font_path else ""
+    primary_cmap = read_sfnt_cmap(primary_str, 0) if primary_str else frozenset()
+
+    nfc = normalize_nfc(text)
+    if not nfc.strip():
+        return np.zeros((1, 1), dtype=np.float32), float(sz * 0.40 * len(nfc)), (0.0, 0.0, 0.0, 0.0)
+
+    # Keep RTL visual order intact when rendering Arabic/Hebrew spans
+    use_raqm_rtl = False
+    rtl_sc = "latin"
+    if any(is_rtl_char(c) for c in nfc):
+        rtl_sc = "arabic" if any(detect_script(c) == "arabic" for c in nfc) else "hebrew"
+        vis_text, use_raqm_rtl = prepare_rtl_visual(nfc, rtl_sc)
+    else:
+        vis_text = nfc
+
+    w_dig = hashlib.sha256(f"hw_word:{int(seed)}:{tier_norm}:{vis_text}".encode("utf-8")).digest()
+    np_rng = np.random.default_rng(int.from_bytes(w_dig[:8], "big"))
+
+    ss = 2
+    base_px_hi = sz * 1.12 * ss
+    # Phrase-level smooth baseline drift
+    phrase_amp_hi = sz * float(phys["phrase_amp_mult"]) * ss
+    phrase_freq = float(np_rng.uniform(0.35, 0.75))
+    phrase_phase = float(np_rng.uniform(0.0, 2.0 * math.pi))
+    phrase_slope = float(np_rng.uniform(-0.028, 0.028)) * (1.6 if tier_norm == "scrawled" else 1.0)
+
+    vj_lo, vj_hi = phys["vert_jitter_range"]
+    scale_jit_amp = float(phys["scale_jitter"])
+    rot_jit_amp = float(phys["rot_jitter_deg"])
+    slant_jit_amp = float(phys["slant_jitter_deg"])
+    k_min, k_max = phys["kern_range"]
+    k_bias = float(phys["kern_bias"])
+    wob_hi = max(0.35, sz * float(phys["wobble_mult"]) * ss)
+
+    fb_dict: Dict[str, Optional[str]] = fallback_font_path if isinstance(fallback_font_path, dict) else {}
+    fb_single: Optional[str] = str(fallback_font_path) if isinstance(fallback_font_path, (str, Path)) else None
+
+    def _pick_unit_font(unit_str: str) -> Optional[str]:
+        req_cps = [ord(c) for c in unit_str if not c.isspace()]
+        if primary_str and req_cps and all(cp in primary_cmap for cp in req_cps):
+            return primary_str
+        for ch in unit_str:
+            cand = fb_dict.get(ch)
+            if cand and (not strict or is_open_font_path(cand)) and all(cp in read_sfnt_cmap(cand, 0) for cp in req_cps):
+                return cand
+        if fb_single and (not strict or is_open_font_path(fb_single)) and all(cp in read_sfnt_cmap(fb_single, 0) for cp in req_cps):
+            return fb_single
+        if len(req_cps) == 1:
+            return _resolve_glyph_fallback_font(
+                unit_str[0], strict_open_fonts=strict, seed=seed, exclude_path=primary_str
+            )
+        res = resolve_font_for_text(unit_str, detect_script(unit_str[0]), strict_open_fonts=strict, seed=seed)
+        if res is not None and all(cp in read_sfnt_cmap(res[0], res[1]) for cp in req_cps):
+            return res[0]
+        return None
+
+    placed: List[Tuple[int, int, np.ndarray]] = []
+    cursor_hi = 0.0
+
+    # When Pillow+raqm is available, render RTL Arabic/Hebrew runs intact via raqm shaping
+    raqm_rendered = False
+    if use_raqm_rtl:
+        req_cps_rtl = [ord(c) for c in vis_text if not c.isspace()]
+        rtl_font_path: Optional[str] = None
+        rtl_font_idx = 0
+        if primary_str and req_cps_rtl and all(cp in primary_cmap for cp in req_cps_rtl):
+            rtl_font_path = primary_str
+        else:
+            for cand in list(fb_dict.values()) + ([fb_single] if fb_single else []):
+                if cand and (not strict or is_open_font_path(cand)) and req_cps_rtl and all(cp in read_sfnt_cmap(cand, 0) for cp in req_cps_rtl):
+                    rtl_font_path = cand
+                    break
+        if rtl_font_path is None:
+            res_rtl = resolve_font_for_text(vis_text, rtl_sc, strict_open_fonts=strict, seed=seed)
+            if res_rtl is not None:
+                rtl_font_path, rtl_font_idx = res_rtl
+
+        run_scale_jit = float(np.clip(1.0 + np_rng.uniform(-scale_jit_amp, scale_jit_amp), 0.85, 1.15))
+        run_px_hi = max(8, int(round(base_px_hi * run_scale_jit)))
+        rtl_font = _load_pil_font(rtl_font_path, rtl_font_idx, run_px_hi) if rtl_font_path else None
+        if rtl_font is not None:
+            pad = max(6, int(round(sz * 0.42 * ss)))
+            dummy = Image.new("L", (4, 4), 0)
+            draw_kw: Dict[str, Any] = {"direction": "rtl"}
+            bbox = ImageDraw.Draw(dummy).textbbox((0, 0), vis_text, font=rtl_font, **draw_kw)
+            tw = int(bbox[2] - bbox[0])
+            th = int(bbox[3] - bbox[1])
+            if tw > 0 and th > 0:
+                img = Image.new("L", (tw + 2 * pad, th + 2 * pad), 0)
+                draw = ImageDraw.Draw(img)
+                draw.text((pad - bbox[0], pad - bbox[1]), vis_text, fill=255, font=rtl_font, **draw_kw)
+                if bold:
+                    draw.text((pad - bbox[0] + 1, pad - bbox[1]), vis_text, fill=215, font=rtl_font, **draw_kw)
+                    draw.text((pad - bbox[0], pad - bbox[1] + 1), vis_text, fill=125, font=rtl_font, **draw_kw)
+                mask_u = np.asarray(img, dtype=np.float32) / 255.0
+                try:
+                    ascent, _ = rtl_font.getmetrics()
+                except Exception:
+                    ascent = int(run_px_hi * 0.80)
+                top_rel_base = float(bbox[1] - pad - ascent)
+                left_rel_cur = float(bbox[0] - pad)
+                try:
+                    adv_hi = float(rtl_font.getlength(vis_text, direction="rtl"))
+                except Exception:
+                    try:
+                        adv_hi = float(rtl_font.getlength(vis_text))
+                    except Exception:
+                        adv_hi = float(tw) * 1.05
+                adv_hi = max(sz * ss * 0.25, adv_hi)
+
+                h0, w0 = mask_u.shape
+                eff_slant = float(np.clip(slant_deg * 0.35 + np_rng.normal(0.0, slant_jit_amp), -24.0, 26.0))
+                warped_u = _warp_glyph_mask(mask_u, eff_slant, wob_hi, np_rng)
+                rot_deg = float(np_rng.uniform(-rot_jit_amp * 0.35, rot_jit_amp * 0.35))
+                if abs(rot_deg) > 0.25:
+                    pil_u = Image.fromarray(np.clip(warped_u * 255.0, 0, 255).astype(np.uint8), mode="L")
+                    pil_u = pil_u.rotate(rot_deg, resample=Image.Resampling.BILINEAR, expand=True, fillcolor=0)
+                    warped_u = np.asarray(pil_u, dtype=np.float32) / 255.0
+                fh, fw = warped_u.shape
+                center_x = left_rel_cur + 0.5 * w0
+                center_y = top_rel_base + 0.5 * h0
+                x_pos = int(round(cursor_hi + center_x - 0.5 * fw))
+                y_pos = int(round(center_y - 0.5 * fh))
+                placed.append((x_pos, y_pos, warped_u))
+                cursor_hi += adv_hi
+                raqm_rendered = True
+        if not raqm_rendered:
+            # Visual-order fallback when no PIL font is available for the shaped RTL run
+            shaped_rtl = shape_arabic_basic(nfc) if rtl_sc == "arabic" else nfc
+            vis_text = _reverse_rtl_clusters(shaped_rtl)
+
+    if not raqm_rendered:
+        # Group combining marks (Mn/Mc/Me) onto base characters
+        clusters: List[str] = []
+        for ch in vis_text:
+            if clusters and unicodedata.category(ch) in ("Mn", "Mc", "Me"):
+                clusters[-1] += ch
+            else:
+                clusters.append(ch)
+
+        # Group occasional 2-char lowercase ASCII cursive ligatures when covered by primary font
+        units: List[str] = []
+        lig_prob = float(phys["ligature_prob"])
+        i = 0
+        while i < len(clusters):
+            c0 = clusters[i]
+            if (
+                lig_prob > 0.0
+                and i + 1 < len(clusters)
+                and len(c0) == 1
+                and len(clusters[i + 1]) == 1
+                and "a" <= c0 <= "z"
+                and "a" <= clusters[i + 1] <= "z"
+                and ord(c0) in primary_cmap
+                and ord(clusters[i + 1]) in primary_cmap
+                and float(np_rng.random()) < lig_prob
+            ):
+                units.append(c0 + clusters[i + 1])
+                i += 2
+            else:
+                units.append(c0)
+                i += 1
+
+        for u_idx, unit in enumerate(units):
+            if unit.isspace():
+                kern_sp = float(np.clip(np_rng.uniform(k_min, k_max) + k_bias, k_min, k_max))
+                cursor_hi += sz * ss * 0.40 * len(unit) * (1.0 + kern_sp)
+                continue
+
+            scale_jit = float(np.clip(1.0 + np_rng.uniform(-scale_jit_amp, scale_jit_amp), 0.85, 1.15))
+            char_px_hi = max(8, int(round(base_px_hi * scale_jit)))
+
+            # Micro per-character vertical jitter + smooth phrase-level baseline drift
+            vj_mag = float(np_rng.uniform(vj_lo, vj_hi)) * sz * ss
+            y_micro = vj_mag if float(np_rng.random()) < 0.5 else -vj_mag
+            phrase_drift = phrase_amp_hi * math.sin(u_idx * phrase_freq + phrase_phase) + phrase_slope * cursor_hi
+            y_jit_hi = phrase_drift + y_micro
+
+            unit_font_path = _pick_unit_font(unit)
+            font_obj = _load_pil_font(unit_font_path, 0, char_px_hi) if unit_font_path else None
+
+            if font_obj is not None:
+                pad = max(6, int(round(sz * 0.42 * ss)))
+                dummy = Image.new("L", (4, 4), 0)
+                bbox = ImageDraw.Draw(dummy).textbbox((0, 0), unit, font=font_obj)
+                tw = int(bbox[2] - bbox[0])
+                th = int(bbox[3] - bbox[1])
+                if tw <= 0 or th <= 0:
+                    cursor_hi += sz * ss * 0.35
+                    continue
+                img = Image.new("L", (tw + 2 * pad, th + 2 * pad), 0)
+                draw = ImageDraw.Draw(img)
+                draw.text((pad - bbox[0], pad - bbox[1]), unit, fill=255, font=font_obj)
+                if bold:
+                    draw.text((pad - bbox[0] + 1, pad - bbox[1]), unit, fill=215, font=font_obj)
+                    draw.text((pad - bbox[0], pad - bbox[1] + 1), unit, fill=125, font=font_obj)
+                mask_u = np.asarray(img, dtype=np.float32) / 255.0
+                try:
+                    ascent, _ = font_obj.getmetrics()
+                except Exception:
+                    ascent = int(char_px_hi * 0.80)
+                top_rel_base = float(bbox[1] - pad - ascent)
+                left_rel_cur = float(bbox[0] - pad)
+                try:
+                    adv_hi = float(font_obj.getlength(unit))
+                except Exception:
+                    adv_hi = float(tw) * 1.05
+                adv_hi = max(sz * ss * 0.25, adv_hi)
+            else:
+                # Zero-tofu vector/calligraphic fallback
+                mask_u, top_rel_base, left_rel_cur, adv_hi = _render_symbol_fallback_mask_hi(
+                    unit[0], char_px_hi, bold, np_rng
+                )
+
+            h0, w0 = mask_u.shape
+            eff_slant = float(np.clip(slant_deg + np_rng.normal(0.0, slant_jit_amp), -24.0, 26.0))
+            warped_u = _warp_glyph_mask(mask_u, eff_slant, wob_hi, np_rng)
+            rot_deg = float(np_rng.uniform(-rot_jit_amp, rot_jit_amp))
+            if abs(rot_deg) > 0.25:
+                pil_u = Image.fromarray(np.clip(warped_u * 255.0, 0, 255).astype(np.uint8), mode="L")
+                pil_u = pil_u.rotate(rot_deg, resample=Image.Resampling.BILINEAR, expand=True, fillcolor=0)
+                warped_u = np.asarray(pil_u, dtype=np.float32) / 255.0
+
+            fh, fw = warped_u.shape
+            center_x = left_rel_cur + 0.5 * w0
+            center_y = top_rel_base + 0.5 * h0
+            x_pos = int(round(cursor_hi + center_x - 0.5 * fw))
+            y_pos = int(round(y_jit_hi + center_y - 0.5 * fh))
+            placed.append((x_pos, y_pos, warped_u))
+
+            kern_jit = float(np.clip(np_rng.uniform(k_min, k_max) + k_bias, -0.12, 0.10))
+            cursor_hi += adv_hi * (1.0 + kern_jit)
+
+    if not placed:
+        return np.zeros((1, 1), dtype=np.float32), float(cursor_hi / ss), (0.0, 0.0, 0.0, 0.0)
+
+    min_x = min(px for px, _, _ in placed) - 4
+    min_y = min(py for _, py, _ in placed) - 4
+    max_x = max(px + pm.shape[1] for px, _, pm in placed) + 4
+    max_y = max(py + pm.shape[0] for _, py, pm in placed) + 4
+
+    cw_hi = max(4, int(max_x - min_x))
+    ch_hi = max(4, int(max_y - min_y))
+    # Keep even 2x dimensions for clean 2x -> 1x downsampling
+    if cw_hi % ss != 0:
+        cw_hi += 1
+    if ch_hi % ss != 0:
+        ch_hi += 1
+
+    canvas_hi = np.zeros((ch_hi, cw_hi), dtype=np.float32)
+    for px, py, pm in placed:
+        ox = px - min_x
+        oy = py - min_y
+        ph, pw = pm.shape
+        dst = canvas_hi[oy : oy + ph, ox : ox + pw]
+        canvas_hi[oy : oy + ph, ox : ox + pw] = np.clip(dst + pm * (1.0 - dst), 0.0, 1.0)
+
+    # Nib-swell / ink-bleed / fast-stroke thinning + pen-pressure dropout physics
+    swell = float(phys["nib_swell"]) + (0.14 if bold else 0.0)
+    thin = float(phys["stroke_thin"])
+    if swell > 1e-4:
+        dil = _morph_3x3(canvas_hi, "max")
+        canvas_hi = canvas_hi + swell * (dil - canvas_hi)
+    if thin > 1e-4:
+        ero = _morph_3x3(canvas_hi, "min")
+        canvas_hi = canvas_hi - thin * (canvas_hi - ero)
+
+    bleed_sigma = float(phys["bleed_blur_sigma"])
+    if bleed_sigma > 0.05:
+        pil_hi = Image.fromarray(np.clip(canvas_hi * 255.0, 0, 255).astype(np.uint8), mode="L")
+        pil_hi = pil_hi.filter(ImageFilter.GaussianBlur(radius=bleed_sigma))
+        canvas_hi = np.maximum(canvas_hi * 0.88, (np.asarray(pil_hi, dtype=np.float32) / 255.0) * 0.82)
+
+    dropout = float(phys["pressure_dropout"])
+    if dropout > 1e-4:
+        xx = np.linspace(0.0, 1.0, cw_hi, dtype=np.float32)[None, :]
+        yy = np.linspace(0.0, 1.0, ch_hi, dtype=np.float32)[:, None]
+        p_wave = 0.5 + 0.5 * np.sin(
+            xx * float(np_rng.uniform(8.0, 20.0)) + yy * float(np_rng.uniform(2.0, 6.0)) + float(np_rng.uniform(0.0, 6.28))
+        )
+        speck = np_rng.uniform(0.0, 1.0, size=(ch_hi, cw_hi)).astype(np.float32)
+        pressure_mod = 1.0 - dropout * (0.75 * p_wave + 0.25 * speck)
+        canvas_hi = canvas_hi * np.clip(pressure_mod, 0.15, 1.05).astype(np.float32)
+
+    out_w = max(2, cw_hi // ss)
+    out_h = max(2, ch_hi // ss)
+    mask_lo = (
+        np.asarray(
+            Image.fromarray(np.clip(canvas_hi * 255.0, 0, 255).astype(np.uint8), mode="L").resize(
+                (out_w, out_h), Image.Resampling.BILINEAR
+            ),
+            dtype=np.float32,
+        )
+        / 255.0
+    )
+    mask_lo = np.where(mask_lo > 1e-3, mask_lo, 0.0).astype(np.float32)
+    mask_lo = np.clip(mask_lo, 0.0, 1.0).astype(np.float32)
+
+    ys, xs = np.nonzero(mask_lo > 0.0)
+    if len(xs) == 0:
+        tight_bbox = (0.0, 0.0, 0.0, 0.0)
+    else:
+        tight_bbox = (float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1))
+
+    return mask_lo, float(cursor_hi / ss), tight_bbox

@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 from PIL import Image
 
-from . import _substrate_cal, catalog, expressive_glyphs, glyph_variants, layout_quirks, manuscript_marks, profile_resolver, stroke_engine, styles
+from . import _substrate_cal, catalog, expressive_glyphs, glyph_variants, layout_quirks, manuscript_marks, profile_resolver, stroke_engine, styles, text_layout
 from .musescore_compat import (
     NoteEvent,
     ParsedScore,
@@ -58,6 +58,8 @@ class StaffLayout:
     staff_lines: int = 5
     bracket_group: Optional[int] = None
     barline_group: Optional[int] = None
+    part_abbreviation: str = ""
+    raw_part_name: Optional[str] = None
 
 
 def _staff_line_offsets(staff_lines: int) -> Tuple[float, ...]:
@@ -104,33 +106,287 @@ def _estimate_system_vertical_extents(
     parts: Sequence[Any],
     m_start: int,
     m_end: int,
+    stem_length_scale: float = 1.0,
 ) -> Tuple[float, float]:
     """Estimate upward (top staff) and downward (bottom staff) protrusion in sp from staff center."""
     if not parts:
         return (2.8, 2.8)
+    eff_stem_scale = max(1.0, float(stem_length_scale or 1.0))
     top_part = parts[0]
     bot_part = parts[-1]
     top_center = _staff_center_step(getattr(top_part, "staff_lines", 5))
     bot_center = _staff_center_step(getattr(bot_part, "staff_lines", 5))
     top_ext = max(2.6, 0.5 * top_center + 0.6)
     bot_ext = max(2.6, 0.5 * bot_center + 0.6)
+
+    for ot in getattr(top_part, "ottavas", ()) or ():
+        if ot.end_measure >= m_start and ot.start_measure < m_end:
+            is_above = (
+                (ot.placement != "below")
+                if getattr(ot, "placement", None) in ("above", "below")
+                else (ot.kind == "down")
+            )
+            if is_above:
+                top_ext = max(top_ext, 4.3)
+
+    has_bot_pedal = False
+    for ped in getattr(bot_part, "pedals", ()) or ():
+        if ped.end_measure >= m_start and ped.start_measure < m_end:
+            has_bot_pedal = True
+            bot_ext = max(bot_ext, 5.2)
+    for ot in getattr(bot_part, "ottavas", ()) or ():
+        if ot.end_measure >= m_start and ot.start_measure < m_end:
+            is_above = (
+                (ot.placement != "below")
+                if getattr(ot, "placement", None) in ("above", "below")
+                else (ot.kind == "down")
+            )
+            if not is_above:
+                bot_ext = max(bot_ext, 4.6)
+
+    bot_verses: set[int] = set()
+    bot_note_below_max = 2.2
+    bot_has_dyn_below = False
+    bot_has_tempo_below = False
+    bot_has_harm_below = False
+    bot_max_fb_rows = 0
     for m_i in range(m_start, m_end):
         if m_i < len(top_part.measures):
-            for ev in top_part.measures[m_i].events:
+            pm_t = top_part.measures[m_i]
+            meas_top_note_sp = 2.0
+            for ev in pm_t.events:
                 if isinstance(ev, NoteEvent) and ev.staff_steps:
                     hi = max(ev.staff_steps)
-                    # Staff top line is step 2*top_center; stems/beams add ~1.4*sp
-                    above_sp = max(2.2, (hi - top_center) * 0.5 + 1.4)
+                    avg_step = sum(ev.staff_steps) / float(len(ev.staff_steps))
+                    has_up_stem = (
+                        getattr(ev, "duration_kind", "quarter") not in ("whole", "breve")
+                        and (getattr(ev, "stem_dir", None) == 1 or (getattr(ev, "stem_dir", None) is None and avg_step <= top_center))
+                    )
+                    # Staff top line is step 2*top_center; upward stems reach ~3.1*sp * stem_length_scale
+                    stem_add_t = (3.1 if has_up_stem else 1.4) * eff_stem_scale
+                    above_sp = max(2.2, (hi - top_center) * 0.5 + stem_add_t)
                     top_ext = max(top_ext, above_sp)
+                    meas_top_note_sp = max(meas_top_note_sp, above_sp)
+
+            has_harm_above = False
+            has_frame_above = False
+            for h in getattr(pm_t, "harmonies", ()) or ():
+                if getattr(h, "placement", "above") != "below":
+                    has_harm_above = True
+                    if getattr(h, "frame", None) is not None:
+                        has_frame_above = True
+            has_tempo_above = False
+            has_metronome_above = False
+            for t in getattr(pm_t, "tempos", ()) or ():
+                if getattr(t, "placement", "above") != "below":
+                    has_tempo_above = True
+                    if _METRONOME_RE.search(str(getattr(t, "text", "") or "")):
+                        has_metronome_above = True
+            has_reh_above = any(
+                getattr(r, "placement", "above") != "below"
+                for r in getattr(pm_t, "rehearsals", ()) or ()
+            )
+            has_nav = bool(getattr(pm_t, "navigations", None))
+            has_volta = getattr(pm_t, "volta", None) is not None
+
+            above_stack_base = max(0.5 * top_center + 1.85, meas_top_note_sp + 0.35)
+            if has_nav:
+                top_ext = max(top_ext, above_stack_base + 2.7)
+                above_stack_base += 2.7
+            if has_harm_above:
+                harm_h = 4.95 if has_frame_above else 1.70
+                top_ext = max(top_ext, above_stack_base + harm_h)
+                above_stack_base += harm_h + 0.25
+            if has_tempo_above:
+                tempo_h = 2.65 if has_metronome_above else 1.55
+                top_ext = max(top_ext, above_stack_base + tempo_h)
+                above_stack_base += tempo_h + 0.25
+            if has_volta:
+                top_ext = max(top_ext, above_stack_base + 1.5)
+                above_stack_base += 1.65
+            if has_reh_above:
+                top_ext = max(top_ext, above_stack_base + 2.4)
+                above_stack_base += 2.5
+
         if m_i < len(bot_part.measures):
-            for ev in bot_part.measures[m_i].events:
+            pm_b = bot_part.measures[m_i]
+            for ev in pm_b.events:
                 if isinstance(ev, NoteEvent) and ev.staff_steps:
                     lo = min(ev.staff_steps)
-                    below_sp = max(2.2, (bot_center - lo) * 0.5 + 1.4)
-                    if ev.lyrics:
-                        below_sp = max(below_sp, 3.6)
-                    bot_ext = max(bot_ext, min(4.4, below_sp))
+                    avg_step_b = sum(ev.staff_steps) / float(len(ev.staff_steps))
+                    has_dn_stem = (
+                        getattr(ev, "duration_kind", "quarter") not in ("whole", "breve")
+                        and (getattr(ev, "stem_dir", None) == -1 or (getattr(ev, "stem_dir", None) is None and avg_step_b > bot_center))
+                    )
+                    stem_add_b = (3.1 if has_dn_stem else 1.4) * eff_stem_scale
+                    below_sp = max(2.2, (bot_center - lo) * 0.5 + stem_add_b)
+                    bot_note_below_max = max(bot_note_below_max, below_sp)
+                    bot_ext = max(bot_ext, min(4.4 * eff_stem_scale, below_sp))
+                if isinstance(ev, NoteEvent):
+                    for v_num, _ in getattr(ev, "lyrics", ()) or ():
+                        bot_verses.add(int(v_num))
+                    for v_num, _ in getattr(ev, "lyric_extends", ()) or ():
+                        bot_verses.add(int(v_num))
+
+            if any(getattr(d, "placement", "below") != "above" for d in getattr(pm_b, "dynamics", ()) or ()):
+                bot_has_dyn_below = True
+            if any(getattr(t, "placement", "above") == "below" for t in getattr(pm_b, "tempos", ()) or ()):
+                bot_has_tempo_below = True
+            if any(getattr(h, "placement", "above") == "below" for h in getattr(pm_b, "harmonies", ()) or ()):
+                bot_has_harm_below = True
+            for fb in getattr(pm_b, "figured_bass", ()) or ():
+                if getattr(fb, "placement", "below") != "above":
+                    bot_max_fb_rows = max(bot_max_fb_rows, max(1, len(getattr(fb, "figures", ()) or ())))
+
+    if bot_verses or bot_has_dyn_below or bot_max_fb_rows > 0 or has_bot_pedal or bot_has_tempo_below or bot_has_harm_below:
+        below_stack_sp = max(0.5 * bot_center + 1.2, min(6.2 * eff_stem_scale, bot_note_below_max) + 0.35)
+        if bot_has_dyn_below:
+            below_stack_sp = max(below_stack_sp + 1.50, 4.4)
+        if bot_verses:
+            lyr_base_sp = max(4.25, below_stack_sp + 0.80)
+            below_stack_sp = lyr_base_sp + max(0, len(bot_verses) - 1) * 1.95 + 0.85
+        if bot_max_fb_rows > 0:
+            below_stack_sp = max(below_stack_sp, 3.2) + (bot_max_fb_rows - 1) * 1.12 + 1.20
+        if bot_has_tempo_below:
+            below_stack_sp = max(below_stack_sp, 3.6) + 1.55
+        if bot_has_harm_below:
+            below_stack_sp = max(below_stack_sp, 3.6) + 1.65
+        if has_bot_pedal:
+            below_stack_sp = max(below_stack_sp + 1.65, 5.2)
+        bot_ext = max(bot_ext, below_stack_sp)
+
     return (top_ext, bot_ext)
+
+
+def _estimate_header_bottom_y(
+    score_meta: Dict[str, Any],
+    style: Dict[str, Any],
+    page_w: float,
+    page_h: float,
+    sp: float,
+    *,
+    x_left: Optional[float] = None,
+) -> float:
+    """Estimate the worst-case bottom Y (including descenders) of page header metadata."""
+    mode = str(style.get("page_furniture_mode") or "none").strip().lower()
+    render_meta = bool(style.get("render_score_metadata", True))
+    use_real_meta = bool(render_meta and score_meta.get("has_real_meta"))
+    if mode == "none" and not use_real_meta:
+        return 0.0
+    has_any_hdr_txt = bool(
+        score_meta.get("main_title")
+        or score_meta.get("subtitle")
+        or score_meta.get("right_credits")
+        or score_meta.get("left_credits")
+    )
+    if mode == "none" and not has_any_hdr_txt:
+        return 0.0
+
+    pw = float(page_w)
+    ph = float(page_h)
+    sp0 = max(4.0, float(sp))
+    top_y = max(36.0, ph * 0.065)
+    xl_val = float(x_left) if (x_left is not None and x_left > 0.0) else 0.0
+    margin_x = max(pw * 0.06, min(pw * 0.18, xl_val * 0.85 if xl_val > 0.0 else pw * 0.06))
+    max_title_w = max(120.0, pw - 2.0 * margin_x)
+    min_sz = max(6.0, sp0 * 0.65)
+    main_title = str(score_meta.get("main_title") or "Etude in D Major").strip()
+    subtitle = str(score_meta.get("subtitle") or "").strip()
+    right_credits = str(score_meta.get("right_credits") or "").strip()
+    left_credits = str(score_meta.get("left_credits") or "").strip()
+
+    drew_subtitle = False
+    drew_right_credit = False
+    bot_y = top_y
+    cred_anchor_y = top_y + sp0 * 1.45
+
+    if mode == "none":
+        next_y = top_y
+        if score_meta.get("main_title"):
+            t_sz, _ = _fit_text_size_and_x(
+                main_title, sp0 * 1.85, min_sz, max_title_w, pw, align="center", margin_x=margin_x,
+            )
+            bot_y = max(bot_y, top_y + t_sz * 0.45)
+            next_y = top_y + t_sz * 1.15
+        if subtitle:
+            s_sz, _ = _fit_text_size_and_x(
+                subtitle, sp0 * 1.16, min_sz, max_title_w * 0.86, pw, align="center", margin_x=margin_x,
+            )
+            bot_y = max(bot_y, next_y + s_sz * 0.45)
+            drew_subtitle = True
+            next_y += s_sz * 1.15
+        cred_anchor_y = next_y
+    elif mode == "jazz_realbook_chart":
+        t_sz, _ = _fit_text_size_and_x(
+            main_title.upper(), sp0 * 2.1, min_sz, max_title_w, pw, align="center", margin_x=margin_x, char_w_ratio=0.56,
+        )
+        bot_y = max(bot_y, top_y + max(sp0 * 0.58, t_sz * 0.45))
+        if not (use_real_meta and right_credits):
+            bot_y = max(bot_y, top_y + sp0 * 1.4 + sp0 * 0.95 * 0.45)
+        cred_anchor_y = top_y + t_sz * 1.15
+    elif mode == "baroque_archival_folio":
+        t_sz, _ = _fit_text_size_and_x(
+            main_title, sp0 * 1.85, min_sz, max_title_w * 0.80, pw, align="center", margin_x=pw * 0.10,
+        )
+        ty = top_y + 0.35 * sp0
+        bot_y = max(bot_y, ty + t_sz * 0.45)
+        cred_anchor_y = ty + t_sz * 1.15
+    elif mode == "orchestral_conductor_part":
+        t_sz, _ = _fit_text_size_and_x(
+            main_title, sp0 * 1.5, min_sz, max(100.0, pw * 0.56), pw, align="center", margin_x=pw * 0.25,
+        )
+        bot_y = max(bot_y, top_y + max(sp0 * 1.4, t_sz) * 0.45)
+        cred_anchor_y = top_y + t_sz * 1.15
+    elif mode == "student_homework_sheet":
+        t_sz, _ = _fit_text_size_and_x(
+            main_title, sp0 * 1.45, min_sz, max_title_w * 0.72, pw, align="center", margin_x=margin_x,
+        )
+        bot_y = max(bot_y, top_y + max(sp0 * 1.35, t_sz) * 0.45)
+        cred_anchor_y = top_y + sp0 * 1.45
+    elif mode == "classical_fair_copy_header":
+        t_sz, _ = _fit_text_size_and_x(
+            main_title, sp0 * 1.95, min_sz, max_title_w * 0.84, pw, align="center", margin_x=pw * 0.09,
+        )
+        ty = top_y + 0.35 * sp0
+        bot_y = max(bot_y, ty + max(0.68 * sp0, t_sz * 0.45))
+        if use_real_meta and right_credits:
+            rc_sz, _ = _fit_text_size_and_x(
+                right_credits, sp0 * 1.05, min_sz, max(80.0, pw * 0.44), pw, align="right", margin_x=margin_x,
+            )
+            bot_y = max(bot_y, ty + sp0 * 1.15 + rc_sz * 0.45)
+            drew_right_credit = True
+        else:
+            bot_y = max(bot_y, ty + sp0 * 1.1 + sp0 * 0.45)
+        cred_anchor_y = ty + t_sz * 1.15
+    elif mode == "minimal_running_folio":
+        bot_y = max(bot_y, top_y + sp0 * 0.3 + sp0 * 1.05 * 0.45)
+        if use_real_meta and score_meta.get("main_title"):
+            t_sz, _ = _fit_text_size_and_x(
+                main_title, sp0 * 1.55, min_sz, max_title_w * 0.72, pw, align="center", margin_x=margin_x,
+            )
+            bot_y = max(bot_y, top_y + sp0 * 1.4 + t_sz * 0.45)
+            cred_anchor_y = top_y + sp0 * 1.4 + t_sz * 1.15
+
+    if use_real_meta:
+        if not drew_subtitle and subtitle:
+            s_sz, _ = _fit_text_size_and_x(
+                subtitle, sp0 * 1.12, min_sz, max_title_w * 0.80, pw, align="center", margin_x=margin_x,
+            )
+            bot_y = max(bot_y, cred_anchor_y + s_sz * 0.45)
+            cred_anchor_y += s_sz * 1.15
+        if not drew_right_credit and right_credits:
+            rc_sz, _ = _fit_text_size_and_x(
+                right_credits, sp0 * 1.06, min_sz, max(80.0, pw * 0.44), pw, align="right", margin_x=margin_x,
+            )
+            bot_y = max(bot_y, cred_anchor_y + rc_sz * 0.45)
+        if left_credits:
+            lc_sz, _ = _fit_text_size_and_x(
+                left_credits, sp0 * 1.04, min_sz, max(80.0, pw * 0.44), pw, align="left", margin_x=margin_x,
+            )
+            bot_y = max(bot_y, cred_anchor_y + lc_sz * 0.45)
+
+    # Account for _draw_handwritten_text per-word baseline drift (±0.18*sp) + phrase slope
+    return float(bot_y + 0.25 * sp0)
 
 
 def _estimate_system_notehead_extents(
@@ -183,6 +439,109 @@ def _part_has_active_content(part: Any, m_start: int, m_end: int) -> bool:
             if isinstance(ev, RestEvent) and not ev.is_measure_rest and str(ev.duration_kind).lower() != "whole":
                 return True
     return False
+
+
+_GENERIC_PART_NAME_RE = re.compile(r"^(?:P\d+|Part(?:\s+\d+)?|blank)$", re.IGNORECASE)
+_STAFF_SUFFIX_RE = re.compile(r"\s*\(Staff\s+\d+\)\s*$", re.IGNORECASE)
+
+
+def _display_part_name(part: Any) -> str:
+    """Return human-readable full part name (excluding generic P1/Part 1 placeholders)."""
+    raw = str(
+        getattr(part, "raw_part_name", None)
+        or getattr(part, "name", "")
+        or ""
+    ).strip()
+    cleaned = _STAFF_SUFFIX_RE.sub("", raw).strip()
+    if not cleaned or _GENERIC_PART_NAME_RE.fullmatch(cleaned):
+        return ""
+    return cleaned
+
+
+def _display_part_abbr(part: Any) -> str:
+    """Return non-empty part abbreviation (excluding generic placeholders)."""
+    abbr = str(getattr(part, "abbreviation", "") or "").strip()
+    if not abbr or _GENERIC_PART_NAME_RE.fullmatch(abbr):
+        return ""
+    return abbr
+
+
+def _extract_score_metadata(score: ParsedScore) -> Dict[str, Any]:
+    """Extract normalized title, subtitle, creator credits, and copyright from ``ParsedScore``."""
+    work_title = str(getattr(score, "work_title", None) or "").strip()
+    movement_title = str(getattr(score, "movement_title", None) or "").strip()
+    work_number = str(getattr(score, "work_number", None) or "").strip()
+    movement_number = str(getattr(score, "movement_number", None) or "").strip()
+    creators_raw = list(getattr(score, "creators", None) or ())
+    rights_list = [str(r).strip() for r in (getattr(score, "rights", None) or ()) if str(r).strip()]
+    credits_list = [
+        c for c in (getattr(score, "credits", None) or ())
+        if str(getattr(c, "text", "") or "").strip()
+    ]
+
+    has_real_meta = bool(
+        work_title
+        or movement_title
+        or work_number
+        or movement_number
+        or creators_raw
+        or rights_list
+        or credits_list
+    )
+
+    main_title = work_title or movement_title
+    subtitle_parts: List[str] = []
+    if work_title and movement_title and movement_title.lower() != work_title.lower():
+        subtitle_parts.append(movement_title)
+    if work_number and work_number.lower() not in (main_title or "").lower():
+        subtitle_parts.append(work_number)
+    if movement_number and movement_number.lower() not in (main_title or "").lower() and movement_number not in subtitle_parts:
+        subtitle_parts.append(movement_number)
+    subtitle = " — ".join(subtitle_parts)
+
+    right_parts: List[str] = []
+    left_parts: List[str] = []
+    for raw_role, raw_name in creators_raw:
+        cname = str(raw_name or "").strip()
+        if not cname:
+            continue
+        crole = str(raw_role or "").strip().lower()
+        if crole in ("lyricist", "poet", "text", "words", "librettist", "translator"):
+            if cname not in left_parts:
+                left_parts.append(cname)
+        elif crole == "arranger":
+            arr_txt = cname if cname.lower().startswith(("arr", "bearb")) else f"arr. {cname}"
+            if arr_txt not in right_parts:
+                right_parts.append(arr_txt)
+        else:
+            if cname not in right_parts:
+                right_parts.append(cname)
+
+    for cred in credits_list:
+        ct = str(getattr(cred, "credit_type", "") or "").strip().lower()
+        ctxt = str(getattr(cred, "text", "") or "").strip()
+        if not ctxt:
+            continue
+        if ct == "title" and not main_title:
+            main_title = ctxt
+        elif ct == "subtitle" and not subtitle and ctxt.lower() != main_title.lower():
+            subtitle = ctxt
+        elif ct in ("composer", "arranger") and not right_parts:
+            right_parts.append(ctxt)
+        elif ct in ("lyricist", "poet") and not left_parts:
+            left_parts.append(ctxt)
+        elif ct in ("rights", "copyright") and not rights_list:
+            rights_list.append(ctxt)
+
+    return {
+        "has_real_meta": has_real_meta,
+        "main_title": main_title,
+        "subtitle": subtitle,
+        "work_number": work_number,
+        "right_credits": ", ".join(right_parts),
+        "left_credits": ", ".join(left_parts),
+        "copyright_txt": "  |  ".join(rights_list),
+    }
 
 
 def resolve_conductor_page_size(
@@ -271,9 +630,37 @@ def layout_score_pages(
     has_left_bind = bind_mode in ("three_hole_punch", "wire_spiral_left", "book_gutter_shadow_left")
     if has_left_bind:
         ml_frac = max(ml_frac, 0.088)
+    is_dense_archival = bool(style.get("dense_archival", False))
+    is_dense_landscape = bool(style.get("dense_landscape", False))
     furn_mode = str(style.get("page_furniture_mode") or "none").strip().lower()
+    render_meta = bool(style.get("render_score_metadata", True))
+    score_meta = _extract_score_metadata(score)
+    has_meta_header = bool(
+        render_meta
+        and score_meta["has_real_meta"]
+        and (
+            score_meta["main_title"]
+            or score_meta["subtitle"]
+            or score_meta["right_credits"]
+            or score_meta["left_credits"]
+        )
+    )
+    has_meta_footer = bool(render_meta and score_meta["has_real_meta"] and score_meta["copyright_txt"])
     if furn_mode != "none":
         mt_frac = max(mt_frac, 0.112)
+    if has_meta_header:
+        has_second_hdr = bool(score_meta["subtitle"] or score_meta["right_credits"] or score_meta["left_credits"])
+        meta_mt = (0.105 if not has_second_hdr else 0.125) if not (is_dense_landscape or is_dense_archival) else 0.095
+        mt_frac = max(mt_frac, meta_mt)
+    if has_meta_footer:
+        meta_mb = 0.072 if not (is_dense_landscape or is_dense_archival) else 0.058
+        mb_frac = max(mb_frac, meta_mb)
+
+    max_pn_len = max((len(_display_part_name(p)[:24]) for p in parts), default=0)
+    max_abbr_len = max((len(_display_part_abbr(p)[:14]) for p in parts), default=0)
+    if not is_dense_archival and not is_dense_landscape and max_abbr_len > 0:
+        ml_frac = max(ml_frac, min(0.115, 0.052 + 0.0045 * min(10, max_abbr_len)))
+
     # Reserve clearance for optional dark/parchment scanner-bed margins
     border_style = str(style.get("scanner_border_mode") or "none").strip().lower()
     scan_frac = float(np.clip(style.get("scanner_margin_frac", 0.0), 0.0, 0.08 if border_style != "none" else 0.05))
@@ -286,13 +673,13 @@ def layout_score_pages(
     else:
         # Gently tighten overly generous outer margins when safe so manuscript ink coverage
         # matches real archival pages (~0.10-0.12) while keeping sp@1024 >= 4.5.
-        if not has_left_bind and ml_frac > 0.070:
+        if not has_left_bind and max_abbr_len == 0 and ml_frac > 0.070:
             ml_frac = max(0.050, ml_frac * 0.84)
         if mr_frac > 0.070:
             mr_frac = max(0.050, mr_frac * 0.84)
-        if furn_mode == "none" and mt_frac > 0.085:
+        if furn_mode == "none" and not has_meta_header and mt_frac > 0.085:
             mt_frac = max(0.055, mt_frac * 0.84)
-        if mb_frac > 0.075:
+        if not has_meta_footer and mb_frac > 0.075:
             mb_frac = max(0.050, mb_frac * 0.84)
 
     x_left_base = page_w * ml_frac
@@ -308,12 +695,22 @@ def layout_score_pages(
     skew_drift_px = float(np.clip(style.get("page_skew_drift_px", 0.0), -60.0, 60.0))
 
     staff_h = 4.0 * sp
-    has_lyrics = any(
-        isinstance(ev, NoteEvent) and bool(ev.lyrics)
+    part_verse_counts = [
+        len(
+            {
+                int(v_num)
+                for m in p.measures
+                for ev in m.events
+                if isinstance(ev, NoteEvent)
+                for v_num, _ in (tuple(ev.lyrics or ()) + tuple(getattr(ev, "lyric_extends", None) or ()))
+            }
+        )
         for p in parts
-        for m in p.measures
-        for ev in m.events
-    )
+    ]
+    max_verses = max(part_verse_counts, default=0)
+    bot_max_verses = part_verse_counts[-1] if part_verse_counts else 0
+    has_lyrics = max_verses > 0
+    stem_scale = max(1.0, float(style.get("stem_length_scale", 1.0) or 1.0))
     intra_gap_mult = float(np.clip(style.get("intra_gap_mult", 1.0), 0.52, 1.85))
     inter_gap_mult = float(np.clip(style.get("inter_system_gap_mult", 1.0), 0.42, 2.20))
     vcol_relax_sp = float(np.clip(style.get("inter_staff_collision_relax_sp", 0.0), 0.0, 0.9))
@@ -327,12 +724,17 @@ def layout_score_pages(
         pierce_sp = 0.0
     min_gap_sp = max(1.6, 2.4 - vcol_relax_sp)
     vr_mode = str(style.get("vertical_rhythm_mode") or "uniform").strip().lower()
+    extra_intra_verse_sp = max(0, max(part_verse_counts[:-1], default=0) - 1) * 1.95 * sp
+    extra_inter_verse_sp = max(0, bot_max_verses - 1) * 1.95 * sp
+    stem_extra_sp = max(0.0, stem_scale - 1.0) * 2.2 * sp
     if page_h >= 1500 and not has_explicit_sp:
-        intra_gap = ((5.6 if has_lyrics else 4.9) * sp * intra_gap_mult) if n_staves > 1 else 0.0
-        inter_system_gap = ((5.2 if has_lyrics else 4.6) * sp if n_staves == 1 else 4.3 * sp) * inter_gap_mult
+        intra_gap = (((5.6 if has_lyrics else 4.9) * sp + extra_intra_verse_sp + stem_extra_sp) * intra_gap_mult) if n_staves > 1 else 0.0
+        inter_base_sp = (5.2 if bot_max_verses > 0 else 4.6) if n_staves == 1 else (5.0 if bot_max_verses > 0 else 4.3)
+        inter_system_gap = (inter_base_sp * sp + extra_inter_verse_sp + stem_extra_sp) * inter_gap_mult
     else:
-        intra_gap = ((6.6 if has_lyrics else 5.9) * sp * intra_gap_mult) if n_staves > 1 else 0.0
-        inter_system_gap = ((7.4 if has_lyrics else 6.6) * sp if n_staves == 1 else 5.6 * sp) * inter_gap_mult
+        intra_gap = (((6.6 if has_lyrics else 5.9) * sp + extra_intra_verse_sp + stem_extra_sp) * intra_gap_mult) if n_staves > 1 else 0.0
+        inter_base_sp = (7.4 if bot_max_verses > 0 else 6.6) if n_staves == 1 else (6.6 if bot_max_verses > 0 else 5.6)
+        inter_system_gap = (inter_base_sp * sp + extra_inter_verse_sp + stem_extra_sp) * inter_gap_mult
 
     # Wire vertical_rhythm_mode into base inter/intra system vertical spacing
     if vr_mode == "crushed_collision_sketch":
@@ -372,8 +774,6 @@ def layout_score_pages(
 
     system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
 
-    is_dense_landscape = bool(style.get("dense_landscape", False))
-    is_dense_archival = bool(style.get("dense_archival", False))
     zero_inter_gap = bool(style.get("zero_inter_system_gap", False))
     avail_h = max(120.0, float(page_h) - margin_top - margin_bottom)
 
@@ -569,6 +969,9 @@ def layout_score_pages(
         right_walk = float(np.clip(0.62 * right_walk + rng.uniform(-0.65 * wander_amp_r, 0.65 * wander_amp_r), -wander_amp_r, wander_amp_r))
         right_pull = print_w * rng.uniform(0.0, rag_jitter_frac) if rag_jitter_frac > 0.0 else 0.0
         x_left = float(np.clip(x_left_base + indent + drift + left_walk, safe_left_min, x_right_base - 180.0))
+        if active_sys_count == 0 and max_pn_len > 0 and not is_dense_archival and not is_dense_landscape:
+            req_pn_left = page_w * min(0.16, 0.058 + 0.0042 * min(24, max_pn_len))
+            x_left = max(x_left, min(req_pn_left, x_right_base - 180.0))
         x_right = float(np.clip(x_right_base + drift - right_pull + right_walk, x_left + 160.0, safe_right_max))
         if x_right <= x_left + 160.0:
             x_left, x_right = x_left_base, x_right_base
@@ -597,11 +1000,19 @@ def layout_score_pages(
             # allows stem-tip/beam/lyric near-collisions & kiss-overlaps up to (0.35 + vcol_relax_sp)*sp,
             # or deep piercing up to pierce_sp*sp (2.0-3.0 sp) on messy/autograph profiles,
             # while enforcing hard notehead legibility floor (center-to-center >= (4.0 + min_gap_sp)*sp).
-            cur_top_ext_sp, cur_bot_ext_sp = _estimate_system_vertical_extents(parts, m_start, m_end)
+            cur_top_ext_sp, cur_bot_ext_sp = _estimate_system_vertical_extents(
+                parts, m_start, m_end, stem_length_scale=stem_scale
+            )
             cur_top_head_sp, cur_bot_head_sp = _estimate_system_notehead_extents(parts, m_start, m_end)
             if active_sys_count == 0:
-                # Push system 0 down when extreme high ledger lines (oct_7 / oct_8) would clip y=0
+                # Push system 0 down when headers/metadata or extreme high ledger lines would collide or clip
                 min_sys0_y = cur_top_ext_sp * sp + sp * 1.2
+                if has_meta_header or furn_mode != "none":
+                    hdr_bot_y = _estimate_header_bottom_y(
+                        score_meta, style, float(page_w), float(page_h), sp, x_left=x_left
+                    )
+                    if hdr_bot_y > 0.0:
+                        min_sys0_y = max(min_sys0_y, hdr_bot_y + (cur_top_ext_sp + 2.2) * sp)
                 max_sys0_y = max(y_cursor, page_h - margin_bottom - system_h + staff_h * 0.5)
                 if y_cursor < min_sys0_y:
                     y_cursor = min(min_sys0_y, max_sys0_y)
@@ -621,7 +1032,8 @@ def layout_score_pages(
                         overlap_px = (prev_bot_y + prev_bot_ext_sp * sp) - (y_cursor - cur_top_ext_sp * sp)
                         max_kiss_px = max(0.35 + vcol_relax_sp, pierce_sp) * sp
                         if overlap_px > max_kiss_px:
-                            nudge = min(overlap_px - max_kiss_px, 0.85 * sp)
+                            has_text_ext = (pierce_sp <= 1e-4) and (prev_bot_ext_sp > 4.45 or cur_top_ext_sp > 3.55)
+                            nudge = (overlap_px - max_kiss_px) if has_text_ext else min(overlap_px - max_kiss_px, 0.85 * sp)
                             if y_cursor + nudge + system_h - staff_h * 0.5 <= page_h - margin_bottom:
                                 y_cursor += nudge
 
@@ -749,8 +1161,8 @@ def layout_score_pages(
             if explicit_sys_bow is not None:
                 sys_bow_px = float(np.clip(explicit_sys_bow, -9.0, 9.0))
             else:
-                bow_lim = float(np.clip(bow_cfg_abs * 0.55, 0.6, 3.2))
-                sys_bow_px = float(np.clip(rng.uniform(-bow_lim, bow_lim), -3.2, 3.2))
+                bow_lim = float(np.clip(bow_cfg_abs * 0.55, 0.6, 3.2)) if bow_cfg_abs > 1e-4 else 0.0
+                sys_bow_px = float(np.clip(rng.uniform(-bow_lim, bow_lim), -3.2, 3.2)) if bow_lim > 1e-4 else 0.0
 
             sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
             if hide_empty_staves and active_sys_count >= 1 and len(parts) >= 2:
@@ -779,6 +1191,8 @@ def layout_score_pages(
                         staff_lines=max(1, min(8, int(getattr(p, "staff_lines", 5) or 5))),
                         bracket_group=getattr(p, "bracket_group", None),
                         barline_group=getattr(p, "barline_group", None),
+                        part_abbreviation=str(getattr(p, "abbreviation", "") or "").strip(),
+                        raw_part_name=getattr(p, "raw_part_name", None),
                     )
                 )
             sys_h_here = len(staves) * staff_h + max(0, len(staves) - 1) * intra_gap
@@ -1955,11 +2369,23 @@ def _draw_volta_bracket(
     ink_rgb: Any,
     style: Dict[str, Any],
     np_rng: np.random.Generator,
+    prose_boxes: Optional[List[Dict[str, Any]]] = None,
+    sys_idx: Optional[int] = None,
+    measure_idx: Optional[int] = None,
+    part_index: Optional[int] = None,
 ) -> None:
     """Draw a volta repeat bracket ('1.', '2.') above the top staff (5 archetypes)."""
     expressive_glyphs.draw_volta_variant(
         canvas, x0, x1, y_top, label, draw_left_hook, draw_right_hook, sp, ink_rgb, style, np_rng,
-        text_fn=lambda s, tx, ty, sz: _draw_handwritten_text(canvas, stroke_mod, s, tx, ty, sz, ink_rgb, style, np_rng),
+        text_fn=lambda s, tx, ty, sz: _draw_handwritten_text(
+            canvas, stroke_mod, s, tx, ty, sz, ink_rgb, style, np_rng,
+            sp=sp,
+            prose_boxes=prose_boxes,
+            prose_class="volta_label",
+            sys_idx=sys_idx,
+            measure_idx=measure_idx,
+            part_index=part_index,
+        ),
     )
 
 
@@ -2304,6 +2730,114 @@ def _draw_latin_ttf_word(
     return x + adv_lo
 
 
+def _resolve_hw_tier_and_role(
+    style: Dict[str, Any],
+    prose_class: str,
+    script_mode: str,
+) -> Tuple[str, str, str]:
+    """Return ``(font_tier, physics_tier, role)`` for ``unicode_text.resolve_handwriting_font``."""
+    pc = str(prose_class or "expression_text").strip().lower()
+    if pc == "lyric_line":
+        role = "lyric"
+        specific = style.get("lyrics_font_tier")
+    elif pc in ("title_header", "composer_credit", "copyright_footer", "page_number", "part_label"):
+        role = "title"
+        specific = style.get("header_font_tier")
+    elif pc == "chord_symbol":
+        role = "chord"
+        specific = style.get("chord_font_tier")
+    elif pc == "tempo_marking":
+        role = "tempo"
+        specific = None
+    else:
+        role = "expression"
+        specific = None
+
+    spec_norm = str(specific or "auto").strip().lower()
+    base_norm = str(style.get("text_legibility_tier") or "auto").strip().lower()
+    eff_tier = spec_norm if spec_norm not in ("", "auto") else (base_norm if base_norm not in ("", "auto") else "auto")
+
+    use_jazz_font = (
+        script_mode == "jazz_copyist"
+        or str(style.get("chord_font_style") or "").strip().lower() == "jazz"
+    )
+    font_tier = eff_tier
+    if pc in ("part_label", "copyright_footer"):
+        if eff_tier == "scrawled":
+            eff_tier = "cursive"
+        if font_tier == "scrawled":
+            font_tier = "cursive"
+    if pc == "chord_symbol" and use_jazz_font and spec_norm in ("", "auto"):
+        font_tier = "jazz_copyist"
+    elif script_mode == "cursive_kurrent" and eff_tier == "auto":
+        font_tier = "historical_cursive"
+    return font_tier, eff_tier, role
+
+
+def _compute_word_mask_anchor_offsets(
+    text: str,
+    primary_font_path: str,
+    fallback_map: Optional[Dict[str, Optional[str]]],
+    size_px: float,
+    tight_bbox: Tuple[float, float, float, float],
+    cursor: float,
+    y_baseline: float,
+) -> Tuple[int, int]:
+    """Align ``render_handwritten_word_mask`` ink mask cleanly to ``(cursor, y_baseline)``."""
+    from PIL import ImageDraw
+    from . import unicode_text
+
+    sz = max(4.0, float(size_px))
+    ss = 2
+    base_px_hi = max(8, int(round(sz * 1.12 * ss)))
+    fb_dict = fallback_map if isinstance(fallback_map, dict) else {}
+    primary_cmap = unicode_text.read_sfnt_cmap(primary_font_path, 0) if primary_font_path else frozenset()
+    dummy_draw = ImageDraw.Draw(Image.new("L", (4, 4), 0))
+
+    min_top_rel = float("inf")
+    max_bot_rel = float("-inf")
+    first_lsb = 0.0
+    got_first = False
+
+    for ch in unicode_text.normalize_nfc(text):
+        if ch.isspace():
+            continue
+        cp = ord(ch)
+        if primary_font_path and cp in primary_cmap:
+            fp_ch: Optional[str] = primary_font_path
+        else:
+            fp_ch = fb_dict.get(ch)
+        font_obj = unicode_text._load_pil_font(fp_ch, 0, base_px_hi) if fp_ch else None
+        if font_obj is not None:
+            try:
+                cb = dummy_draw.textbbox((0, 0), ch, font=font_obj)
+                ascent, _ = font_obj.getmetrics()
+                top_rel = float(cb[1] - ascent) / float(ss)
+                bot_rel = float(cb[3] - ascent) / float(ss)
+                if not got_first:
+                    first_lsb = float(cb[0]) / float(ss)
+                    got_first = True
+            except Exception:
+                top_rel, bot_rel = -0.72 * sz, 0.05 * sz
+                if not got_first:
+                    got_first = True
+        else:
+            top_rel, bot_rel = -0.72 * sz, 0.05 * sz
+            if not got_first:
+                got_first = True
+        min_top_rel = min(min_top_rel, top_rel)
+        max_bot_rel = max(max_bot_rel, bot_rel)
+
+    if not math.isfinite(min_top_rel) or not math.isfinite(max_bot_rel):
+        min_top_rel, max_bot_rel = -0.72 * sz, 0.05 * sz
+
+    tx0, ty0, _tx1, ty1 = tight_bbox
+    mid_rel_base = 0.5 * (min_top_rel + max_bot_rel)
+    y_off = int(round(y_baseline + mid_rel_base - 0.5 * (float(ty0) + float(ty1))))
+    x_off = int(round(cursor + first_lsb - float(tx0)))
+    return x_off, y_off
+
+
 def _draw_handwritten_text(
     canvas: Any,
     stroke_mod: Any,
@@ -2320,6 +2854,10 @@ def _draw_handwritten_text(
     sp: Optional[float] = None,
     prose_boxes: Optional[List[Dict[str, Any]]] = None,
     prose_class: str = "expression_text",
+    sys_idx: Optional[int] = None,
+    measure_idx: Optional[int] = None,
+    part_index: Optional[int] = None,
+    verse: Optional[int] = None,
 ) -> float:
     """Render handwritten text in matching active pen ink, slant, baseline drift, and cursive/handwritten physics."""
     if not text:
@@ -2329,6 +2867,10 @@ def _draw_handwritten_text(
     # Always resolve active pen ink_rgb (never fall back to generic gray/black serif on colored pen)
     active_ink = ink_rgb if ink_rgb is not None else style.get("ink_rgb", (0.12, 0.10, 0.08))
     ref_sp = float(sp) if (sp is not None and sp > 0.0) else float(size_px)
+    pc_low = str(prose_class or "").strip().lower()
+    is_label_or_footer = pc_low in ("part_label", "copyright_footer")
+    if is_label_or_footer:
+        size_px = max(float(size_px), max(11.0, ref_sp * 0.95))
 
     nfc_text = unicode_text.normalize_nfc(text)
     script_mode = _resolve_l3_script_style(style)
@@ -2368,14 +2910,23 @@ def _draw_handwritten_text(
 
     shear = math.tan(math.radians(float(np.clip(slant_deg, -24.0, 28.0))))
     w = max(0.85, size_px * (0.145 if bold else 0.105) * w_mult)
+    if is_label_or_footer:
+        w = max(1.10, w)
     cursor = x
     x_start = x
     base_op = float(style.get("stroke_opacity", style.get("opacity", 0.92)))
+    if is_label_or_footer:
+        base_op = max(base_op, 0.85)
 
     local_style = dict(style)
     local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), size_px * 0.06)
     local_style["tremor_px"] = min(float(style.get("tremor_px", 0.2)), size_px * 0.03)
     use_stroke_only = bool(style.get("use_stroke_font_only", False))
+    eff_preserve_case = bool(preserve_case) or (
+        str(prose_class or "").strip().lower() == "lyric_line"
+        and bool(style.get("preserve_lyric_case", True))
+    )
+    font_tier, eff_phys_tier, hw_role = _resolve_hw_tier_and_role(style, prose_class, script_mode)
 
     bbox_x0 = float("inf")
     bbox_y0 = float("inf")
@@ -2395,7 +2946,7 @@ def _draw_handwritten_text(
 
     for run_script, run_text in unicode_text.segment_text_runs(nfc_text):
         if run_script != "latin":
-            run_draw = run_text.upper() if (script_mode in ("all_caps_copyist", "jazz_copyist") and not preserve_case) else run_text
+            run_draw = run_text.upper() if (script_mode in ("all_caps_copyist", "jazz_copyist") and not eff_preserve_case) else run_text
             word_dy = float(np_rng.uniform(-0.14, 0.14)) * ref_sp if len(run_draw.strip()) >= 2 else 0.0
             word_style = dict(local_style)
             word_style["stroke_opacity"] = float(np.clip(base_op * float(np_rng.uniform(0.90, 1.06)), 0.40, 1.0))
@@ -2429,8 +2980,7 @@ def _draw_handwritten_text(
                 cursor += size_px * 0.42 * adv_mult * len(tok)
                 continue
 
-            tok_draw = tok.upper() if (script_mode in ("all_caps_copyist", "jazz_copyist") and not preserve_case) else tok
-            alpha_count = sum(1 for c in tok_draw if c.isalpha())
+            tok_draw = tok.upper() if (script_mode in ("all_caps_copyist", "jazz_copyist") and not eff_preserve_case) else tok
             # Subtle per-word baseline drift (±0.10-0.18 * sp) on words; tiny jitter on single symbols
             if len(tok_draw) >= 2:
                 drift_mag = float(np_rng.uniform(0.10, 0.18)) * ref_sp
@@ -2443,57 +2993,91 @@ def _draw_handwritten_text(
             word_style = dict(local_style)
             word_op_mult = float(np_rng.uniform(0.90, 1.06))
             word_style["stroke_opacity"] = float(np.clip(base_op * word_op_mult, 0.40, 1.0))
+            if is_label_or_footer:
+                word_style["stroke_opacity"] = max(float(word_style["stroke_opacity"]), 0.85)
+                word_style["dry_brush"] = min(float(word_style.get("dry_brush", 0.12)), 0.14)
             word_w = w * float(np_rng.uniform(0.94, 1.06))
+            if is_label_or_footer:
+                word_w = max(1.10, word_w)
 
-            # Prefer bundled/discovered SIL OFL 1.1 handwriting TrueType/OpenType fonts
-            # when available and strictly covered by SFNT cmap (zero tofu).
-            use_jazz_font = (
-                script_mode == "jazz_copyist"
-                or str(word_style.get("chord_font_style") or "").strip().lower() == "jazz"
-            )
-            min_alpha = 1 if (use_jazz_font and prose_class == "chord_symbol") else 2
-            if not use_stroke_only and alpha_count >= min_alpha:
-                if use_jazz_font:
-                    resolved_ttf = _resolve_jazz_handwritten_font(
+            # Route ALL non-whitespace Latin tokens (min_alpha = 0) through the 133-font
+            # handwriting resolver + per-char handwriting physics renderer when not use_stroke_only.
+            if not use_stroke_only:
+                raw_fseed = word_style.get("font_seed")
+                font_seed = int(raw_fseed) if raw_fseed is not None else 0
+                strict_open = word_style.get("strict_open_fonts")
+                resolved_hw: Optional[Dict[str, Any]] = None
+                pref_chord = word_style.get("preferred_chord_font")
+                if prose_class == "chord_symbol" and pref_chord:
+                    pref_res = _resolve_jazz_handwritten_font(
                         tok_draw,
-                        strict_open_fonts=word_style.get("strict_open_fonts"),
-                        seed=word_style.get("font_seed"),
-                        preferred_font=word_style.get("preferred_chord_font"),
+                        strict_open_fonts=strict_open,
+                        seed=font_seed,
+                        preferred_font=pref_chord,
                     )
-                else:
-                    resolved_ttf = _resolve_latin_handwritten_font(
+                    if pref_res is not None:
+                        resolved_hw = {
+                            "font_path": pref_res[0],
+                            "tier": eff_phys_tier if eff_phys_tier not in ("", "auto") else "jazz_copyist",
+                            "fallback_map": None,
+                        }
+                if resolved_hw is None:
+                    resolved_hw = unicode_text.resolve_handwriting_font(
                         tok_draw,
-                        script_mode,
-                        italic=italic,
-                        strict_open_fonts=word_style.get("strict_open_fonts"),
-                        seed=word_style.get("font_seed"),
+                        tier=font_tier,
+                        role=hw_role,
+                        seed=font_seed,
+                        strict_open_fonts=True if strict_open is None else bool(strict_open),
                     )
-                if resolved_ttf is not None:
-                    ttf_x0 = cursor
-                    ttf_end = _draw_latin_ttf_word(
-                        canvas,
+                if resolved_hw is not None:
+                    phys_tier = eff_phys_tier if eff_phys_tier not in ("", "auto") else resolved_hw["tier"]
+                    if is_label_or_footer and phys_tier == "scrawled":
+                        phys_tier = "legible" if size_px < 15.0 else "cursive"
+                    word_seed = int(np_rng.integers(0, 2**31 - 1))
+                    mask_lo, adv_px, tight_bbox = unicode_text.render_handwritten_word_mask(
                         tok_draw,
-                        cursor,
-                        y_baseline + word_dy,
+                        resolved_hw["font_path"],
                         size_px,
-                        active_ink,
-                        word_style,
-                        np_rng,
-                        font_path=resolved_ttf[0],
-                        font_idx=resolved_ttf[1],
+                        tier=phys_tier,
+                        seed=word_seed,
                         slant_deg=slant_deg,
                         bold=bold,
-                        adv_mult=adv_mult,
+                        fallback_font_path=resolved_hw.get("fallback_map"),
                     )
-                    if ttf_end is not None:
-                        _expand_bbox(
-                            ttf_x0 - max(0.0, size_px * 0.15 * abs(shear)),
-                            y_baseline + word_dy - size_px * 1.15,
-                            ttf_end + max(0.0, size_px * 0.20 * abs(shear)),
-                            y_baseline + word_dy + size_px * 0.35,
+                    tx0, ty0, tx1, ty1 = tight_bbox
+                    if tx1 > tx0 and ty1 > ty0:
+                        x_off, y_off = _compute_word_mask_anchor_offsets(
+                            tok_draw,
+                            str(resolved_hw["font_path"]),
+                            resolved_hw.get("fallback_map"),
+                            size_px,
+                            tight_bbox,
+                            cursor,
+                            y_baseline + word_dy,
                         )
-                        cursor = ttf_end
-                        continue
+                        op_scale = float(np.clip(word_style["stroke_opacity"] / 0.92, 0.45, 1.05))
+                        if is_label_or_footer:
+                            op_scale = max(op_scale, 0.92)
+                        mask_max = float(mask_lo.max())
+                        if 1e-4 < mask_max < 0.72:
+                            target_peak = 0.92 if is_label_or_footer else 0.86
+                            op_scale *= min(2.4, target_peak / max(mask_max, 0.15))
+                        mask_draw = (
+                            np.clip(mask_lo * np.float32(op_scale), 0.0, 1.0).astype(np.float32)
+                            if abs(op_scale - 1.0) > 1e-3
+                            else mask_lo
+                        )
+                        unicode_text._composite_warped_mask(
+                            canvas, mask_draw, x_off, y_off, active_ink, word_style, np_rng
+                        )
+                        _expand_bbox(
+                            float(x_off) + float(tx0),
+                            float(y_off) + float(ty0),
+                            float(x_off) + float(tx1),
+                            float(y_off) + float(ty1),
+                        )
+                    cursor += max(size_px * 0.25, float(adv_px)) * adv_mult
+                    continue
 
             norm_tok = "".join(_TEXT_CHAR_NORMALIZE.get(c, c) for c in tok_draw)
             prev_end: Optional[Tuple[float, float]] = None
@@ -2545,23 +3129,121 @@ def _draw_handwritten_text(
         bx1 = max(0.0, min(cw, bbox_x1)) if cw > 0.0 else bbox_x1
         by1 = max(0.0, min(ch_h, bbox_y1)) if ch_h > 0.0 else bbox_y1
         if bx1 > bx0 and by1 > by0:
-            prose_boxes.append(
-                {
-                    "x0": round(float(bx0), 2),
-                    "y0": round(float(by0), 2),
-                    "x1": round(float(bx1), 2),
-                    "y1": round(float(by1), 2),
-                    "class_name": str(prose_class),
-                    "orientation_deg": round(float(math.degrees(math.atan(phrase_slope))), 2),
-                    "text": nfc_text.strip(),
-                }
-            )
+            force_upper = script_mode in ("all_caps_copyist", "jazz_copyist") and not eff_preserve_case
+            gt_text = nfc_text.upper().strip() if force_upper else nfc_text.strip()
+            pb_item: Dict[str, Any] = {
+                "x0": round(float(bx0), 2),
+                "y0": round(float(by0), 2),
+                "x1": round(float(bx1), 2),
+                "y1": round(float(by1), 2),
+                "class_name": str(prose_class),
+                "orientation_deg": round(float(math.degrees(math.atan(phrase_slope))), 2),
+                "text": gt_text,
+            }
+            if sys_idx is not None:
+                pb_item["sys_idx"] = int(sys_idx)
+            if measure_idx is not None:
+                pb_item["measure_idx"] = int(measure_idx)
+            if part_index is not None:
+                pb_item["part_index"] = int(part_index)
+            if verse is not None:
+                pb_item["verse"] = int(verse)
+            prose_boxes.append(pb_item)
     return cursor
 
 
 _METRONOME_RE = re.compile(
-    r"(?:(?<!\w)([qhe])(\.?)|([♩♪𝅗𝅥𝅘𝅥𝅘𝅥𝅮])(\.?))\s*=\s*(\d+(?:\s*[-–]\s*\d+)?)"
+    r"(?:(?<!\w)([bwhqestx])(\.?)|([𝅜𝅝𝅗𝅥♩𝅘𝅥♪𝅘𝅥𝅮𝅘𝅥𝅯𝅘𝅥𝅰𝅘𝅥𝅱])(\.?))(?!\w)\s*=\s*"
+    r"(?:(\d+(?:\s*[-–]\s*\d+)?)|(?:(?<!\w)([bwhqestx])(\.?)|([𝅜𝅝𝅗𝅥♩𝅘𝅥♪𝅘𝅥𝅮𝅘𝅥𝅯𝅘𝅥𝅰𝅘𝅥𝅱])(\.?))(?!\w))"
 )
+
+_METRONOME_SYM_SPEC: Dict[str, Tuple[str, bool, int]] = {
+    "b": ("breve", False, 0),
+    "𝅜": ("breve", False, 0),
+    "w": ("whole", False, 0),
+    "𝅝": ("whole", False, 0),
+    "h": ("half", True, 0),
+    "𝅗𝅥": ("half", True, 0),
+    "q": ("filled", True, 0),
+    "♩": ("filled", True, 0),
+    "𝅘𝅥": ("filled", True, 0),
+    "e": ("filled", True, 1),
+    "♪": ("filled", True, 1),
+    "𝅘𝅥𝅮": ("filled", True, 1),
+    "s": ("filled", True, 2),
+    "𝅘𝅥𝅯": ("filled", True, 2),
+    "t": ("filled", True, 3),
+    "𝅘𝅥𝅰": ("filled", True, 3),
+    "x": ("filled", True, 4),
+    "𝅘𝅥𝅱": ("filled", True, 4),
+}
+
+
+def _draw_metronome_note_glyph(
+    canvas: Any,
+    stroke_mod: Any,
+    glyph_mod: Any,
+    sym: str,
+    has_dot: bool,
+    x: float,
+    y_baseline: float,
+    sp: float,
+    ink_rgb: Any,
+    style: Dict[str, Any],
+    np_rng: np.random.Generator,
+) -> Tuple[float, Tuple[float, float, float, float]]:
+    """Draw a miniature metronome notehead+stem+flag(+dot) and return ``(next_x, bounds_xyxy)``."""
+    dur_kind, has_stem, n_flags = _METRONOME_SYM_SPEC.get(sym, ("filled", True, 0))
+    sp_met = max(5.0, sp * 0.66)
+    nh_cx = x + sp_met * 0.65
+    nh_cy = y_baseline - sp_met * 0.35
+    glyph_mod.draw_notehead(
+        canvas=canvas,
+        duration_kind=dur_kind,
+        cx=nh_cx,
+        cy=nh_cy,
+        sp=sp_met,
+        color_rgb=ink_rgb,
+        style=style,
+        rng=np_rng,
+    )
+    if has_stem:
+        stem_x = nh_cx + sp_met * 0.48
+        glyph_mod.draw_stem_and_flag(
+            canvas=canvas,
+            x=stem_x,
+            y0=nh_cy,
+            y1=nh_cy - sp_met * 2.85,
+            sp=sp_met,
+            flags=n_flags,
+            stem_up=True,
+            color_rgb=ink_rgb,
+            style=style,
+            rng=np_rng,
+            beamed=False,
+            scale_length=False,
+        )
+        adv = sp_met * (1.85 if n_flags > 0 else 1.35)
+        top_y = nh_cy - sp_met * 2.90
+    else:
+        adv = sp_met * 1.45
+        top_y = nh_cy - sp_met * 0.65
+
+    if has_dot:
+        dot_r = max(1.0, sp_met * 0.19)
+        stroke_mod.draw_filled_blob(
+            canvas,
+            nh_cx + sp_met * 0.92,
+            nh_cy - sp_met * 0.05,
+            dot_r,
+            dot_r,
+            0.0,
+            ink_rgb,
+            style,
+            hollow=False,
+        )
+        adv += sp_met * 0.45
+    return x + adv, (nh_cx - sp_met * 0.70, top_y, x + adv, nh_cy + sp_met * 0.65)
 
 
 def _draw_tempo_marking(
@@ -2579,86 +3261,61 @@ def _draw_tempo_marking(
     bold: bool = True,
     prose_boxes: Optional[List[Dict[str, Any]]] = None,
     prose_class: str = "tempo_marking",
+    sys_idx: Optional[int] = None,
+    measure_idx: Optional[int] = None,
+    part_index: Optional[int] = None,
 ) -> float:
-    """Render tempo/metronome markings, replacing literal 'q = 150' with a drawn notehead+stem '= 150'."""
+    """Render tempo/metronome markings, replacing literal 'q = 150' or 'q. = h' with drawn noteheads."""
     if not text:
         return x
     size_px = sp * 1.05
+    script_mode_t = _resolve_l3_script_style(style)
+    force_upper_t = script_mode_t in ("all_caps_copyist", "jazz_copyist")
     cursor = x
     pos = 0
     sub_boxes: Optional[List[Dict[str, Any]]] = [] if prose_boxes is not None else None
     met_bounds: List[Tuple[float, float, float, float]] = []
+    gt_parts: List[str] = []
     for m in _METRONOME_RE.finditer(text):
         prefix = text[pos : m.start()]
         if prefix:
+            gt_parts.append(prefix.upper() if force_upper_t else prefix)
             cursor = _draw_handwritten_text(
                 canvas, stroke_mod, prefix, cursor, y_baseline, size_px,
                 ink_rgb, style, np_rng, italic=italic, bold=bold, sp=sp,
                 prose_boxes=sub_boxes, prose_class=prose_class,
             )
-        ascii_sym, ascii_dot, uni_sym, uni_dot, bpm_str = m.groups()
+        ascii_sym, ascii_dot, uni_sym, uni_dot, bpm_str, rhs_ascii, rhs_adot, rhs_uni, rhs_udot = m.groups()
         sym = ascii_sym or uni_sym or "q"
         has_dot = bool(ascii_dot or uni_dot)
-        if sym in ("h", "𝅗𝅥"):
-            dur_kind = "half"
-            n_flags = 0
-        elif sym in ("e", "♪", "𝅘𝅥𝅮"):
-            dur_kind = "filled"
-            n_flags = 1
-        else:
-            dur_kind = "filled"
-            n_flags = 0
-
-        sp_met = max(5.0, sp * 0.66)
-        nh_cx = cursor + sp_met * 0.65
-        nh_cy = y_baseline - sp_met * 0.35
-        glyph_mod.draw_notehead(
-            canvas=canvas,
-            duration_kind=dur_kind,
-            cx=nh_cx,
-            cy=nh_cy,
-            sp=sp_met,
-            color_rgb=ink_rgb,
-            style=style,
-            rng=np_rng,
+        cursor, mb_lhs = _draw_metronome_note_glyph(
+            canvas, stroke_mod, glyph_mod, sym, has_dot, cursor, y_baseline, sp, ink_rgb, style, np_rng
         )
-        stem_x = nh_cx + sp_met * 0.48
-        glyph_mod.draw_stem_and_flag(
-            canvas=canvas,
-            x=stem_x,
-            y0=nh_cy,
-            y1=nh_cy - sp_met * 2.85,
-            sp=sp_met,
-            flags=n_flags,
-            stem_up=True,
-            color_rgb=ink_rgb,
-            style=style,
-            rng=np_rng,
-            beamed=False,
-            scale_length=False,
-        )
-        adv = sp_met * (1.85 if n_flags > 0 else 1.35)
-        if has_dot:
-            stroke_mod.draw_ink_dot(
-                canvas,
-                nh_cx + sp_met * 0.92,
-                nh_cy - sp_met * 0.05,
-                max(1.0, sp_met * 0.19),
-                ink_rgb,
-                style,
+        met_bounds.append(mb_lhs)
+        gt_parts.append(m.group(0))
+        if bpm_str:
+            cursor = _draw_handwritten_text(
+                canvas, stroke_mod, f" = {bpm_str}", cursor, y_baseline, size_px,
+                ink_rgb, style, np_rng, italic=italic, bold=bold, sp=sp,
+                prose_boxes=sub_boxes, prose_class=prose_class,
             )
-            adv += sp_met * 0.45
-        met_bounds.append((nh_cx - sp_met * 0.70, nh_cy - sp_met * 2.90, cursor + adv, nh_cy + sp_met * 0.65))
-        cursor += adv
-        cursor = _draw_handwritten_text(
-            canvas, stroke_mod, f" = {bpm_str}", cursor, y_baseline, size_px,
-            ink_rgb, style, np_rng, italic=italic, bold=bold, sp=sp,
-            prose_boxes=sub_boxes, prose_class=prose_class,
-        )
+        else:
+            cursor = _draw_handwritten_text(
+                canvas, stroke_mod, " = ", cursor, y_baseline, size_px,
+                ink_rgb, style, np_rng, italic=italic, bold=bold, sp=sp,
+                prose_boxes=sub_boxes, prose_class=prose_class,
+            )
+            rhs_sym = rhs_ascii or rhs_uni or "q"
+            rhs_dot = bool(rhs_adot or rhs_udot)
+            cursor, mb_rhs = _draw_metronome_note_glyph(
+                canvas, stroke_mod, glyph_mod, rhs_sym, rhs_dot, cursor, y_baseline, sp, ink_rgb, style, np_rng
+            )
+            met_bounds.append(mb_rhs)
         pos = m.end()
 
     tail = text[pos:]
     if tail:
+        gt_parts.append(tail.upper() if force_upper_t else tail)
         cursor = _draw_handwritten_text(
             canvas, stroke_mod, tail, cursor, y_baseline, size_px,
             ink_rgb, style, np_rng, italic=italic, bold=bold, sp=sp,
@@ -2678,17 +3335,23 @@ def _draw_tempo_marking(
             by1 = max(0.0, min(ch_h, max(ys1))) if ch_h > 0.0 else max(ys1)
             if bx1 > bx0 and by1 > by0:
                 orient = float(sub_boxes[0]["orientation_deg"]) if sub_boxes else 0.0
-                prose_boxes.append(
-                    {
-                        "x0": round(float(bx0), 2),
-                        "y0": round(float(by0), 2),
-                        "x1": round(float(bx1), 2),
-                        "y1": round(float(by1), 2),
-                        "class_name": str(prose_class),
-                        "orientation_deg": round(orient, 2),
-                        "text": text.strip(),
-                    }
-                )
+                gt_tmp_txt = "".join(gt_parts).strip() or (text.upper().strip() if force_upper_t else text.strip())
+                pb_tmp: Dict[str, Any] = {
+                    "x0": round(float(bx0), 2),
+                    "y0": round(float(by0), 2),
+                    "x1": round(float(bx1), 2),
+                    "y1": round(float(by1), 2),
+                    "class_name": str(prose_class),
+                    "orientation_deg": round(orient, 2),
+                    "text": gt_tmp_txt,
+                }
+                if sys_idx is not None:
+                    pb_tmp["sys_idx"] = int(sys_idx)
+                if measure_idx is not None:
+                    pb_tmp["measure_idx"] = int(measure_idx)
+                if part_index is not None:
+                    pb_tmp["part_index"] = int(part_index)
+                prose_boxes.append(pb_tmp)
     return cursor
 
 
@@ -2781,6 +3444,9 @@ def _draw_harmony_symbol(
     style: Dict[str, Any],
     np_rng: np.random.Generator,
     prose_boxes: Optional[List[Dict[str, Any]]] = None,
+    sys_idx: Optional[int] = None,
+    measure_idx: Optional[int] = None,
+    part_index: Optional[int] = None,
 ) -> float:
     """Render a handwritten chord symbol (<harm>) above the staff, preserving musical case."""
     if not text:
@@ -2856,17 +3522,22 @@ def _draw_harmony_symbol(
                     prose_class="chord_symbol",
                 )
             if prose_boxes is not None and sub_boxes:
-                prose_boxes.append(
-                    {
-                        "x0": min(b["x0"] for b in sub_boxes),
-                        "y0": min(b["y0"] for b in sub_boxes),
-                        "x1": max(b["x1"] for b in sub_boxes),
-                        "y1": max(b["y1"] for b in sub_boxes),
-                        "class_name": "chord_symbol",
-                        "orientation_deg": 0.0,
-                        "text": disp_text,
-                    }
-                )
+                pb_ch: Dict[str, Any] = {
+                    "x0": min(b["x0"] for b in sub_boxes),
+                    "y0": min(b["y0"] for b in sub_boxes),
+                    "x1": max(b["x1"] for b in sub_boxes),
+                    "y1": max(b["y1"] for b in sub_boxes),
+                    "class_name": "chord_symbol",
+                    "orientation_deg": 0.0,
+                    "text": disp_text,
+                }
+                if sys_idx is not None:
+                    pb_ch["sys_idx"] = int(sys_idx)
+                if measure_idx is not None:
+                    pb_ch["measure_idx"] = int(measure_idx)
+                if part_index is not None:
+                    pb_ch["part_index"] = int(part_index)
+                prose_boxes.append(pb_ch)
             return cur_x
 
     return _draw_handwritten_text(
@@ -2885,6 +3556,9 @@ def _draw_harmony_symbol(
         sp=sp,
         prose_boxes=prose_boxes,
         prose_class="chord_symbol",
+        sys_idx=sys_idx,
+        measure_idx=measure_idx,
+        part_index=part_index,
     )
 
 
@@ -2901,6 +3575,9 @@ def _draw_rehearsal_mark(
     np_rng: np.random.Generator,
     prose_boxes: Optional[List[Dict[str, Any]]] = None,
     above_harm_xs: Optional[Sequence[float]] = None,
+    sys_idx: Optional[int] = None,
+    measure_idx: Optional[int] = None,
+    part_index: Optional[int] = None,
 ) -> None:
     """Render a handwritten rehearsal mark (<reh>) with box, circle, diamond, bracket, or plain letter enclosure."""
     if not text:
@@ -2941,6 +3618,9 @@ def _draw_rehearsal_mark(
         sp=sp,
         prose_boxes=prose_boxes,
         prose_class="rehearsal_mark",
+        sys_idx=sys_idx,
+        measure_idx=measure_idx,
+        part_index=part_index,
     )
     w_box = max(sp * 1.15, tx1 - tx0)
     cx = tx0 + 0.5 * w_box
@@ -3033,6 +3713,10 @@ def _draw_figured_bass(
     ink_rgb: Any,
     style: Dict[str, Any],
     np_rng: np.random.Generator,
+    prose_boxes: Optional[List[Dict[str, Any]]] = None,
+    sys_idx: Optional[int] = None,
+    measure_idx: Optional[int] = None,
+    part_index: Optional[int] = None,
 ) -> None:
     """Render stacked handwritten figured bass numerals (<fb>) with optional slash & extender."""
     if not figures and not extend:
@@ -3061,6 +3745,12 @@ def _draw_figured_bass(
             italic=False,
             bold=False,
             preserve_case=True,
+            sp=sp,
+            prose_boxes=prose_boxes,
+            prose_class="figured_bass",
+            sys_idx=sys_idx,
+            measure_idx=measure_idx,
+            part_index=part_index,
         )
         if has_slash:
             slash = np.array(
@@ -3243,6 +3933,36 @@ def _modulate_event_style(
     return ev_style
 
 
+def _fit_text_size_and_x(
+    text: str,
+    desired_sz: float,
+    min_sz: float,
+    max_w: float,
+    page_w: float,
+    *,
+    align: str = "center",
+    margin_x: float = 48.0,
+    right_edge: Optional[float] = None,
+    char_w_ratio: float = 0.52,
+) -> Tuple[float, float]:
+    """Scale font size smoothly (never truncating text) and compute aligned x position."""
+    n_ch = max(1, len(text))
+    est_w = float(n_ch) * desired_sz * char_w_ratio
+    if est_w > max_w and max_w > 1.0:
+        sz = max(min_sz, max_w / (float(n_ch) * char_w_ratio))
+    else:
+        sz = desired_sz
+    est_w_fit = float(n_ch) * sz * char_w_ratio
+    if align == "right":
+        r_edge = float(right_edge) if right_edge is not None else float(page_w) - margin_x
+        tx = max(margin_x, r_edge - est_w_fit)
+    elif align == "left":
+        tx = margin_x
+    else:
+        tx = max(margin_x, 0.5 * (float(page_w) - est_w_fit))
+    return float(sz), float(tx)
+
+
 def _draw_page_furniture(
     canvas: Any,
     score: ParsedScore,
@@ -3252,53 +3972,109 @@ def _draw_page_furniture(
     ink_rgb: Optional[Any] = None,
     prose_boxes: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
-    """Draw optional top-margin title header, composer/folio metadata, and part labels."""
+    """Draw score metadata headers/footers (title, subtitle, creators, copyright) and page furniture."""
     mode = str(style.get("page_furniture_mode") or "none").strip().lower()
-    if mode == "none" or not systems or not systems[0].staves:
+    render_meta = bool(style.get("render_score_metadata", True))
+    meta = _extract_score_metadata(score)
+    use_real_meta = bool(render_meta and meta["has_real_meta"])
+
+    if (mode == "none" and not use_real_meta) or not systems:
+        return
+    ref_sys = next((s for s in systems if not s.is_blank_prerule and s.staves), None)
+    if ref_sys is None:
+        ref_sys = systems[0] if systems[0].staves else None
+    if ref_sys is None or not ref_sys.staves:
         return
     if ink_rgb is None:
         ink_rgb = style.get("ink_rgb", (0.12, 0.10, 0.08))
-    page_w, page_h = canvas.width, canvas.height
-    title = (score.title or "Etude in D Major").strip()
-    if len(title) > 36:
-        title = title[:36].strip()
-    top_y = max(48.0, min(float(systems[0].staves[0].y_center) - 5.6 * float(systems[0].staves[0].sp), page_h * 0.075))
-    sp0 = float(systems[0].staves[0].sp)
+    page_w, page_h = float(canvas.width), float(canvas.height)
+    sp0 = float(ref_sys.staves[0].sp)
+    first_staff_top = float(ref_sys.staves[0].y_center) - 2.0 * sp0
+    top_y = max(36.0, min(float(ref_sys.staves[0].y_center) - 5.6 * sp0, page_h * 0.065))
+    margin_x = max(page_w * 0.06, min(page_w * 0.18, float(ref_sys.x_left) * 0.85 if ref_sys.x_left > 0 else page_w * 0.06))
+    max_title_w = max(120.0, page_w - 2.0 * margin_x)
+    min_sz = max(6.0, sp0 * 0.65)
+    title = (meta["main_title"] if (use_real_meta and meta["main_title"]) else (score.title or "Etude in D Major")).strip()
 
-    if mode == "jazz_realbook_chart":
+    drew_subtitle = False
+    drew_right_credit = False
+    drew_left_credit = False
+    cred_anchor_y = top_y + sp0 * 1.45
+
+    if mode == "none":
+        title_y = max(28.0, min(top_y, first_staff_top - sp0 * 4.2)) if first_staff_top > sp0 * 5.0 else top_y
+        next_y = title_y
+        if meta["main_title"]:
+            t_sz, t_x = _fit_text_size_and_x(
+                title, sp0 * 1.85, min_sz, max_title_w, page_w, align="center", margin_x=margin_x,
+            )
+            _draw_handwritten_text(
+                canvas, stroke_engine, title, t_x, title_y, t_sz, ink_rgb, style, np_rng,
+                bold=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header",
+            )
+            next_y = title_y + t_sz * 1.15
+        if meta["subtitle"] and next_y <= first_staff_top - sp0 * 2.0:
+            s_sz, s_x = _fit_text_size_and_x(
+                meta["subtitle"], sp0 * 1.16, min_sz, max_title_w * 0.86, page_w, align="center", margin_x=margin_x,
+            )
+            _draw_handwritten_text(
+                canvas, stroke_engine, meta["subtitle"], s_x, next_y, s_sz, ink_rgb, style, np_rng,
+                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header",
+            )
+            drew_subtitle = True
+            next_y += s_sz * 1.15
+        cred_anchor_y = min(next_y, max(title_y + sp0 * 0.9, first_staff_top - sp0 * 2.0))
+    elif mode == "jazz_realbook_chart":
         t_up = title.upper()
-        sz = sp0 * 2.1
-        est_w = len(t_up) * sz * 0.56
-        tx = max(page_w * 0.08, 0.5 * (page_w - est_w))
+        sz, tx = _fit_text_size_and_x(
+            t_up, sp0 * 2.1, min_sz, max_title_w, page_w, align="center", margin_x=margin_x, char_w_ratio=0.56,
+        )
         end_x = _draw_handwritten_text(canvas, stroke_engine, t_up, tx, top_y, sz, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
         _ul_bow = float(np_rng.uniform(-0.10, 0.10)) * sp0 if float(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0) > 1e-4 else 0.0
         stroke_engine.draw_calligraphic_polyline(
             canvas, np.array([[tx, top_y + sp0 * 0.45], [0.5 * (tx + end_x), top_y + sp0 * 0.42 + _ul_bow], [end_x, top_y + sp0 * 0.40]], dtype=np.float64),
             ink_rgb, max(1.8, sp0 * 0.22), style, kind="annotation",
         )
-        _draw_handwritten_text(canvas, stroke_engine, "MEDIUM SWING", page_w * 0.74, top_y + sp0 * 1.4, sp0 * 0.95, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="tempo_marking")
+        if not (use_real_meta and meta["right_credits"]):
+            _draw_handwritten_text(canvas, stroke_engine, "MEDIUM SWING", page_w * 0.74, top_y + sp0 * 1.4, sp0 * 0.95, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="tempo_marking")
+        cred_anchor_y = top_y + sz * 1.15
     elif mode == "baroque_archival_folio":
-        sz = sp0 * float(np_rng.uniform(1.45, 1.85))
-        est_w = len(title) * sz * 0.52
-        tx = max(page_w * 0.10, 0.5 * (page_w - est_w) + float(np_rng.uniform(-0.04, 0.04)) * page_w)
+        sz, tx = _fit_text_size_and_x(
+            title, sp0 * float(np_rng.uniform(1.45, 1.85)), min_sz, max_title_w * 0.80, page_w, align="center", margin_x=page_w * 0.10,
+        )
+        tx = max(page_w * 0.10, tx + float(np_rng.uniform(-0.03, 0.03)) * page_w)
         ty = top_y + float(np_rng.uniform(-0.35, 0.35)) * sp0
-        _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
+        _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
         fol_num = int(np_rng.integers(1, 36))
         fol_side = "r" if float(np_rng.random()) < 0.5 else "v"
         _draw_handwritten_text(canvas, stroke_engine, f"fol. {fol_num}{fol_side}", page_w * float(np_rng.uniform(0.83, 0.89)), ty - sp0 * 0.2, sp0 * 0.95, ink_rgb, style, np_rng, italic=True, sp=sp0, prose_boxes=prose_boxes, prose_class="page_number")
+        cred_anchor_y = ty + sz * 1.15
     elif mode == "orchestral_conductor_part":
         _draw_handwritten_text(canvas, stroke_engine, "FULL SCORE", page_w * 0.08, top_y, sp0 * 1.4, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="part_label")
-        _draw_handwritten_text(canvas, stroke_engine, title, page_w * 0.36, top_y, sp0 * 1.5, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
+        t_sz, t_tx = _fit_text_size_and_x(
+            title, sp0 * 1.5, min_sz, max(100.0, page_w * 0.56), page_w, align="center", margin_x=page_w * 0.25,
+        )
+        _draw_handwritten_text(canvas, stroke_engine, title, t_tx, top_y, t_sz, ink_rgb, style, np_rng, bold=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
         _draw_handwritten_text(canvas, stroke_engine, str(int(np_rng.integers(1, 24))), page_w * 0.90, top_y, sp0 * 1.2, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="page_number")
+        cred_anchor_y = top_y + t_sz * 1.15
     elif mode == "student_homework_sheet":
-        _draw_handwritten_text(canvas, stroke_engine, "Ex. 4", page_w * 0.11, top_y, sp0 * 1.35, ink_rgb, style, np_rng, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
-        _draw_handwritten_text(canvas, stroke_engine, "10/14", page_w * 0.84, top_y, sp0 * 1.15, ink_rgb, style, np_rng, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit")
+        if use_real_meta and meta["main_title"]:
+            t_sz, t_tx = _fit_text_size_and_x(
+                title, sp0 * 1.45, min_sz, max_title_w * 0.72, page_w, align="center", margin_x=margin_x,
+            )
+            _draw_handwritten_text(canvas, stroke_engine, title, t_tx, top_y, t_sz, ink_rgb, style, np_rng, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
+        else:
+            _draw_handwritten_text(canvas, stroke_engine, "Ex. 4", page_w * 0.11, top_y, sp0 * 1.35, ink_rgb, style, np_rng, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
+        if not (use_real_meta and meta["right_credits"]):
+            _draw_handwritten_text(canvas, stroke_engine, "10/14", page_w * 0.84, top_y, sp0 * 1.15, ink_rgb, style, np_rng, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit")
+        cred_anchor_y = top_y + sp0 * 1.45
     elif mode == "classical_fair_copy_header":
-        sz = sp0 * float(np_rng.uniform(1.55, 1.95))
-        est_w = len(title) * sz * 0.52
-        tx = max(page_w * 0.09, 0.5 * (page_w - est_w) + float(np_rng.uniform(-0.04, 0.04)) * page_w)
+        sz, tx = _fit_text_size_and_x(
+            title, sp0 * float(np_rng.uniform(1.55, 1.95)), min_sz, max_title_w * 0.84, page_w, align="center", margin_x=page_w * 0.09,
+        )
+        tx = max(page_w * 0.09, tx + float(np_rng.uniform(-0.03, 0.03)) * page_w)
         ty = top_y + float(np_rng.uniform(-0.35, 0.35)) * sp0
-        end_x = _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
+        end_x = _draw_handwritten_text(canvas, stroke_engine, title, tx, ty, sz, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
         _ac_hd = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
         for dy in (0.35 * sp0, 0.58 * sp0):
             _hd_bow = float(np_rng.uniform(-0.14, 0.14)) * sp0 * _ac_hd if _ac_hd > 1e-4 else 0.0
@@ -3307,12 +4083,77 @@ def _draw_page_furniture(
                 canvas, np.array([[tx, ty + dy], [0.5 * (tx + end_x), ty + dy + _hd_bow], [end_x, ty + dy + _hd_end]], dtype=np.float64),
                 ink_rgb, max(0.85, sp0 * 0.09), style, kind="annotation",
             )
-        op_lbl = f"Op. {int(np_rng.integers(1, 88))}" if float(np_rng.random()) < 0.6 else f"No. {int(np_rng.integers(1, 24))}"
-        _draw_handwritten_text(canvas, stroke_engine, op_lbl, page_w * float(np_rng.uniform(0.81, 0.87)), ty + sp0 * 1.1, sp0 * 1.0, ink_rgb, style, np_rng, italic=True, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit")
+        if use_real_meta and meta["right_credits"]:
+            rc_sz, rc_x = _fit_text_size_and_x(
+                meta["right_credits"], sp0 * 1.05, min_sz, max(80.0, page_w * 0.44), page_w,
+                align="right", margin_x=margin_x, right_edge=min(page_w - margin_x, float(ref_sys.x_right)),
+            )
+            _draw_handwritten_text(canvas, stroke_engine, meta["right_credits"], rc_x, ty + sp0 * 1.15, rc_sz, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit")
+            drew_right_credit = True
+        else:
+            op_lbl = (meta["work_number"] if (use_real_meta and meta["work_number"]) else (f"Op. {int(np_rng.integers(1, 88))}" if float(np_rng.random()) < 0.6 else f"No. {int(np_rng.integers(1, 24))}"))
+            _draw_handwritten_text(canvas, stroke_engine, op_lbl, page_w * float(np_rng.uniform(0.81, 0.87)), ty + sp0 * 1.1, sp0 * 1.0, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit")
+        cred_anchor_y = ty + sz * 1.15
     elif mode == "minimal_running_folio":
         pg_num = int(np_rng.integers(1, 64))
         fx = float(np_rng.uniform(0.44, 0.52)) if float(np_rng.random()) < 0.65 else float(np_rng.uniform(0.84, 0.90))
         _draw_handwritten_text(canvas, stroke_engine, f"- {pg_num} -", page_w * fx, top_y + float(np_rng.uniform(-0.3, 0.3)) * sp0, sp0 * 1.05, ink_rgb, style, np_rng, sp=sp0, prose_boxes=prose_boxes, prose_class="page_number")
+        if use_real_meta and meta["main_title"]:
+            t_sz, t_tx = _fit_text_size_and_x(
+                title, sp0 * 1.55, min_sz, max_title_w * 0.72, page_w, align="center", margin_x=margin_x,
+            )
+            _draw_handwritten_text(canvas, stroke_engine, title, t_tx, top_y + sp0 * 1.4, t_sz, ink_rgb, style, np_rng, bold=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
+            cred_anchor_y = top_y + sp0 * 1.4 + t_sz * 1.15
+
+    if use_real_meta:
+        if not drew_subtitle and meta["subtitle"] and cred_anchor_y <= first_staff_top - sp0 * 2.0:
+            s_sz, s_x = _fit_text_size_and_x(
+                meta["subtitle"], sp0 * 1.12, min_sz, max_title_w * 0.80, page_w, align="center", margin_x=margin_x,
+            )
+            _draw_handwritten_text(
+                canvas, stroke_engine, meta["subtitle"], s_x, cred_anchor_y, s_sz, ink_rgb, style, np_rng,
+                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header",
+            )
+            drew_subtitle = True
+            cred_anchor_y += s_sz * 1.15
+
+        cred_y = min(cred_anchor_y, max(top_y + sp0 * 0.9, first_staff_top - sp0 * 1.85))
+        if not drew_right_credit and meta["right_credits"] and cred_y <= first_staff_top - sp0 * 1.45:
+            rc_sz, rc_x = _fit_text_size_and_x(
+                meta["right_credits"], sp0 * 1.06, min_sz, max(80.0, page_w * 0.44), page_w,
+                align="right", margin_x=margin_x, right_edge=min(page_w - margin_x, float(ref_sys.x_right)),
+            )
+            _draw_handwritten_text(
+                canvas, stroke_engine, meta["right_credits"], rc_x, cred_y, rc_sz, ink_rgb, style, np_rng,
+                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit",
+            )
+            drew_right_credit = True
+
+        if not drew_left_credit and meta["left_credits"] and cred_y <= first_staff_top - sp0 * 1.45:
+            lc_sz, lc_x = _fit_text_size_and_x(
+                meta["left_credits"], sp0 * 1.04, min_sz, max(80.0, page_w * 0.44), page_w,
+                align="left", margin_x=max(margin_x, float(ref_sys.x_left)),
+            )
+            _draw_handwritten_text(
+                canvas, stroke_engine, meta["left_credits"], lc_x, cred_y, lc_sz, ink_rgb, style, np_rng,
+                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit",
+            )
+            drew_left_credit = True
+
+        if meta["copyright_txt"] and page_h >= 400.0:
+            bot_sys = next((s for s in reversed(systems) if not s.is_blank_prerule and s.staves), None) or ref_sys
+            last_staff_bot = float(bot_sys.staves[-1].y_center) + 2.0 * float(bot_sys.staves[-1].sp)
+            cp_min_sz = max(11.0, sp0 * 0.95)
+            cp_sz, cp_x = _fit_text_size_and_x(
+                meta["copyright_txt"], max(cp_min_sz, sp0 * 0.98), cp_min_sz, max_title_w, page_w,
+                align="center", margin_x=margin_x,
+            )
+            bot_y = page_h - max(14.0, sp0 * 1.1, cp_sz * 0.55)
+            if bot_y > max(top_y + sp0 * 3.5, last_staff_bot + sp0 * 1.2):
+                _draw_handwritten_text(
+                    canvas, stroke_engine, meta["copyright_txt"], cp_x, bot_y, cp_sz, ink_rgb, style, np_rng,
+                    italic=False, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="copyright_footer",
+                )
 
 
 # ---------------------------------------------------------------------------
@@ -3349,6 +4190,11 @@ def _export_training_systems(
     page_w, page_h = final_img.size
 
     exported: List[Dict[str, Any]] = []
+    first_active_sys_idx = next(
+        (s.system_index for s in systems if not s.is_blank_prerule and s.staves),
+        None,
+    )
+
     for sys_lay in systems:
         if sys_lay.is_blank_prerule or not sys_lay.staves:
             continue
@@ -4038,6 +4884,11 @@ def _compute_safe_content_bbox_and_margins(
     x1 = float("-inf")
     y1 = float("-inf")
 
+    first_active_sys_idx = next(
+        (s.system_index for s in systems if not s.is_blank_prerule and s.staves),
+        None,
+    )
+
     for sys_lay in systems:
         if sys_lay.is_blank_prerule:
             continue
@@ -4371,8 +5222,49 @@ def render_score_handwritten(
     # 3. Compute page systems & curved staff lines
     systems = layout_score_pages(score, page_w=page_w, page_h=page_h, style=style, rng=rng, max_parts=max_parts)
     prose_boxes: List[Dict[str, Any]] = []
-    _draw_page_furniture(canvas, score, systems, style, np_rng, ink_rgb=ink_rgb, prose_boxes=prose_boxes)
+    _furn_rng = np.random.default_rng((int(seed) ^ 0x4655524E) & 0x7FFFFFFF)
+    _draw_page_furniture(canvas, score, systems, style, _furn_rng, ink_rgb=ink_rgb, prose_boxes=prose_boxes)
     gt_systems: List[Dict[str, Any]] = []
+
+    _score_meta_hdr = _extract_score_metadata(score)
+    _first_active_hdr = next((s for s in systems if not s.is_blank_prerule and s.staves), None)
+    _hdr_sp0 = float(_first_active_hdr.staves[0].sp) if (_first_active_hdr and _first_active_hdr.staves) else 12.0
+    _hdr_xl = float(_first_active_hdr.x_left) if _first_active_hdr is not None else None
+    _est_hdr_bot_y = _estimate_header_bottom_y(
+        _score_meta_hdr, style, float(page_w), float(page_h), _hdr_sp0, x_left=_hdr_xl
+    )
+    _hdr_prose_boxes = [
+        pb for pb in prose_boxes
+        if float(pb.get("y1", 0.0)) < float(page_h) * 0.45
+    ]
+    _pb_hdr_bot_y = max(
+        (float(pb["y1"]) for pb in _hdr_prose_boxes),
+        default=0.0,
+    )
+    sys0_header_bottom_y = max(_est_hdr_bot_y, _pb_hdr_bot_y)
+    _pb_ftr_top_y = min(
+        (
+            float(pb["y0"])
+            for pb in prose_boxes
+            if pb.get("class_name") in ("copyright_footer", "page_number")
+            and float(pb.get("y0", page_h)) > float(page_h) * 0.5
+        ),
+        default=float(page_h),
+    )
+    if (
+        bool(style.get("render_score_metadata", True))
+        and _score_meta_hdr.get("has_real_meta")
+        and _score_meta_hdr.get("copyright_txt")
+        and float(page_h) >= 400.0
+    ):
+        _cp_est_sz = max(11.0, _hdr_sp0 * 0.95)
+        _cp_est_bot_y = float(page_h) - max(14.0, _hdr_sp0 * 1.1, _cp_est_sz * 0.55)
+        footer_top_y = min(_pb_ftr_top_y, _cp_est_bot_y - _cp_est_sz * 0.95)
+    else:
+        footer_top_y = _pb_ftr_top_y
+    _active_systems_list = [s for s in systems if not s.is_blank_prerule and s.staves]
+    _prev_sys_actual_bot_y: Optional[float] = None
+    _stem_scale_global = max(1.0, float(style.get("stem_length_scale", 1.0) or 1.0))
 
     # 18th/19th-century manuscript realism: optionally omit redundant opening clef & key signature
     # on Systems 2+ (active_sys_idx >= 1) when unchanged from System 0, keeping exact GT unchanged.
@@ -4396,6 +5288,7 @@ def render_score_handwritten(
             and float(np.random.default_rng(int(seed) ^ 0x4F6D6974).random()) < eff_omit_cont_prob
         )
     sys0_part_header: Dict[int, Tuple[str, int]] = {}
+    part_in_hyphen: Dict[int, Dict[int, bool]] = {}
     active_sys_idx = 0
     n_active_systems = max(1, sum(1 for _s in systems if not _s.is_blank_prerule))
 
@@ -4475,6 +5368,11 @@ def render_score_handwritten(
     motor_allow_beam_gap = (
         not eff_hist_clean
         and float(np.clip(styles.resolve_ductus_param(style, "beam_junction_gap_prob", 0.0), 0.0, 1.0)) > 0.0
+    )
+
+    first_active_sys_idx = next(
+        (s.system_index for s in systems if not s.is_blank_prerule and s.staves),
+        None,
     )
 
     for sys_lay in systems:
@@ -4808,18 +5706,44 @@ def render_score_handwritten(
                     rng=np_rng,
                 )
 
-        # System 1 left-margin Part / Instrument Names (<part_name>)
-        if sys_lay.system_index == 0 and sys_lay.staves:
-            import re as _re_pn
+        # First active musical system draws full part_name (up to 24 chars, auto-scaled);
+        # subsequent active systems draw part.abbreviation when non-empty.
+        is_first_active_sys = (
+            first_active_sys_idx is not None and sys_lay.system_index == first_active_sys_idx
+        )
+        is_subsequent_active_sys = (
+            first_active_sys_idx is not None and sys_lay.system_index > first_active_sys_idx
+        )
+        if (is_first_active_sys or is_subsequent_active_sys) and sys_lay.staves:
             _pn_drawn_braces: set = set()
             for idx_pn, st_pn in enumerate(sys_lay.staves):
-                raw_pn = str(getattr(st_pn, "part_name", "") or "").strip()
-                if not raw_pn:
-                    continue
-                # Strip "(Staff N)" suffix on multi-staff parts and skip generic auto-IDs
-                disp_pn = _re_pn.sub(r"\s*\(Staff\s+\d+\)\s*$", "", raw_pn).strip()
-                if not disp_pn or _re_pn.fullmatch(r"(?:P\d+|Part(?:\s+\d+)?)", disp_pn, flags=_re_pn.IGNORECASE):
-                    continue
+                part_obj_pn = (
+                    score.parts[st_pn.part_index]
+                    if 0 <= st_pn.part_index < len(score.parts)
+                    else None
+                )
+                if is_first_active_sys:
+                    raw_pn = str(
+                        (getattr(part_obj_pn, "raw_part_name", None) if part_obj_pn is not None else None)
+                        or getattr(st_pn, "raw_part_name", None)
+                        or (getattr(part_obj_pn, "name", None) if part_obj_pn is not None else None)
+                        or getattr(st_pn, "part_name", "")
+                        or ""
+                    ).strip()
+                    disp_pn = _STAFF_SUFFIX_RE.sub("", raw_pn).strip()
+                    if not disp_pn or _GENERIC_PART_NAME_RE.fullmatch(disp_pn):
+                        continue
+                    max_chars_pn = 24
+                else:
+                    disp_pn = str(
+                        (getattr(part_obj_pn, "abbreviation", "") if part_obj_pn is not None else "")
+                        or getattr(st_pn, "part_abbreviation", "")
+                        or ""
+                    ).strip()
+                    if not disp_pn or _GENERIC_PART_NAME_RE.fullmatch(disp_pn):
+                        continue
+                    max_chars_pn = 14
+
                 bg_pn = getattr(st_pn, "brace_group", None)
                 if bg_pn is not None:
                     if bg_pn in _pn_drawn_braces:
@@ -4838,12 +5762,16 @@ def render_score_handwritten(
                 avail_w = max(sp_pn * 1.2, right_edge_pn - 8.0)
                 if avail_w >= sp_pn * 2.2 and not bool(style.get("dense_archival", False)):
                     # Fit text cleanly inside available left margin without clipping or colliding
-                    lbl_txt = disp_pn[:14]
-                    char_w_est = max(1.0, sp_pn * 0.52)
-                    font_h_pn = min(sp_pn * 0.92, (avail_w / max(1, len(lbl_txt))) / 0.56)
-                    font_h_pn = max(sp_pn * 0.55, font_h_pn)
-                    est_w = len(lbl_txt) * font_h_pn * 0.52
-                    x_pn = max(8.0, right_edge_pn - est_w)
+                    lbl_txt = disp_pn[:max_chars_pn].strip()
+                    min_pn_sz = max(11.0, sp_pn * 0.95)
+                    font_h_pn = max(min_pn_sz, min(sp_pn * 1.05, avail_w / max(1.0, float(len(lbl_txt)) * 0.56)))
+                    est_w = text_layout.estimate_text_width(lbl_txt, font_h_pn)
+                    max_left_room = max(sp_pn * 2.0, right_edge_pn - 4.0)
+                    if est_w > max_left_room and len(lbl_txt) > 3:
+                        fit_chars = max(3, int(max_left_room / max(1.0, font_h_pn * 0.58)))
+                        lbl_txt = lbl_txt[:fit_chars].rstrip()
+                        est_w = text_layout.estimate_text_width(lbl_txt, font_h_pn)
+                    x_pn = max(4.0, right_edge_pn - est_w)
                     _pn_seed = (int(round(x_pn * 16.0)) * 73856093 ^ int(round(y_pn * 16.0)) * 19349663 ^ 0x50A47B) & 0x7FFFFFFF
                     _pn_rng = np.random.default_rng(_pn_seed)
                     _draw_handwritten_text(
@@ -4857,9 +5785,12 @@ def render_score_handwritten(
                         style,
                         _pn_rng,
                         italic=False,
+                        preserve_case=True,
                         sp=sp_pn,
                         prose_boxes=prose_boxes,
                         prose_class="part_label",
+                        sys_idx=sys_lay.system_index,
+                        part_index=st_pn.part_index,
                     )
 
         # Precompute bounded per-staff barline stagger staff_bar_x[s_idx][rel_m]
@@ -5005,13 +5936,148 @@ def render_score_handwritten(
             def y_mid(x_val: float, _fn: Callable[[Any, int], Any] = y_fn_2) -> float:
                 return float(_fn(x_val, 0))
 
-            # Track rendered note coordinates in this system for ties/slurs/hairpins
+            # Track rendered note coordinates in this system for ties/slurs/hairpins & skyline
             # (m_idx, ev_idx) -> (ex, {step: ny}, stem_dir, min_y, max_y)
             rendered_notes: Dict[Tuple[int, int], Tuple[float, Dict[int, float], int, float, float]] = {}
             measure_beat_to_x: Dict[int, Callable[[float], float]] = {}
             below_dyn_spans: List[Tuple[float, float]] = []
             below_hp_spans: List[Tuple[float, float, float]] = []
             mrep_anchors = _plan_measure_repeat_anchors(part.measures, sys_lay.measure_start, sys_lay.measure_end)
+
+            skyline = text_layout.StaffSkyline()
+            n_staff_lines_s = max(1, min(8, int(getattr(st_lay, "staff_lines", 5) or 5)))
+            _st_line_offs_s = _staff_line_offsets(n_staff_lines_s)
+            staff_top_off_s = float(_st_line_offs_s[0])
+            staff_bot_off_s = float(_st_line_offs_s[-1])
+            sky_min_y = sp * 0.35
+            sky_max_y = float(page_h) - sp * 0.35
+            _cur_top_line_y = min(
+                float(st_lay.y_center) + staff_top_off_s * sp,
+                float(y_fn_2(sys_lay.x_left, staff_top_off_s)),
+                float(y_fn_2(sys_lay.x_right, staff_top_off_s)),
+            )
+            _cur_bot_line_y = max(
+                float(st_lay.y_center) + staff_bot_off_s * sp,
+                float(y_fn_2(sys_lay.x_left, staff_bot_off_s)),
+                float(y_fn_2(sys_lay.x_right, staff_bot_off_s)),
+            )
+            _use_sys0_hdr_boxes = False
+            if s_idx == 0:
+                if first_active_sys_idx is not None and sys_lay.system_index == first_active_sys_idx:
+                    if _hdr_prose_boxes:
+                        _use_sys0_hdr_boxes = True
+                    elif sys0_header_bottom_y > 0.0:
+                        sky_min_y = max(sky_min_y, sys0_header_bottom_y + 0.8 * sp)
+                elif _prev_sys_actual_bot_y is not None:
+                    sky_min_y = max(
+                        sky_min_y,
+                        min(_prev_sys_actual_bot_y + 0.45 * sp, max(sp * 0.35, _cur_top_line_y - 1.0 * sp)),
+                    )
+            else:
+                _prev_st_s = sys_lay.staves[s_idx - 1]
+                _prev_st_bot = float(_prev_st_s.y_center) + 2.0 * float(_prev_st_s.sp)
+                sky_min_y = max(
+                    sky_min_y,
+                    min(_prev_st_bot + 0.45 * sp, max(sp * 0.35, _cur_top_line_y - 1.0 * sp)),
+                )
+            if s_idx == len(sys_lay.staves) - 1:
+                _next_active_sys = (
+                    _active_systems_list[cur_active_sys_idx + 1]
+                    if cur_active_sys_idx + 1 < len(_active_systems_list)
+                    else None
+                )
+                if _next_active_sys is not None and _next_active_sys.staves:
+                    _nxt_parts = [
+                        score.parts[st_n.part_index]
+                        for st_n in _next_active_sys.staves
+                        if 0 <= st_n.part_index < len(score.parts)
+                    ]
+                    _nxt_top_ext_sp, _ = _estimate_system_vertical_extents(
+                        _nxt_parts,
+                        _next_active_sys.measure_start,
+                        _next_active_sys.measure_end,
+                        stem_length_scale=_stem_scale_global,
+                    )
+                    _nxt_sp0 = float(_next_active_sys.staves[0].sp)
+                    _nxt_top_bound = float(_next_active_sys.staves[0].y_center) - _nxt_top_ext_sp * _nxt_sp0 - 0.45 * sp
+                    sky_max_y = min(sky_max_y, max(_cur_bot_line_y + 1.0 * sp, _nxt_top_bound))
+                else:
+                    sky_max_y = min(sky_max_y, max(_cur_bot_line_y + 1.0 * sp, footer_top_y - 0.6 * sp))
+            else:
+                _nxt_st_s = sys_lay.staves[s_idx + 1]
+                _nxt_st_top = float(_nxt_st_s.y_center) - 2.0 * float(_nxt_st_s.sp)
+                sky_max_y = min(sky_max_y, max(_cur_bot_line_y + 1.0 * sp, _nxt_st_top - 0.45 * sp))
+            staff_lowest_music_y = max(
+                float(st_lay.y_center) + staff_bot_off_s * sp,
+                float(y_fn_2(sys_lay.x_left, staff_bot_off_s)),
+                float(y_fn_2(sys_lay.x_right, staff_bot_off_s)),
+            )
+            pending_above_items: List[Dict[str, Any]] = []
+            pending_below_items: List[Dict[str, Any]] = []
+            pending_lyrics: List[Dict[str, Any]] = []
+            pending_voltas: List[Tuple[int, float, float, Any]] = []
+
+            def _queue_measure_annotations(
+                m_obj: Any,
+                m_i: int,
+                b2x_fn: Callable[[float], float],
+                bar_x0: float,
+                fixed_x: Optional[float] = None,
+            ) -> None:
+                for dyn in m_obj.dynamics:
+                    dx_a = float(fixed_x if fixed_x is not None else b2x_fn(dyn.beat_offset))
+                    (pending_above_items if dyn.placement == "above" else pending_below_items).append(
+                        {"kind": "dynamic", "x": dx_a, "dyn": dyn, "m_idx": m_i}
+                    )
+                _tempo_lane_idx: Dict[Tuple[str, float], int] = {}
+                for tmp in m_obj.tempos:
+                    tx_a = float(fixed_x if fixed_x is not None else b2x_fn(tmp.beat_offset))
+                    tmp_pl = getattr(tmp, "placement", "above")
+                    _tb_key = (tmp_pl, round(float(getattr(tmp, "beat_offset", 0.0) or 0.0), 3))
+                    lane_ord = _tempo_lane_idx.get(_tb_key, 0)
+                    _tempo_lane_idx[_tb_key] = lane_ord + 1
+                    (pending_below_items if tmp_pl == "below" else pending_above_items).append(
+                        {
+                            "kind": "tempo",
+                            "x": tx_a,
+                            "tmp": tmp,
+                            "m_idx": m_i,
+                            "lane_key": (m_i, _tb_key),
+                            "lane_ord": lane_ord,
+                        }
+                    )
+                has_nav_at_0_m = False
+                for nav in (getattr(m_obj, "navigations", None) or ()):
+                    nx_nav = float(fixed_x if fixed_x is not None else b2x_fn(nav.beat_offset))
+                    if abs(float(nav.beat_offset)) < 0.25:
+                        has_nav_at_0_m = True
+                    pending_above_items.append({"kind": "navigation", "x": nx_nav, "nav": nav, "m_idx": m_i})
+                ic_txt_m = getattr(m_obj, "inst_change", None)
+                if ic_txt_m and fixed_x is None:
+                    ix_ic = float(b2x_fn(0.0) if m_i == 0 else (bar_x0 + sp * 0.55))
+                    if has_nav_at_0_m:
+                        ix_ic += sp * 1.65
+                    pending_above_items.append(
+                        {"kind": "inst_change", "x": ix_ic, "text": str(ic_txt_m), "m_idx": m_i}
+                    )
+                for harm in getattr(m_obj, "harmonies", []):
+                    hx_a = float(fixed_x if fixed_x is not None else b2x_fn(harm.beat_offset))
+                    h_pl = getattr(harm, "placement", "above")
+                    (pending_below_items if h_pl == "below" else pending_above_items).append(
+                        {"kind": "harmony", "x": hx_a, "harm": harm, "m_idx": m_i}
+                    )
+                for reh in getattr(m_obj, "rehearsals", []):
+                    rx_a = float(fixed_x if fixed_x is not None else b2x_fn(reh.beat_offset))
+                    r_pl = getattr(reh, "placement", "above")
+                    (pending_below_items if r_pl == "below" else pending_above_items).append(
+                        {"kind": "rehearsal", "x": rx_a, "reh": reh, "m_idx": m_i}
+                    )
+                for fb in getattr(m_obj, "figured_bass", []):
+                    fx_a = float(fixed_x if fixed_x is not None else b2x_fn(fb.beat_offset))
+                    fb_pl = getattr(fb, "placement", "below")
+                    (pending_above_items if fb_pl == "above" else pending_below_items).append(
+                        {"kind": "figured_bass", "x": fx_a, "fb": fb, "m_idx": m_i}
+                    )
 
             for rel_m, m_idx in enumerate(range(sys_lay.measure_start, sys_lay.measure_end)):
                 if m_idx >= len(part.measures):
@@ -5021,6 +6087,12 @@ def render_score_handwritten(
                 bx0_raw, _bx1_raw = sys_lay.bar_x_bounds[rel_m]
                 bx0 = staff_bar_x[s_idx][rel_m - 1] if rel_m > 0 else bx0_raw
                 bx1 = staff_bar_x[s_idx][rel_m]
+                skyline.reserve(
+                    bx0,
+                    bx1,
+                    min(float(y_fn_2(bx0, staff_top_off_s)), float(y_fn_2(bx1, staff_top_off_s))),
+                    max(float(y_fn_2(bx0, staff_bot_off_s)), float(y_fn_2(bx1, staff_bot_off_s))),
+                )
                 bar_style_here = bar_styles_sys[rel_m]
                 left_pad_sp = float(np.clip(left_pad_sp_base * float(np_rng.uniform(0.86, 1.16)), 0.35, 1.25))
                 clef_adv_sp = float(np.clip(clef_adv_sp_base * float(np_rng.uniform(0.88, 1.12)), 1.75, 3.30))
@@ -5169,15 +6241,9 @@ def render_score_handwritten(
                     if cursor_x > max_hdr_x:
                         cursor_x = max_hdr_x
 
-                # Volta bracket on top staff of system
+                # Collect Volta bracket on top staff of system for skyline-cleared placement
                 if s_idx == 0 and meas.volta is not None:
                     vb = meas.volta
-                    has_early_harm = any(
-                        float(getattr(h, "beat_offset", 0.0) or 0.0) < 1.5 and getattr(h, "placement", "above") != "below"
-                        for h in getattr(meas, "harmonies", [])
-                    )
-                    vy_off = sp * (3.95 if has_early_harm else 3.1)
-                    vy = max(sp * 0.65, float(y_fn_2(0.5 * (bx0 + bx1), -2)) - vy_off)
                     vx0 = bx0 + sp * 0.15
                     vx1 = bx1 - sp * 0.15
                     if (
@@ -5187,37 +6253,26 @@ def render_score_handwritten(
                     ):
                         # Real Book open-right volta roofs frequently end at 55-90% of bar width
                         vx1 = vx0 + max(sp * 4.0, (vx1 - vx0) * float(np_rng.uniform(0.55, 0.92)))
-                    _draw_volta_bracket(
-                        canvas=canvas,
-                        stroke_mod=stroke_engine,
-                        x0=vx0,
-                        x1=vx1,
-                        y_top=vy,
-                        label=vb.text,
-                        draw_left_hook=(m_idx == vb.start_measure),
-                        draw_right_hook=(m_idx == vb.end_measure and vb.closed_right),
-                        sp=sp,
-                        ink_rgb=ink_rgb,
-                        style=style,
-                        np_rng=np_rng,
-                    )
+                    pending_voltas.append((m_idx, vx0, vx1, vb))
 
                 # Multi-bar rest shortcut
                 mrep_bars = int(getattr(meas, "measure_repeat", 0) or 0)
                 if meas.multi_bar_rest > 1:
+                    _yc_mbr = y_mid(0.5 * (cursor_x + bx1))
                     _draw_multi_bar_rest(
                         canvas=canvas,
                         stroke_mod=stroke_engine,
                         glyph_mod=glyph_variants,
                         x0=cursor_x,
                         x1=bx1 - sp * 0.4,
-                        yc=y_mid(0.5 * (cursor_x + bx1)),
+                        yc=_yc_mbr,
                         count=meas.multi_bar_rest,
                         sp=sp,
                         ink_rgb=ink_rgb,
                         style=style,
                         np_rng=np_rng,
                     )
+                    skyline.reserve(cursor_x, bx1 - sp * 0.4, _yc_mbr - sp * 2.4, _yc_mbr + sp * 2.2)
                     measure_beat_to_x[m_idx] = (lambda _b, x=0.5 * (cursor_x + bx1): x)
                 elif mrep_bars > 0:
                     # Measure-repeat shorthand ('%' / '//' / '4'): skip drawing notes & render repeat symbol
@@ -5227,54 +6282,22 @@ def render_score_handwritten(
                     if anchor_info is not None:
                         anchor_bars, on_right_barline = anchor_info
                         rep_x = bx1 if on_right_barline else cx_rep
+                        _ym_rep = y_mid(rep_x)
                         _draw_ditto_repeat(
                             canvas,
                             stroke_engine,
                             rep_x,
-                            y_mid(rep_x),
+                            _ym_rep,
                             sp,
                             anchor_bars,
                             ink_rgb,
                             style,
                             np_rng,
                         )
+                        skyline.reserve(rep_x - sp * 1.2, rep_x + sp * 1.2, _ym_rep - sp * 1.4, _ym_rep + sp * 1.4)
                         layer3_counts["ditto_repeats"] += 1
                     measure_beat_to_x[m_idx] = (lambda _b, x=cx_rep: x)
-                    for dyn in meas.dynamics:
-                        dy = y_mid(cx_rep) + (sp * 3.25 if dyn.placement != "above" else -sp * 3.15)
-                        _draw_dynamic_marking(canvas, stroke_engine, dyn.text, cx_rep, dy, sp, ink_rgb, style, np_rng)
-                    for tmp in meas.tempos:
-                        tmp_pl = getattr(tmp, "placement", "above")
-                        ty = float(y_fn_2(cx_rep, 2)) + sp * 3.15 if tmp_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 2.15
-                        _draw_tempo_marking(
-                            canvas, stroke_engine, glyph_variants, tmp.text, cx_rep - sp * 0.3, ty, sp,
-                            ink_rgb, style, np_rng, italic=(tmp_pl == "below"), bold=(tmp_pl != "below"),
-                            prose_boxes=prose_boxes, prose_class="tempo_marking",
-                        )
-                    for harm in getattr(meas, "harmonies", []):
-                        h_pl = getattr(harm, "placement", "above")
-                        hy = float(y_fn_2(cx_rep, 2)) + sp * 3.35 if h_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 2.55
-                        _draw_harmony_symbol(canvas, stroke_engine, harm.text, cx_rep, hy, sp, ink_rgb, style, np_rng, prose_boxes=prose_boxes)
-                        layer3_counts["harmonies"] += 1
-                        if getattr(harm, "frame", None) is not None:
-                            f_ybot = (hy + sp * 2.8) if h_pl == "below" else (hy - sp * 1.35)
-                            glyph_variants.draw_chord_frame(
-                                canvas, harm.frame, cx_rep + sp * 0.5, f_ybot, sp, ink_rgb, style, np_rng
-                            )
-                            layer3_counts["chord_frames"] += 1
-                    _rep_above_harm_xs = [
-                        cx_rep for h in getattr(meas, "harmonies", [])
-                        if getattr(h, "placement", "above") != "below"
-                    ]
-                    for reh in getattr(meas, "rehearsals", []):
-                        r_pl = getattr(reh, "placement", "above")
-                        ry = float(y_fn_2(cx_rep, 2)) + sp * 3.85 if r_pl == "below" else float(y_fn_2(cx_rep, -2)) - sp * 2.65
-                        _draw_rehearsal_mark(
-                            canvas, stroke_engine, reh.text, getattr(reh, "enclosure", "rectangle"),
-                            cx_rep, ry, sp, ink_rgb, style, np_rng,
-                            above_harm_xs=_rep_above_harm_xs if r_pl != "below" else None,
-                        )
-                        layer3_counts["rehearsals"] += 1
+                    _queue_measure_annotations(meas, m_idx, measure_beat_to_x[m_idx], bx0, fixed_x=cx_rep)
                 else:
                     # Compute horizontal positions aligned by beat across voices (and correlated across staves)
                     extra_beats = (
@@ -5812,6 +6835,8 @@ def render_score_handwritten(
                                         rest_style_ev,
                                         np_rng,
                                     )
+                            rest_top_y = ry - rest_sp * 1.1
+                            rest_bot_y = ry + rest_sp * 1.1
                             for art in ev.articulations:
                                 if art == "fermata":
                                     _fb_p = float(np.clip(style.get("fermata_below_prob", 0.0) or 0.0, 0.0, 1.0))
@@ -5821,10 +6846,14 @@ def render_score_handwritten(
                                         _draw_articulation(
                                             canvas, stroke_engine, "fermata", ex, yc + sp * 2.8, False, sp, ink_rgb, style, np_rng
                                         )
+                                        rest_bot_y = max(rest_bot_y, yc + sp * 3.5)
                                     else:
                                         _draw_articulation(
                                             canvas, stroke_engine, "fermata", ex, yc - sp * 2.8, True, sp, ink_rgb, style, np_rng
                                         )
+                                        rest_top_y = min(rest_top_y, yc - sp * 3.5)
+                            skyline.reserve(ex - sp * 0.55, ex + sp * 0.55, rest_top_y, rest_bot_y)
+                            staff_lowest_music_y = max(staff_lowest_music_y, rest_bot_y)
                             if ev.tuplet_id is not None and ev.tuplet_actual:
                                 tuplet_groups.setdefault(ev.tuplet_id, []).append(
                                     (ex, yc - sp * 2.4, yc + sp * 2.4, ev.tuplet_actual, 1 if ev.voice % 2 == 1 else -1, getattr(ev, "tuplet_normal", None), False)
@@ -6434,75 +7463,40 @@ def render_score_handwritten(
                                     sp=sp,
                                 )
 
-                        # Under-staff Lyrics (with vertical stem/beam/chord collision clearance)
+                        # Track lowest music extent and collect lyrics for flat per-system baselines
+                        note_low_y = max(yc + sp * 2.35, max(ys_note) + sp * 0.85)
+                        if stem_dir == -1 and ev.duration_kind not in ("whole", "breve"):
+                            beam_pad = sp * 1.25 if eff_bg is not None else sp * 0.75
+                            note_low_y = max(note_low_y, tip_y + beam_pad)
+                        if ev.articulations:
+                            note_low_y = max(note_low_y, cur_y_below + sp * 0.35)
+                        staff_lowest_music_y = max(staff_lowest_music_y, note_low_y)
+
                         if ev.lyrics or getattr(ev, "lyric_extends", None):
-                            lowest_music_y = max(yc + sp * 2.35, max(ys_note) + sp * 0.85)
-                            if stem_dir == -1 and ev.duration_kind not in ("whole", "breve"):
-                                beam_pad = sp * 1.25 if eff_bg is not None else sp * 0.75
-                                lowest_music_y = max(lowest_music_y, tip_y + beam_pad)
-                            if ev.articulations:
-                                lowest_music_y = max(lowest_music_y, cur_y_below + sp * 0.35)
-                            ly_base_y = max(yc + sp * 4.25, lowest_music_y + sp * 1.15)
-                            _ac_ly = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
-                            _mj_ly = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
-                            _ly_verse_xy: Dict[int, Tuple[float, float]] = {}
-                            for verse_num, syll_txt in ev.lyrics:
-                                _ly_dy = (
-                                    float(np_rng.uniform(-0.09, 0.09)) * sp * _ac_ly
-                                    if _ac_ly > 1e-4
-                                    else (float(np_rng.uniform(-0.04, 0.04)) * sp if _mj_ly > 1e-4 else 0.0)
-                                )
-                                ly_y = ly_base_y + (verse_num - 1) * sp * 1.35 + _ly_dy
-                                _draw_handwritten_text(
-                                    canvas,
-                                    stroke_engine,
-                                    syll_txt,
-                                    ex - sp * 0.45,
-                                    ly_y,
-                                    sp * 0.94,
-                                    ink_rgb,
-                                    style,
-                                    np_rng,
-                                    italic=False,
-                                    sp=sp,
-                                    prose_boxes=prose_boxes,
-                                    prose_class="lyric_line",
-                                )
-                                _ly_verse_xy[verse_num] = (ex - sp * 0.45 + max(sp * 0.75, len(syll_txt) * sp * 0.48), ly_y)
-                            # Lyric melisma extender line (<extend type="start|stop"/>)
-                            for ext_v, ext_t in (getattr(ev, "lyric_extends", None) or ()):
-                                if ext_t == "start":
-                                    x_ext0, y_ext = _ly_verse_xy.get(ext_v, (ex + sp * 0.55, ly_base_y + (ext_v - 1) * sp * 1.35))
-                                    x_ext1 = min(bx1 - sp * 0.4, ex + sp * 3.2)
-                                    # Span to actual matching <extend type="stop"/> (or end of melisma) and clear downward stems
-                                    found_stop = False
-                                    last_mel_x = x_ext0
-                                    for nxt_ev in meas.events[ev_idx + 1:]:
-                                        if not isinstance(nxt_ev, NoteEvent) or nxt_ev.is_grace:
-                                            continue
-                                        nx_e = beat_to_x(nxt_ev.beat_offset)
-                                        nxt_exts = getattr(nxt_ev, "lyric_extends", None) or ()
-                                        if any(nv == ext_v and nt == "stop" for nv, nt in nxt_exts):
-                                            x_ext1 = max(x_ext0 + sp * 0.6, nx_e + sp * 0.45)
-                                            found_stop = True
-                                            break
-                                        if any(nv == ext_v for nv, _ in (nxt_ev.lyrics or ())):
-                                            break
-                                        last_mel_x = max(last_mel_x, nx_e + sp * 0.40)
-                                        # Clear downward stems of spanned notes
-                                        if nxt_ev.staff_steps and n_staff_lines_m >= 2 and min(nxt_ev.staff_steps) >= center_step_m:
-                                            y_ext = max(y_ext, yc + sp * 4.75 + (ext_v - 1) * sp * 1.35)
-                                    if not found_stop and last_mel_x > x_ext0 + sp * 0.5:
-                                        x_ext1 = last_mel_x
-                                    if x_ext1 > x_ext0 + sp * 0.25:
-                                        stroke_engine.draw_calligraphic_polyline(
-                                            canvas,
-                                            np.array([[x_ext0 + sp * 0.12, y_ext + sp * 0.08], [x_ext1, y_ext + sp * 0.08]], dtype=np.float64),
-                                            ink_rgb,
-                                            max(0.85, sp * 0.10),
-                                            style,
-                                            kind="volta",
-                                        )
+                            pending_lyrics.append(
+                                {
+                                    "m_idx": m_idx,
+                                    "ev_idx": ev_idx,
+                                    "ex": float(ex),
+                                    "bx1": float(bx1),
+                                    "ev": ev,
+                                    "meas": meas,
+                                    "beat_to_x": beat_to_x,
+                                }
+                            )
+
+                        # Reserve notehead/stem/beam/ledger/articulation/fingering extent in StaffSkyline
+                        ev_top_y = min(min(ys_note) - eff_sp * 0.55, tip_y - sp * 0.25)
+                        ev_bot_y = max(max(ys_note) + eff_sp * 0.55, tip_y + sp * 0.25)
+                        if ev.articulations:
+                            ev_top_y = min(ev_top_y, cur_y_above - sp * 0.20)
+                            ev_bot_y = max(ev_bot_y, cur_y_below + sp * 0.20)
+                        if ev_fings:
+                            ev_top_y = min(
+                                ev_top_y,
+                                max(sp * 0.85, fing_y - (len(ev_fings) - 1) * sp * 0.85) - sp * 0.85,
+                            )
+                        skyline.reserve(ex - sp * 0.65, ex + sp * 0.65, ev_top_y, ev_bot_y)
 
                         # Track for tuplet brackets
                         if ev.tuplet_id is not None and ev.tuplet_actual and not ev.is_grace:
@@ -6789,6 +7783,12 @@ def render_score_handwritten(
                                         )
                                         run_start = None
 
+                        _bm_min_y = min(y0, y1, _beam_y(0.5)) - sp * 0.45
+                        _bm_max_y = max(y0, y1, _beam_y(0.5)) + sp * 0.45
+                        skyline.reserve(x0 + beam_dx - sp * 0.35, x1 + beam_dx + sp * 0.35, _bm_min_y, _bm_max_y)
+                        if sdir == -1:
+                            staff_lowest_music_y = max(staff_lowest_music_y, _bm_max_y + sp * 0.70)
+
                     # Draw Tuplet Brackets (with optional Wave C simile unmarked-tuplet omission after first 1-2 same-ratio tuplets)
                     for t_items in tuplet_groups.values():
                         if len(t_items) < 2:
@@ -6807,136 +7807,14 @@ def render_score_handwritten(
                             canvas, stroke_engine, glyph_variants, tx0, ty0, tx1, ty1, t_num, above, sp, ink_rgb, style, np_rng,
                             normal_num=t_normal, is_beamed=t_fully_beamed,
                         )
-
-                    # Dynamics (push clear of low/high local rendered notes so dyn_* never collides with C4/ledger notes)
-                    for dyn in meas.dynamics:
-                        dx = beat_to_x(dyn.beat_offset)
-                        near_notes = [
-                            rn for (rm_i, _), rn in rendered_notes.items()
-                            if rm_i == m_idx and abs(rn[0] - dx) <= sp * 2.8
-                        ]
-                        if not near_notes:
-                            near_notes = [rn for (rm_i, _), rn in rendered_notes.items() if rm_i == m_idx]
-                        if dyn.placement != "above":
-                            local_bot = max((rn[4] for rn in near_notes), default=y_mid(dx) + sp * 2.0)
-                            dy = max(y_mid(dx) + sp * 3.9, local_bot + sp * 1.25)
-                            below_dyn_spans.append((dx, dy))
-                        else:
-                            local_top = min((rn[3] for rn in near_notes), default=y_mid(dx) - sp * 2.0)
-                            dy = max(sp * 1.2, min(y_mid(dx) - sp * 3.6, local_top - sp * 1.25))
-                        _draw_dynamic_marking(canvas, stroke_engine, dyn.text, dx, dy, sp, ink_rgb, style, np_rng)
-
-                    # Tempo / Staff Text (above or below staff; separate vertically from <harm> lane)
-                    above_harm_xs = [
-                        beat_to_x(h.beat_offset)
-                        for h in getattr(meas, "harmonies", [])
-                        if getattr(h, "placement", "above") != "below"
-                    ]
-                    for tmp in meas.tempos:
-                        tx = beat_to_x(tmp.beat_offset)
-                        tmp_pl = getattr(tmp, "placement", "above")
-                        if tmp_pl == "below":
-                            ty = float(y_fn_2(tx, 2)) + sp * 3.15
-                        else:
-                            ty = float(y_fn_2(tx, -2)) - sp * 2.15
-                            if any(abs(hx_a - tx) <= sp * 4.0 for hx_a in above_harm_xs):
-                                ty = max(sp * 1.25, float(y_fn_2(tx, -2)) - sp * 3.85)
-                        _draw_tempo_marking(
-                            canvas,
-                            stroke_engine,
-                            glyph_variants,
-                            tmp.text,
-                            tx - sp * 0.3,
-                            ty,
-                            sp,
-                            ink_rgb,
-                            style,
-                            np_rng,
-                            italic=(tmp_pl == "below"),
-                            bold=(tmp_pl != "below"),
-                            prose_boxes=prose_boxes,
-                            prose_class="tempo_marking",
+                        skyline.reserve(
+                            min(tx0, tx1) - sp * 0.25,
+                            max(tx0, tx1) + sp * 0.25,
+                            min(ty0, ty1) - sp * 0.65,
+                            max(ty0, ty1) + sp * 0.65,
                         )
 
-                    # Navigation Symbols (<segno/>, <coda/>)
-                    has_nav_at_0 = False
-                    for nav in (getattr(meas, "navigations", None) or ()):
-                        nx_nav = beat_to_x(nav.beat_offset)
-                        ny_nav = max(sp * 1.25, float(y_fn_2(nx_nav, -2)) - sp * 1.95)
-                        if any(abs(hx_a - nx_nav) <= sp * 3.0 for hx_a in above_harm_xs):
-                            ny_nav = max(sp * 1.25, float(y_fn_2(nx_nav, -2)) - sp * 3.55)
-                        if abs(float(nav.beat_offset)) < 0.25:
-                            has_nav_at_0 = True
-                        expressive_glyphs.draw_navigation_glyph(
-                            canvas,
-                            nav.kind,
-                            nx_nav,
-                            ny_nav,
-                            sp,
-                            ink_rgb,
-                            style,
-                            np_rng,
-                            archetype=style.get("navigation_archetype"),
-                        )
-
-                    # Instrument Change (<sound><instrument-change>)
-                    ic_txt = getattr(meas, "inst_change", None)
-                    if ic_txt:
-                        ix_ic = beat_to_x(0.0) if m_idx == 0 else (bx0 + sp * 0.55)
-                        if has_nav_at_0:
-                            ix_ic += sp * 1.65
-                        iy_ic = max(sp * 1.05, float(y_fn_2(ix_ic, -2)) - sp * 1.85)
-                        _draw_handwritten_text(
-                            canvas,
-                            stroke_engine,
-                            str(ic_txt),
-                            ix_ic,
-                            iy_ic,
-                            sp * 0.88,
-                            ink_rgb,
-                            style,
-                            np_rng,
-                            italic=True,
-                            sp=sp,
-                            prose_boxes=prose_boxes,
-                            prose_class="part_label",
-                        )
-
-                    # Layer-3 Chord Symbols (<harm>) & optional Chord Frame (<frame>)
-                    for harm in getattr(meas, "harmonies", []):
-                        hx = beat_to_x(harm.beat_offset)
-                        h_pl = getattr(harm, "placement", "above")
-                        hy = float(y_fn_2(hx, 2)) + sp * 3.35 if h_pl == "below" else float(y_fn_2(hx, -2)) - sp * 2.55
-                        _draw_harmony_symbol(canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng, prose_boxes=prose_boxes)
-                        layer3_counts["harmonies"] += 1
-                        if getattr(harm, "frame", None) is not None:
-                            f_ybot = (hy + sp * 2.8) if h_pl == "below" else (hy - sp * 1.35)
-                            glyph_variants.draw_chord_frame(
-                                canvas, harm.frame, hx + sp * 0.5, f_ybot, sp, ink_rgb, style, np_rng
-                            )
-                            layer3_counts["chord_frames"] += 1
-
-                    # Layer-3 Rehearsal Marks (<reh>)
-                    for reh in getattr(meas, "rehearsals", []):
-                        rx = beat_to_x(reh.beat_offset)
-                        r_pl = getattr(reh, "placement", "above")
-                        ry = float(y_fn_2(rx, 2)) + sp * 3.85 if r_pl == "below" else float(y_fn_2(rx, -2)) - sp * 2.65
-                        _draw_rehearsal_mark(
-                            canvas, stroke_engine, reh.text, getattr(reh, "enclosure", "rectangle"),
-                            rx, ry, sp, ink_rgb, style, np_rng, prose_boxes=prose_boxes,
-                            above_harm_xs=above_harm_xs if r_pl != "below" else None,
-                        )
-                        layer3_counts["rehearsals"] += 1
-
-                    # Layer-3 Figured Bass (<fb>)
-                    for fb in getattr(meas, "figured_bass", []):
-                        fx = beat_to_x(fb.beat_offset)
-                        fb_pl = getattr(fb, "placement", "below")
-                        fy = float(y_fn_2(fx, -2)) - sp * 2.65 if fb_pl == "above" else float(y_fn_2(fx, 2)) + sp * 2.35
-                        _draw_figured_bass(
-                            canvas, stroke_engine, fb.figures, bool(fb.extend), fx, fy, sp, ink_rgb, style, np_rng
-                        )
-                        layer3_counts["figured_bass"] += 1
+                    _queue_measure_annotations(meas, m_idx, beat_to_x, bx0)
 
                     # §3.2 Measure-repeat ditto shorthand ('%' / '//')
                     mrep_bars = int(getattr(meas, "measure_repeat", 0) or 0)
@@ -6977,6 +7855,9 @@ def render_score_handwritten(
                                 sp=sp,
                                 prose_boxes=prose_boxes,
                                 prose_class="expression_text",
+                                sys_idx=sys_lay.system_index,
+                                measure_idx=m_idx,
+                                part_index=st_lay.part_index,
                             )
                             layer3_counts["colla_parte"] += 1
 
@@ -7079,6 +7960,9 @@ def render_score_handwritten(
                     _draw_slur_or_tie(
                         canvas, stroke_engine, sx, sy, ex, ey, arch_dir, sp, ink_rgb, style, np_rng, is_tie=is_tie
                     )
+                    _arc_pad_up = sp * (0.35 if is_tie else 0.65) if arch_dir == -1 else sp * 0.15
+                    _arc_pad_dn = sp * (0.35 if is_tie else 0.65) if arch_dir == 1 else sp * 0.15
+                    skyline.reserve(sx, ex, min(sy, ey) - _arc_pad_up, max(sy, ey) + _arc_pad_dn)
                 elif p_start is not None:
                     # Crosses right system edge: draw outgoing half-arc
                     sx, smap, sdir, smin_y, smax_y = p_start
@@ -7089,6 +7973,9 @@ def render_score_handwritten(
                     _draw_slur_or_tie(
                         canvas, stroke_engine, sx + sp * 0.35, sy, sys_lay.x_right, sy, arch_dir, sp, ink_rgb, style, np_rng, is_tie=is_tie
                     )
+                    _arc_pad_up = sp * (0.35 if is_tie else 0.65) if arch_dir == -1 else sp * 0.15
+                    _arc_pad_dn = sp * (0.35 if is_tie else 0.65) if arch_dir == 1 else sp * 0.15
+                    skyline.reserve(sx + sp * 0.35, sys_lay.x_right, sy - _arc_pad_up, sy + _arc_pad_dn)
                 elif p_end is not None:
                     # Crosses left system edge: draw incoming half-arc
                     ex, emap, edir, emin_y, emax_y = p_end
@@ -7099,8 +7986,11 @@ def render_score_handwritten(
                     _draw_slur_or_tie(
                         canvas, stroke_engine, sys_lay.x_left + sp * 2.6, ey, ex - sp * 0.35, ey, arch_dir, sp, ink_rgb, style, np_rng, is_tie=is_tie
                     )
+                    _arc_pad_up = sp * (0.35 if is_tie else 0.65) if arch_dir == -1 else sp * 0.15
+                    _arc_pad_dn = sp * (0.35 if is_tie else 0.65) if arch_dir == 1 else sp * 0.15
+                    skyline.reserve(sys_lay.x_left + sp * 2.6, ex - sp * 0.35, ey - _arc_pad_up, ey + _arc_pad_dn)
 
-            # Draw Hairpins (< / >) for this staff within this system
+            # Collect Hairpins, Ottavas, Pedals, and Trill Lines for StaffSkyline routing
             for hp in part.hairpins:
                 if hp.end_measure < m_lo or hp.start_measure >= m_hi:
                     continue
@@ -7114,112 +8004,30 @@ def render_score_handwritten(
                     hx1 = sys_lay.x_right - sp * 0.5
                 if hx1 <= hx0 + sp * 0.5:
                     hx1 = min(sys_lay.x_right - sp * 0.3, hx0 + sp * 3.5)
-                hp_notes = [
-                    rn for (rm_i, _), rn in rendered_notes.items()
-                    if hp.start_measure <= rm_i <= hp.end_measure and (hx0 - sp * 1.2) <= rn[0] <= (hx1 + sp * 1.2)
-                ]
-                ym_hp = y_mid(0.5 * (hx0 + hx1))
-                if hp.placement != "above":
-                    local_bot = max((rn[4] for rn in hp_notes), default=ym_hp + sp * 2.0)
-                    hy = max(ym_hp + sp * 3.9, local_bot + sp * 1.25)
-                    _hp_overlap_dyn_ys = [
-                        dy_d for (dx_d, dy_d) in below_dyn_spans
-                        if (hx0 - sp * 1.4) <= dx_d <= (hx1 + sp * 1.4)
-                    ]
-                    if _hp_overlap_dyn_ys:
-                        hy = min(float(page_h) - sp * 1.2, max(hy, max(_hp_overlap_dyn_ys) + sp * 1.25))
-                    below_hp_spans.append((hx0, hx1, hy))
-                else:
-                    local_top = min((rn[3] for rn in hp_notes), default=ym_hp - sp * 2.0)
-                    hy = max(sp * 1.2, min(ym_hp - sp * 3.6, local_top - sp * 1.25))
-                _draw_hairpin(
-                    canvas, stroke_engine, hp.kind, hx0, hx1, hy, sp, ink_rgb, style,
-                    np_rng=np_rng,
-                    niente=bool(getattr(hp, "niente", False)),
-                )
+                hp_item = {"kind": "hairpin", "hx0": float(hx0), "hx1": float(hx1), "hp": hp}
+                (pending_above_items if hp.placement == "above" else pending_below_items).append(hp_item)
 
-            # Draw Ottava brackets (8va / 8vb / 15ma / 15mb) for this staff within this system
             for ot in getattr(part, "ottavas", []):
                 if ot.end_measure < m_lo or ot.start_measure >= m_hi:
                     continue
                 starts_here = ot.start_measure in measure_beat_to_x
                 ends_here = ot.end_measure in measure_beat_to_x
-                if starts_here:
-                    ox0 = measure_beat_to_x[ot.start_measure](ot.start_beat)
-                else:
-                    ox0 = sys_lay.x_left + sp * 2.6
-                if ends_here:
-                    ox1 = measure_beat_to_x[ot.end_measure](ot.end_beat)
-                else:
-                    ox1 = sys_lay.x_right - sp * 0.4
+                ox0 = measure_beat_to_x[ot.start_measure](ot.start_beat) if starts_here else (sys_lay.x_left + sp * 2.6)
+                ox1 = measure_beat_to_x[ot.end_measure](ot.end_beat) if ends_here else (sys_lay.x_right - sp * 0.4)
                 if ox1 <= ox0 + sp * 0.5:
                     ox1 = min(sys_lay.x_right - sp * 0.3, ox0 + sp * 3.0)
                 above = (ot.placement != "below") if getattr(ot, "placement", None) in ("above", "below") else (ot.kind == "down")
-                _ac_ot = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
-                _mj_ot = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
-                _ot_dy0 = float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_ot if _ac_ot > 1e-4 else 0.0
-                _ot_bow = float(np_rng.uniform(-0.14, 0.14)) * sp * _ac_ot if _ac_ot > 1e-4 else (
-                    float(np_rng.uniform(-0.05, 0.05)) * sp if _mj_ot > 1e-4 else 0.0
-                )
-                _ot_slope = (
-                    float(np_rng.uniform(-0.020, 0.020)) * _ac_ot
-                    if _ac_ot > 1e-4
-                    else (float(np_rng.uniform(-0.010, 0.010)) if _mj_ot > 1e-4 else 0.0)
-                )
-                oy = y_mid(0.5 * (ox0 + ox1)) + (-sp * 3.85 if above else sp * 4.05) + _ot_dy0
-                if ot.size >= 15:
-                    ot_label = "15ma" if ot.kind == "down" else "15mb"
-                else:
-                    ot_label = "8va" if ot.kind == "down" else "8vb"
-                text_end_x = _draw_handwritten_text(
-                    canvas,
-                    stroke_engine,
-                    ot_label,
-                    ox0 - sp * 0.25,
-                    oy + sp * 0.28,
-                    sp * 0.88,
-                    ink_rgb,
-                    style,
-                    np_rng,
-                    italic=True,
-                )
-                dash_x = text_end_x + sp * 0.22
-                dash_x0 = dash_x
-                dash_span = max(sp, ox1 - dash_x0)
-                dash_len = sp * 0.55
-                gap_len = sp * 0.42
-                ot_w = max(0.85, sp * 0.11)
+                ot_item = {
+                    "kind": "ottava",
+                    "ox0": float(ox0),
+                    "ox1": float(ox1),
+                    "starts_here": starts_here,
+                    "ends_here": ends_here,
+                    "above": above,
+                    "ot": ot,
+                }
+                (pending_above_items if above else pending_below_items).append(ot_item)
 
-                def _ot_y(px: float) -> float:
-                    u = float(np.clip((px - dash_x0) / dash_span, 0.0, 1.0))
-                    dy_sl = float(np.clip((px - dash_x0) * _ot_slope, -0.18 * sp, 0.18 * sp))
-                    return oy + dy_sl + _ot_bow * 4.0 * u * (1.0 - u)
-
-                while dash_x < ox1 - sp * 0.15:
-                    seg_x1 = min(ox1, dash_x + dash_len)
-                    stroke_engine.draw_calligraphic_polyline(
-                        canvas,
-                        np.array([[dash_x, _ot_y(dash_x)], [seg_x1, _ot_y(seg_x1)]], dtype=np.float64),
-                        ink_rgb,
-                        ot_w,
-                        style,
-                        kind="volta",
-                    )
-                    dash_x += dash_len + gap_len
-                if ends_here:
-                    oy_end = _ot_y(ox1)
-                    hook_y = oy_end + (sp * 0.72 if above else -sp * 0.72)
-                    hk_tilt_dx = float(np_rng.uniform(-0.08, 0.08)) * sp * _ac_ot if _ac_ot > 1e-4 else 0.0
-                    stroke_engine.draw_calligraphic_polyline(
-                        canvas,
-                        np.array([[ox1, oy_end], [ox1 + hk_tilt_dx, hook_y]], dtype=np.float64),
-                        ink_rgb,
-                        ot_w,
-                        style,
-                        kind="volta",
-                    )
-
-            # Draw Piano Pedal spans (<pedal>: sustain Ped./*, sostenuto Sost., una-corda)
             for ped in getattr(part, "pedals", []):
                 if ped.end_measure < m_lo or ped.start_measure >= m_hi:
                     continue
@@ -7229,174 +8037,918 @@ def render_score_handwritten(
                 px1 = measure_beat_to_x[ped.end_measure](ped.end_beat) if p_ends_here else (sys_lay.x_right - sp * 0.4)
                 if px1 <= px0 + sp * 0.5:
                     px1 = min(sys_lay.x_right - sp * 0.3, px0 + sp * 3.0)
-                _ac_pd = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
-                _mj_pd = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
-                _pd_dy0 = float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_pd if _ac_pd > 1e-4 else 0.0
-                _pd_bow = float(np_rng.uniform(-0.14, 0.14)) * sp * _ac_pd if _ac_pd > 1e-4 else (
-                    float(np_rng.uniform(-0.04, 0.04)) * sp if _mj_pd > 1e-4 else 0.0
+                pending_below_items.append(
+                    {
+                        "kind": "pedal",
+                        "px0": float(px0),
+                        "px1": float(px1),
+                        "p_starts_here": p_starts_here,
+                        "p_ends_here": p_ends_here,
+                        "ped": ped,
+                    }
                 )
-                _pd_dy1 = (
-                    float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_pd
-                    if _ac_pd > 1e-4
-                    else (float(np_rng.uniform(-0.05, 0.05)) * sp if _mj_pd > 1e-4 else 0.0)
+
+            for trl in (getattr(part, "trill_lines", None) or ()):
+                if trl.end_measure < m_lo or trl.start_measure >= m_hi:
+                    continue
+                tx0_w = (
+                    measure_beat_to_x[trl.start_measure](trl.start_beat) + sp * 0.85
+                    if trl.start_measure in measure_beat_to_x
+                    else (sys_lay.x_left + sp * 1.2)
                 )
-                py = y_mid(0.5 * (px0 + px1)) + sp * 4.25 + _pd_dy0
-                # Ensure clean vertical lane separation below any dynamics or hairpins in the same x-span
-                _overlap_dyn_ys = [
-                    dy_d for (dx_d, dy_d) in below_dyn_spans
-                    if (px0 - sp * 1.8) <= dx_d <= (px1 + sp * 1.8)
+                tx1_w = (
+                    measure_beat_to_x[trl.end_measure](trl.end_beat)
+                    if trl.end_measure in measure_beat_to_x
+                    else (sys_lay.x_right - sp * 0.5)
+                )
+                if tx1_w > tx0_w + sp * 0.5:
+                    pending_above_items.append({"kind": "trill_line", "tx0_w": float(tx0_w), "tx1_w": float(tx1_w)})
+
+            # ------------------------------------------------------------------
+            # Route Above-Staff Annotations via StaffSkyline.place_above(...)
+            # Standard engraving order: chords -> tempos -> voltas -> rehearsals
+            # ------------------------------------------------------------------
+            _above_order = {
+                "trill_line": 0,
+                "ottava": 1,
+                "hairpin": 2,
+                "dynamic": 3,
+                "navigation": 4,
+                "inst_change": 5,
+                "harmony": 6,
+                "tempo": 7,
+                "rehearsal": 8,
+                "figured_bass": 9,
+            }
+            pending_above_items.sort(key=lambda it: _above_order.get(it["kind"], 99))
+            _tempo_end_by_lane_beat_abv: Dict[Tuple[int, Tuple[str, float]], float] = {}
+            _chord_dialect_s = str(style.get("chord_shorthand_dialect") or "standard").strip().lower()
+            _script_mode_s = _resolve_l3_script_style(style)
+            _case_adv_mult_s = (
+                1.12
+                if _script_mode_s == "all_caps_copyist"
+                else (1.06 if _script_mode_s == "jazz_copyist" else 1.0)
+            )
+
+            def _est_txt_width(raw_txt: str, sz_px: float, *, preserve_case: bool = False) -> float:
+                eff_t = (
+                    raw_txt.upper()
+                    if (_script_mode_s in ("all_caps_copyist", "jazz_copyist") and not preserve_case)
+                    else raw_txt
+                )
+                return text_layout.estimate_text_width(eff_t, sz_px) * (1.0 if preserve_case else _case_adv_mult_s)
+
+            def _abv_min_y(x0_s: float, x1_s: float) -> float:
+                if not _use_sys0_hdr_boxes or not _hdr_prose_boxes:
+                    return sky_min_y
+                _ov_hdr = [
+                    float(pb["y1"])
+                    for pb in _hdr_prose_boxes
+                    if float(pb["x1"]) > x0_s - sp and float(pb["x0"]) < x1_s + sp
                 ]
-                _overlap_hp_ys = [
-                    hy_h for (hx0_h, hx1_h, hy_h) in below_hp_spans
-                    if not (hx1_h + sp * 1.2 < px0 or hx0_h - sp * 1.2 > px1)
-                ]
-                if _overlap_dyn_ys or _overlap_hp_ys:
-                    _max_below = max(_overlap_dyn_ys + _overlap_hp_ys)
-                    py = min(float(page_h) - sp * 1.1, max(py, _max_below + sp * 1.50))
-                ped_w = max(0.85, sp * 0.11)
-                ped_mode = str(style.get("pedal_style") or "").strip().lower()
-                _rosette_prob = float(np.clip(style.get("ornate_pedal_rosette_prob", 0.0) or 0.0, 0.0, 1.0))
-                _use_ornate_rosette = (
-                    ped_mode == "ornate_rosette"
-                    or (
-                        ped_mode not in ("pure_bracket", "retake_notch", "dashed_bracket")
-                        and _rosette_prob > 0.0
-                        and float(np_rng.random()) < _rosette_prob
+                if _ov_hdr:
+                    return max(sky_min_y, max(_ov_hdr) + 0.8 * sp)
+                return max(sky_min_y, min(float(pb["y1"]) for pb in _hdr_prose_boxes) + 0.8 * sp)
+
+            def _render_above_item(item: Dict[str, Any]) -> None:
+                ik = item["kind"]
+                if ik == "trill_line":
+                    tx0_w, tx1_w = item["tx0_w"], item["tx1_w"]
+                    n_cyc_w = max(3, int(round((tx1_w - tx0_w) / (sp * 0.52))))
+                    n_pts_w = n_cyc_w * 8 + 1
+                    xs_w = np.linspace(tx0_w, tx1_w, n_pts_w)
+                    raw_ys_w = [max(sp * 1.15, float(y_fn_2(float(xw), staff_top_off_s)) - sp * 1.45) for xw in xs_w]
+                    base_y_bot_w = float(max(raw_ys_w)) + sp * 0.35
+                    min_y_w = _abv_min_y(tx0_w, tx1_w)
+                    placed_bot_w = skyline.place_above(
+                        tx0_w, tx1_w, sp * 0.72, base_y_bot_w, pad=sp * 0.20, min_y=min_y_w, vpad=sp * 0.18
                     )
-                )
-                if _use_ornate_rosette:
-                    if p_starts_here:
+                    shift_w = (placed_bot_w - sp * 0.36) - float(np.mean(raw_ys_w))
+                    y_curve_w = np.array([max(min_y_w + sp * 0.35, yv + shift_w) for yv in raw_ys_w], dtype=np.float64)
+                    ys_w = y_curve_w + sp * 0.24 * np.sin(np.linspace(0.0, n_cyc_w * 2.0 * math.pi, n_pts_w))
+                    stroke_engine.draw_calligraphic_polyline(
+                        canvas, np.column_stack((xs_w, ys_w)), ink_rgb, max(1.3, sp * 0.16), style, kind="articulation"
+                    )
+                elif ik == "ottava":
+                    ox0, ox1 = item["ox0"], item["ox1"]
+                    ot = item["ot"]
+                    starts_here, ends_here = item["starts_here"], item["ends_here"]
+                    _ac_ot = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+                    _mj_ot = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+                    _ot_dy0 = float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_ot if _ac_ot > 1e-4 else 0.0
+                    _ot_bow = float(np_rng.uniform(-0.14, 0.14)) * sp * _ac_ot if _ac_ot > 1e-4 else (
+                        float(np_rng.uniform(-0.05, 0.05)) * sp if _mj_ot > 1e-4 else 0.0
+                    )
+                    _ot_slope = (
+                        float(np_rng.uniform(-0.020, 0.020)) * _ac_ot
+                        if _ac_ot > 1e-4
+                        else (float(np_rng.uniform(-0.010, 0.010)) if _mj_ot > 1e-4 else 0.0)
+                    )
+                    base_y_bot_o = float(y_fn_2(0.5 * (ox0 + ox1), staff_top_off_s)) - sp * 1.15
+                    y_bot_o = skyline.place_above(
+                        ox0 - sp * 0.30, ox1 + sp * 0.10, sp * 1.30, base_y_bot_o, pad=sp * 0.25,
+                        min_y=_abv_min_y(ox0 - sp * 0.30, ox1 + sp * 0.10), vpad=sp * 0.20,
+                    )
+                    oy = y_bot_o - sp * 0.68 + _ot_dy0
+                    ot_label = ("15ma" if ot.kind == "down" else "15mb") if ot.size >= 15 else ("8va" if ot.kind == "down" else "8vb")
+                    text_end_x = _draw_handwritten_text(
+                        canvas, stroke_engine, ot_label, ox0 - sp * 0.25, oy + sp * 0.28, sp * 0.88,
+                        ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp,
+                        prose_boxes=prose_boxes, prose_class="ottava_label",
+                        sys_idx=sys_lay.system_index, measure_idx=(ot.start_measure if starts_here else m_lo),
+                        part_index=st_lay.part_index,
+                    )
+                    dash_x = text_end_x + sp * 0.22
+                    dash_x0 = dash_x
+                    dash_span = max(sp, ox1 - dash_x0)
+                    dash_len, gap_len, ot_w = sp * 0.55, sp * 0.42, max(0.85, sp * 0.11)
+
+                    def _ot_y_abv(px: float, _oy: float = oy, _dx0: float = dash_x0, _dsp: float = dash_span, _sl: float = _ot_slope, _bw: float = _ot_bow) -> float:
+                        u = float(np.clip((px - _dx0) / _dsp, 0.0, 1.0))
+                        dy_sl = float(np.clip((px - _dx0) * _sl, -0.18 * sp, 0.18 * sp))
+                        return _oy + dy_sl + _bw * 4.0 * u * (1.0 - u)
+
+                    while dash_x < ox1 - sp * 0.15:
+                        seg_x1 = min(ox1, dash_x + dash_len)
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas, np.array([[dash_x, _ot_y_abv(dash_x)], [seg_x1, _ot_y_abv(seg_x1)]], dtype=np.float64),
+                            ink_rgb, ot_w, style, kind="volta",
+                        )
+                        dash_x += dash_len + gap_len
+                    if ends_here:
+                        oy_end = _ot_y_abv(ox1)
+                        hook_y = oy_end + sp * 0.72
+                        hk_tilt_dx = float(np_rng.uniform(-0.08, 0.08)) * sp * _ac_ot if _ac_ot > 1e-4 else 0.0
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas, np.array([[ox1, oy_end], [ox1 + hk_tilt_dx, hook_y]], dtype=np.float64),
+                            ink_rgb, ot_w, style, kind="volta",
+                        )
+                elif ik == "hairpin":
+                    hx0, hx1, hp = item["hx0"], item["hx1"], item["hp"]
+                    base_y_bot_hp = float(y_fn_2(0.5 * (hx0 + hx1), staff_top_off_s)) - sp * 1.10
+                    y_bot_hp = skyline.place_above(
+                        hx0, hx1, sp * 1.35, base_y_bot_hp, pad=sp * 0.20, min_y=_abv_min_y(hx0, hx1), vpad=sp * 0.20
+                    )
+                    hy = y_bot_hp - sp * 0.68
+                    _draw_hairpin(
+                        canvas, stroke_engine, hp.kind, hx0, hx1, hy, sp, ink_rgb, style,
+                        np_rng=np_rng, niente=bool(getattr(hp, "niente", False)),
+                    )
+                elif ik == "dynamic":
+                    dx, dyn = item["x"], item["dyn"]
+                    w_d = max(sp * 1.4, len(str(dyn.text).strip()) * sp * 0.95)
+                    base_y_bot_d = float(y_fn_2(dx, staff_top_off_s)) - sp * 1.05
+                    y_bot_d = skyline.place_above(
+                        dx - 0.5 * w_d, dx + 0.5 * w_d, sp * 1.45, base_y_bot_d, pad=sp * 0.25,
+                        min_y=_abv_min_y(dx - 0.5 * w_d, dx + 0.5 * w_d), vpad=sp * 0.20,
+                    )
+                    dy = y_bot_d - sp * 0.70
+                    _draw_dynamic_marking(canvas, stroke_engine, dyn.text, dx, dy, sp, ink_rgb, style, np_rng)
+                elif ik == "navigation":
+                    nx_nav, nav, m_i_nav = item["x"], item["nav"], item["m_idx"]
+                    nav_kind = str(getattr(nav, "kind", "") or "").strip().lower()
+                    if nav_kind not in ("segno", "coda"):
+                        return
+                    _nav_arch = style.get("navigation_archetype")
+                    _n_hw = sp * 1.12 if _nav_arch in ("boxed_nav_glyph", "circled_segno_target_coda") else (sp * 0.98 if nav_kind == "coda" else sp * 0.85)
+                    _n_hh = sp * 1.35 if _nav_arch in ("boxed_nav_glyph", "circled_segno_target_coda") else (sp * 1.25 if nav_kind == "coda" else sp * 1.15)
+                    base_y_bot_n = float(y_fn_2(nx_nav, staff_top_off_s)) - sp * 0.90
+                    y_bot_n = skyline.place_above(
+                        nx_nav - _n_hw, nx_nav + _n_hw, 2.0 * _n_hh, base_y_bot_n, pad=sp * 0.25,
+                        min_y=_abv_min_y(nx_nav - _n_hw, nx_nav + _n_hw), vpad=sp * 0.20,
+                    )
+                    ny_nav = y_bot_n - _n_hh
+                    expressive_glyphs.draw_navigation_glyph(
+                        canvas, nav.kind, nx_nav, ny_nav, sp, ink_rgb, style, np_rng, archetype=_nav_arch,
+                    )
+                    if prose_boxes is not None:
+                        _nbx0 = max(0.0, nx_nav - _n_hw)
+                        _nby0 = max(0.0, ny_nav - _n_hh)
+                        _nbx1 = min(float(page_w), nx_nav + _n_hw)
+                        _nby1 = min(float(page_h), ny_nav + _n_hh)
+                        if _nbx1 > _nbx0 and _nby1 > _nby0:
+                            prose_boxes.append(
+                                {
+                                    "x0": round(float(_nbx0), 2),
+                                    "y0": round(float(_nby0), 2),
+                                    "x1": round(float(_nbx1), 2),
+                                    "y1": round(float(_nby1), 2),
+                                    "class_name": "navigation_mark",
+                                    "orientation_deg": 0.0,
+                                    "text": str(nav.kind),
+                                    "sys_idx": int(sys_lay.system_index),
+                                    "measure_idx": int(m_i_nav),
+                                    "part_index": int(st_lay.part_index),
+                                }
+                            )
+                elif ik == "inst_change":
+                    ix_ic, ic_txt, m_i_ic = item["x"], item["text"], item["m_idx"]
+                    sz_ic = max(11.0, sp * 0.95)
+                    w_ic = max(sp * 1.2, _est_txt_width(ic_txt, sz_ic, preserve_case=False) + sp * 0.30)
+                    base_y_bot_ic = float(y_fn_2(ix_ic, staff_top_off_s)) - sp * 1.05
+                    y_bot_ic = skyline.place_above(
+                        ix_ic, ix_ic + w_ic, sz_ic * 1.30, base_y_bot_ic, pad=sp * 0.20,
+                        min_y=_abv_min_y(ix_ic, ix_ic + w_ic), vpad=sp * 0.20,
+                    )
+                    iy_ic = y_bot_ic - 0.30 * sz_ic
+                    _draw_handwritten_text(
+                        canvas, stroke_engine, ic_txt, ix_ic, iy_ic, sz_ic, ink_rgb, style, np_rng,
+                        italic=True, sp=sp, prose_boxes=prose_boxes, prose_class="part_label",
+                        sys_idx=sys_lay.system_index, measure_idx=m_i_ic, part_index=st_lay.part_index,
+                    )
+                elif ik == "harmony":
+                    hx, harm, m_i_h = item["x"], item["harm"], item["m_idx"]
+                    disp_h = _format_chord_shorthand_dialect(harm.text, _chord_dialect_s)
+                    w_h = max(sp * 1.3, _est_txt_width(disp_h, sp * 1.08, preserve_case=True) + sp * 0.35)
+                    has_fr = getattr(harm, "frame", None) is not None
+                    hx0_b = min(hx - sp * 0.35, hx + sp * 0.5 - sp * 1.3) if has_fr else (hx - sp * 0.35)
+                    hx1_b = max(hx - sp * 0.25 + w_h, hx + sp * 0.5 + sp * 1.3) if has_fr else (hx - sp * 0.25 + w_h)
+                    h_box_h = sp * (4.95 if has_fr else 1.70)
+                    base_y_bot_h = float(y_fn_2(hx, staff_top_off_s)) - sp * 1.55
+                    y_bot_h = skyline.place_above(
+                        hx0_b, hx1_b, h_box_h, base_y_bot_h, pad=sp * 0.12, min_y=_abv_min_y(hx0_b, hx1_b), vpad=sp * 0.25
+                    )
+                    hy = y_bot_h - sp * 0.35
+                    _draw_harmony_symbol(
+                        canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng,
+                        prose_boxes=prose_boxes, sys_idx=sys_lay.system_index, measure_idx=m_i_h, part_index=st_lay.part_index,
+                    )
+                    layer3_counts["harmonies"] += 1
+                    if has_fr:
+                        f_ybot = hy - sp * 1.35
+                        glyph_variants.draw_chord_frame(
+                            canvas, harm.frame, hx + sp * 0.5, f_ybot, sp, ink_rgb, style, np_rng
+                        )
+                        layer3_counts["chord_frames"] += 1
+                elif ik == "tempo":
+                    tx, tmp, m_i_t = item["x"], item["tmp"], item["m_idx"]
+                    lane_key = item["lane_key"]
+                    draw_tx = tx - sp * 0.3
+                    if lane_key in _tempo_end_by_lane_beat_abv:
+                        draw_tx = max(draw_tx, _tempo_end_by_lane_beat_abv[lane_key] + 0.8 * sp)
+                    has_met = bool(_METRONOME_RE.search(tmp.text))
+                    extra_met = sp * 1.5 if has_met else 0.0
+                    w_tmp = max(sp * 1.4, _est_txt_width(tmp.text, sp * 1.05, preserve_case=False) + extra_met + sp * 0.45)
+                    h_tmp = sp * (2.60 if has_met else 1.50)
+                    base_y_bot_t = float(y_fn_2(draw_tx, staff_top_off_s)) - sp * 1.45
+                    y_bot_t = skyline.place_above(
+                        draw_tx, draw_tx + w_tmp, h_tmp, base_y_bot_t, pad=sp * 0.20,
+                        min_y=_abv_min_y(draw_tx, draw_tx + w_tmp), vpad=sp * 0.25,
+                    )
+                    ty = y_bot_t - sp * 0.38
+                    _end_tx = _draw_tempo_marking(
+                        canvas, stroke_engine, glyph_variants, tmp.text, draw_tx, ty, sp, ink_rgb, style, np_rng,
+                        italic=False, bold=True, prose_boxes=prose_boxes, prose_class="tempo_marking",
+                        sys_idx=sys_lay.system_index, measure_idx=m_i_t, part_index=st_lay.part_index,
+                    )
+                    _tempo_end_by_lane_beat_abv[lane_key] = _end_tx
+                elif ik == "rehearsal":
+                    rx, reh, m_i_r = item["x"], item["reh"], item["m_idx"]
+                    sz_r = sp * 1.18
+                    w_r = max(sp * 1.15, _est_txt_width(reh.text, sz_r, preserve_case=False))
+                    rx_pad, ry_pad = sp * 0.42, sp * 0.35
+                    rx_sky_pad = rx_pad + sp * 0.35
+                    r_sky_x0 = rx - sp * 0.15 - rx_sky_pad
+                    r_sky_x1 = rx - sp * 0.15 + w_r + rx_sky_pad
+                    base_y_bot_r = float(y_fn_2(rx, staff_top_off_s)) - sp * 1.75
+                    y_bot_r = skyline.place_above(
+                        r_sky_x0, r_sky_x1,
+                        sz_r * 1.65 + 2.0 * ry_pad, base_y_bot_r, pad=sp * 0.20,
+                        min_y=_abv_min_y(r_sky_x0, r_sky_x1), vpad=sp * 0.25,
+                    )
+                    ry = y_bot_r - 0.38 * sz_r - ry_pad
+                    _draw_rehearsal_mark(
+                        canvas, stroke_engine, reh.text, getattr(reh, "enclosure", "rectangle"),
+                        rx, ry, sp, ink_rgb, style, np_rng, prose_boxes=prose_boxes,
+                        above_harm_xs=None, sys_idx=sys_lay.system_index, measure_idx=m_i_r, part_index=st_lay.part_index,
+                    )
+                    layer3_counts["rehearsals"] += 1
+                elif ik == "figured_bass":
+                    fx, fb, m_i_fb = item["x"], item["fb"], item["m_idx"]
+                    n_rows_fb = max(1, len(fb.figures))
+                    sz_fb = sp * 0.88
+                    w_fb = sp * (2.25 if fb.extend else 1.0)
+                    h_fb = 0.95 * sz_fb + max(0, n_rows_fb - 1) * (sp * 1.12) + 0.30 * sz_fb
+                    base_y_bot_fb = float(y_fn_2(fx, staff_top_off_s)) - sp * 1.55
+                    y_bot_fb = skyline.place_above(
+                        fx - sp * 0.30, fx + w_fb, h_fb, base_y_bot_fb, pad=sp * 0.20,
+                        min_y=_abv_min_y(fx - sp * 0.30, fx + w_fb), vpad=sp * 0.20,
+                    )
+                    fy = y_bot_fb - max(0, n_rows_fb - 1) * (sp * 1.12) - 0.30 * sz_fb
+                    _draw_figured_bass(
+                        canvas, stroke_engine, fb.figures, bool(fb.extend), fx, fy, sp, ink_rgb, style, np_rng,
+                        prose_boxes=prose_boxes, sys_idx=sys_lay.system_index, measure_idx=m_i_fb, part_index=st_lay.part_index,
+                    )
+                    layer3_counts["figured_bass"] += 1
+
+            for item in pending_above_items:
+                if _above_order.get(item["kind"], 99) < 8:
+                    _render_above_item(item)
+
+            # Grouped Volta brackets (top staff of system) placed AFTER chords/tempos and BEFORE rehearsals
+            if pending_voltas:
+                volta_groups: List[List[Tuple[int, float, float, Any]]] = []
+                for v_entry in pending_voltas:
+                    v_m, v_x0, v_x1, v_b = v_entry
+                    if (
+                        volta_groups
+                        and volta_groups[-1][-1][0] + 1 == v_m
+                        and volta_groups[-1][-1][3].start_measure == v_b.start_measure
+                        and volta_groups[-1][-1][3].end_measure == v_b.end_measure
+                        and volta_groups[-1][-1][3].text == v_b.text
+                    ):
+                        volta_groups[-1].append(v_entry)
+                    else:
+                        volta_groups.append([v_entry])
+                for v_grp in volta_groups:
+                    gx0 = min(it[1] for it in v_grp)
+                    gx1 = max(it[2] for it in v_grp)
+                    base_y_bot_v = min(float(y_fn_2(gx0, staff_top_off_s)), float(y_fn_2(gx1, staff_top_off_s))) - sp * 1.85
+                    min_y_v = _abv_min_y(gx0, gx1)
+                    y_bot_v = skyline.place_above(
+                        gx0, gx1, sp * 1.45, base_y_bot_v, pad=sp * 0.20, min_y=min_y_v, vpad=sp * 0.25
+                    )
+                    vy_grp = max(min_y_v + sp * 0.15, y_bot_v - sp * 1.25)
+                    for v_m, v_x0, v_x1, v_b in v_grp:
+                        _draw_volta_bracket(
+                            canvas=canvas,
+                            stroke_mod=stroke_engine,
+                            x0=v_x0,
+                            x1=v_x1,
+                            y_top=vy_grp,
+                            label=v_b.text,
+                            draw_left_hook=(v_m == v_b.start_measure),
+                            draw_right_hook=(v_m == v_b.end_measure and v_b.closed_right),
+                            sp=sp,
+                            ink_rgb=ink_rgb,
+                            style=style,
+                            np_rng=np_rng,
+                            prose_boxes=prose_boxes,
+                            sys_idx=sys_lay.system_index,
+                            measure_idx=v_m,
+                            part_index=st_lay.part_index,
+                        )
+
+            for item in pending_above_items:
+                if _above_order.get(item["kind"], 99) >= 8:
+                    _render_above_item(item)
+
+            # ------------------------------------------------------------------
+            # Route Below-Staff Annotations & Unified Flat Lyrics via StaffSkyline.place_below(...)
+            # ------------------------------------------------------------------
+            _below_early_order = {"ottava": 0, "dynamic": 1, "hairpin": 2}
+            _below_late_order = {"figured_bass": 0, "tempo": 1, "harmony": 2, "rehearsal": 3, "pedal": 4}
+            early_below = sorted(
+                [it for it in pending_below_items if it["kind"] in _below_early_order],
+                key=lambda it: _below_early_order[it["kind"]],
+            )
+            late_below = sorted(
+                [it for it in pending_below_items if it["kind"] in _below_late_order],
+                key=lambda it: _below_late_order[it["kind"]],
+            )
+
+            def _render_below_item(item: Dict[str, Any], tempo_end_map: Dict[Tuple[int, Tuple[str, float]], float]) -> None:
+                ik = item["kind"]
+                if ik == "ottava":
+                    ox0, ox1 = item["ox0"], item["ox1"]
+                    ot = item["ot"]
+                    starts_here, ends_here = item["starts_here"], item["ends_here"]
+                    _ac_ot = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+                    _mj_ot = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+                    _ot_dy0 = float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_ot if _ac_ot > 1e-4 else 0.0
+                    _ot_bow = float(np_rng.uniform(-0.14, 0.14)) * sp * _ac_ot if _ac_ot > 1e-4 else (
+                        float(np_rng.uniform(-0.05, 0.05)) * sp if _mj_ot > 1e-4 else 0.0
+                    )
+                    _ot_slope = (
+                        float(np_rng.uniform(-0.020, 0.020)) * _ac_ot
+                        if _ac_ot > 1e-4
+                        else (float(np_rng.uniform(-0.010, 0.010)) if _mj_ot > 1e-4 else 0.0)
+                    )
+                    base_y_top_o = float(y_fn_2(0.5 * (ox0 + ox1), staff_bot_off_s)) + sp * 1.35
+                    y_top_o = skyline.place_below(
+                        ox0 - sp * 0.30, ox1 + sp * 0.10, sp * 1.30, base_y_top_o, pad=sp * 0.25, max_y=sky_max_y, vpad=sp * 0.20
+                    )
+                    oy = y_top_o + sp * 0.65 + _ot_dy0
+                    ot_label = ("15ma" if ot.kind == "down" else "15mb") if ot.size >= 15 else ("8va" if ot.kind == "down" else "8vb")
+                    text_end_x = _draw_handwritten_text(
+                        canvas, stroke_engine, ot_label, ox0 - sp * 0.25, oy + sp * 0.28, sp * 0.88,
+                        ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp,
+                        prose_boxes=prose_boxes, prose_class="ottava_label",
+                        sys_idx=sys_lay.system_index, measure_idx=(ot.start_measure if starts_here else m_lo),
+                        part_index=st_lay.part_index,
+                    )
+                    dash_x = text_end_x + sp * 0.22
+                    dash_x0 = dash_x
+                    dash_span = max(sp, ox1 - dash_x0)
+                    dash_len, gap_len, ot_w = sp * 0.55, sp * 0.42, max(0.85, sp * 0.11)
+
+                    def _ot_y_blw(px: float, _oy: float = oy, _dx0: float = dash_x0, _dsp: float = dash_span, _sl: float = _ot_slope, _bw: float = _ot_bow) -> float:
+                        u = float(np.clip((px - _dx0) / _dsp, 0.0, 1.0))
+                        dy_sl = float(np.clip((px - _dx0) * _sl, -0.18 * sp, 0.18 * sp))
+                        return _oy + dy_sl + _bw * 4.0 * u * (1.0 - u)
+
+                    while dash_x < ox1 - sp * 0.15:
+                        seg_x1 = min(ox1, dash_x + dash_len)
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas, np.array([[dash_x, _ot_y_blw(dash_x)], [seg_x1, _ot_y_blw(seg_x1)]], dtype=np.float64),
+                            ink_rgb, ot_w, style, kind="volta",
+                        )
+                        dash_x += dash_len + gap_len
+                    if ends_here:
+                        oy_end = _ot_y_blw(ox1)
+                        hook_y = oy_end - sp * 0.72
+                        hk_tilt_dx = float(np_rng.uniform(-0.08, 0.08)) * sp * _ac_ot if _ac_ot > 1e-4 else 0.0
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas, np.array([[ox1, oy_end], [ox1 + hk_tilt_dx, hook_y]], dtype=np.float64),
+                            ink_rgb, ot_w, style, kind="volta",
+                        )
+                elif ik == "dynamic":
+                    dx, dyn = item["x"], item["dyn"]
+                    w_d = max(sp * 1.4, len(str(dyn.text).strip()) * sp * 0.95)
+                    base_y_top_d = float(y_fn_2(dx, staff_bot_off_s)) + sp * 1.20
+                    y_top_d = skyline.place_below(
+                        dx - 0.5 * w_d, dx + 0.5 * w_d, sp * 1.45, base_y_top_d, pad=sp * 0.25, max_y=sky_max_y, vpad=sp * 0.20
+                    )
+                    dy = y_top_d + sp * 0.72
+                    below_dyn_spans.append((dx, dy))
+                    _draw_dynamic_marking(canvas, stroke_engine, dyn.text, dx, dy, sp, ink_rgb, style, np_rng)
+                elif ik == "hairpin":
+                    hx0, hx1, hp = item["hx0"], item["hx1"], item["hp"]
+                    base_y_top_hp = float(y_fn_2(0.5 * (hx0 + hx1), staff_bot_off_s)) + sp * 1.25
+                    y_top_hp = skyline.place_below(
+                        hx0, hx1, sp * 1.35, base_y_top_hp, pad=sp * 0.20, max_y=sky_max_y, vpad=sp * 0.20
+                    )
+                    hy = y_top_hp + sp * 0.68
+                    below_hp_spans.append((hx0, hx1, hy))
+                    _draw_hairpin(
+                        canvas, stroke_engine, hp.kind, hx0, hx1, hy, sp, ink_rgb, style,
+                        np_rng=np_rng, niente=bool(getattr(hp, "niente", False)),
+                    )
+                elif ik == "figured_bass":
+                    fx, fb, m_i_fb = item["x"], item["fb"], item["m_idx"]
+                    n_rows_fb = max(1, len(fb.figures))
+                    sz_fb = sp * 0.88
+                    asc_fb = 0.95 * sz_fb
+                    w_fb = sp * (2.25 if fb.extend else 1.0)
+                    h_fb = asc_fb + max(0, n_rows_fb - 1) * (sp * 1.12) + 0.30 * sz_fb
+                    base_y_top_fb = float(y_fn_2(fx, staff_bot_off_s)) + sp * 0.55
+                    y_top_fb = skyline.place_below(
+                        fx - sp * 0.30, fx + w_fb, h_fb, base_y_top_fb, pad=sp * 0.25, max_y=sky_max_y, vpad=sp * 0.20
+                    )
+                    fy = y_top_fb + asc_fb
+                    _draw_figured_bass(
+                        canvas, stroke_engine, fb.figures, bool(fb.extend), fx, fy, sp, ink_rgb, style, np_rng,
+                        prose_boxes=prose_boxes, sys_idx=sys_lay.system_index, measure_idx=m_i_fb, part_index=st_lay.part_index,
+                    )
+                    layer3_counts["figured_bass"] += 1
+                elif ik == "tempo":
+                    tx, tmp, m_i_t = item["x"], item["tmp"], item["m_idx"]
+                    lane_key = item["lane_key"]
+                    draw_tx = tx - sp * 0.3
+                    if lane_key in tempo_end_map:
+                        draw_tx = max(draw_tx, tempo_end_map[lane_key] + 0.8 * sp)
+                    has_met = bool(_METRONOME_RE.search(tmp.text))
+                    extra_met = sp * 1.5 if has_met else 0.0
+                    w_tmp = max(sp * 1.4, _est_txt_width(tmp.text, sp * 1.05, preserve_case=False) + extra_met + sp * 0.45)
+                    h_tmp = sp * (2.55 if has_met else 1.45)
+                    base_y_top_t = float(y_fn_2(draw_tx, staff_bot_off_s)) + sp * 1.15
+                    y_top_t = skyline.place_below(
+                        draw_tx, draw_tx + w_tmp, h_tmp, base_y_top_t, pad=sp * 0.25, max_y=sky_max_y, vpad=sp * 0.22
+                    )
+                    ty = y_top_t + sp * (2.20 if has_met else 1.05)
+                    _end_tx = _draw_tempo_marking(
+                        canvas, stroke_engine, glyph_variants, tmp.text, draw_tx, ty, sp, ink_rgb, style, np_rng,
+                        italic=True, bold=False, prose_boxes=prose_boxes, prose_class="tempo_marking",
+                        sys_idx=sys_lay.system_index, measure_idx=m_i_t, part_index=st_lay.part_index,
+                    )
+                    tempo_end_map[lane_key] = _end_tx
+                elif ik == "harmony":
+                    hx, harm, m_i_h = item["x"], item["harm"], item["m_idx"]
+                    disp_h = _format_chord_shorthand_dialect(harm.text, _chord_dialect_s)
+                    w_h = max(sp * 1.3, _est_txt_width(disp_h, sp * 1.08, preserve_case=True) + sp * 0.35)
+                    has_fr = getattr(harm, "frame", None) is not None
+                    hx0_b = min(hx - sp * 0.35, hx + sp * 0.5 - sp * 1.3) if has_fr else (hx - sp * 0.35)
+                    hx1_b = max(hx - sp * 0.25 + w_h, hx + sp * 0.5 + sp * 1.3) if has_fr else (hx - sp * 0.25 + w_h)
+                    h_box_h = sp * (4.85 if has_fr else 1.40)
+                    base_y_top_h = float(y_fn_2(hx, staff_bot_off_s)) + sp * 1.25
+                    y_top_h = skyline.place_below(
+                        hx0_b, hx1_b, h_box_h, base_y_top_h, pad=sp * 0.15, max_y=sky_max_y, vpad=sp * 0.20
+                    )
+                    hy = y_top_h + sp * 1.05
+                    _draw_harmony_symbol(
+                        canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng,
+                        prose_boxes=prose_boxes, sys_idx=sys_lay.system_index, measure_idx=m_i_h, part_index=st_lay.part_index,
+                    )
+                    layer3_counts["harmonies"] += 1
+                    if has_fr:
+                        f_ybot = hy + sp * 3.6
+                        glyph_variants.draw_chord_frame(
+                            canvas, harm.frame, hx + sp * 0.5, f_ybot, sp, ink_rgb, style, np_rng
+                        )
+                        layer3_counts["chord_frames"] += 1
+                elif ik == "rehearsal":
+                    rx, reh, m_i_r = item["x"], item["reh"], item["m_idx"]
+                    sz_r = sp * 1.18
+                    w_r = max(sp * 1.15, _est_txt_width(reh.text, sz_r, preserve_case=False))
+                    rx_pad, ry_pad = sp * 0.42, sp * 0.32
+                    base_y_top_r = float(y_fn_2(rx, staff_bot_off_s)) + sp * 1.45
+                    y_top_r = skyline.place_below(
+                        rx - sp * 0.15 - rx_pad, rx - sp * 0.15 + w_r + rx_pad,
+                        sz_r * 1.50 + 2.0 * ry_pad, base_y_top_r, pad=sp * 0.25, max_y=sky_max_y, vpad=sp * 0.20,
+                    )
+                    ry = y_top_r + 1.05 * sz_r + ry_pad
+                    _draw_rehearsal_mark(
+                        canvas, stroke_engine, reh.text, getattr(reh, "enclosure", "rectangle"),
+                        rx, ry, sp, ink_rgb, style, np_rng, prose_boxes=prose_boxes,
+                        above_harm_xs=None, sys_idx=sys_lay.system_index, measure_idx=m_i_r, part_index=st_lay.part_index,
+                    )
+                    layer3_counts["rehearsals"] += 1
+                elif ik == "pedal":
+                    px0, px1 = item["px0"], item["px1"]
+                    p_starts_here, p_ends_here = item["p_starts_here"], item["p_ends_here"]
+                    ped = item["ped"]
+                    _ac_pd = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+                    _mj_pd = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+                    _pd_dy0 = float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_pd if _ac_pd > 1e-4 else 0.0
+                    _pd_bow = float(np_rng.uniform(-0.14, 0.14)) * sp * _ac_pd if _ac_pd > 1e-4 else (
+                        float(np_rng.uniform(-0.04, 0.04)) * sp if _mj_pd > 1e-4 else 0.0
+                    )
+                    _pd_dy1 = (
+                        float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_pd
+                        if _ac_pd > 1e-4
+                        else (float(np_rng.uniform(-0.05, 0.05)) * sp if _mj_pd > 1e-4 else 0.0)
+                    )
+                    base_y_top_pd = float(y_fn_2(0.5 * (px0 + px1), staff_bot_off_s)) + sp * 1.45
+                    y_top_pd = skyline.place_below(
+                        px0 - sp * 0.35, px1 + sp * 0.25, sp * 1.35, base_y_top_pd, pad=sp * 0.25, max_y=sky_max_y, vpad=sp * 0.20
+                    )
+                    py = min(float(page_h) - sp * 1.1, y_top_pd + sp * 0.85 + _pd_dy0)
+                    ped_w = max(0.85, sp * 0.11)
+                    ped_mode = str(style.get("pedal_style") or "").strip().lower()
+                    _rosette_prob = float(np.clip(style.get("ornate_pedal_rosette_prob", 0.0) or 0.0, 0.0, 1.0))
+                    _use_ornate_rosette = (
+                        ped_mode == "ornate_rosette"
+                        or (
+                            ped_mode not in ("pure_bracket", "retake_notch", "dashed_bracket")
+                            and _rosette_prob > 0.0
+                            and float(np_rng.random()) < _rosette_prob
+                        )
+                    )
+                    if _use_ornate_rosette:
+                        if p_starts_here:
+                            ped_lbl = (
+                                "Sost."
+                                if ped.kind == "sostenuto"
+                                else ("una corda" if ped.kind == "una-corda" else "Ped.")
+                            )
+                            _draw_handwritten_text(
+                                canvas, stroke_engine, ped_lbl, px0 - sp * 0.25, py + sp * 0.15,
+                                sp * 0.90, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp,
+                                prose_boxes=prose_boxes, prose_class="pedal_text",
+                                sys_idx=sys_lay.system_index,
+                                measure_idx=(ped.start_measure if p_starts_here else m_lo),
+                                part_index=st_lay.part_index,
+                            )
+                        if p_ends_here:
+                            expressive_glyphs.draw_ornate_pedal_rosette(
+                                canvas, px1, py + _pd_dy1 - sp * 0.08, sp, ink_rgb, style, np_rng
+                            )
+                            layer3_counts["ornate_pedal_rosettes"] += 1
+                        return
+                    if ped_mode in ("pure_bracket", "retake_notch", "dashed_bracket"):
+                        hk_h = sp * 0.65
+                        if p_starts_here:
+                            stroke_engine.draw_calligraphic_polyline(
+                                canvas, np.array([[px0, py - hk_h], [px0, py]], dtype=np.float64),
+                                ink_rgb, ped_w, style, kind="volta",
+                            )
+                        span_w_p = max(1.0, px1 - px0)
+                        if ped_mode == "retake_notch" and span_w_p >= sp * 2.2:
+                            n_notches = 1 if span_w_p < sp * 8.0 else 2
+                            notch_w = min(sp * 0.65, span_w_p * 0.14)
+                            notch_h = sp * 0.55
+                            pts_ped: List[List[float]] = [[px0, py]]
+                            for ni in range(n_notches):
+                                frac_n = (ni + 1) / float(n_notches + 1)
+                                nx_c = px0 + frac_n * span_w_p
+                                ny_c = py + frac_n * _pd_dy1 + 4.0 * frac_n * (1.0 - frac_n) * _pd_bow
+                                pts_ped.append([nx_c - 0.5 * notch_w, ny_c])
+                                pts_ped.append([nx_c, ny_c - notch_h])
+                                pts_ped.append([nx_c + 0.5 * notch_w, ny_c])
+                            pts_ped.append([px1, py + _pd_dy1])
+                            stroke_engine.draw_calligraphic_polyline(
+                                canvas, np.array(pts_ped, dtype=np.float64), ink_rgb, ped_w, style, kind="volta",
+                            )
+                        elif ped_mode == "dashed_bracket":
+                            dash_len = max(sp * 0.55, 4.0)
+                            gap_len = max(sp * 0.40, 3.0)
+                            cur_x_p = px0
+                            while cur_x_p < px1 - 1.0:
+                                seg_x1 = min(px1, cur_x_p + dash_len)
+                                t0_p = (cur_x_p - px0) / span_w_p
+                                t1_p = (seg_x1 - px0) / span_w_p
+                                y0_p = py + t0_p * _pd_dy1 + 4.0 * t0_p * (1.0 - t0_p) * _pd_bow
+                                y1_p = py + t1_p * _pd_dy1 + 4.0 * t1_p * (1.0 - t1_p) * _pd_bow
+                                stroke_engine.draw_calligraphic_polyline(
+                                    canvas, np.array([[cur_x_p, y0_p], [seg_x1, y1_p]], dtype=np.float64),
+                                    ink_rgb, ped_w, style, kind="volta",
+                                )
+                                cur_x_p = seg_x1 + gap_len
+                        else:
+                            stroke_engine.draw_calligraphic_polyline(
+                                canvas,
+                                np.array([
+                                    [px0, py],
+                                    [0.5 * (px0 + px1), py + 0.5 * _pd_dy1 + _pd_bow],
+                                    [px1, py + _pd_dy1],
+                                ], dtype=np.float64),
+                                ink_rgb, ped_w, style, kind="volta",
+                            )
+                        if p_ends_here:
+                            stroke_engine.draw_calligraphic_polyline(
+                                canvas, np.array([[px1, py + _pd_dy1], [px1, py + _pd_dy1 - hk_h]], dtype=np.float64),
+                                ink_rgb, ped_w, style, kind="volta",
+                            )
+                        return
+                    line_x0 = px0
+                    if getattr(ped, "sign", True) and p_starts_here:
                         ped_lbl = (
                             "Sost."
                             if ped.kind == "sostenuto"
                             else ("una corda" if ped.kind == "una-corda" else "Ped.")
                         )
-                        _draw_handwritten_text(
+                        line_x0 = _draw_handwritten_text(
                             canvas, stroke_engine, ped_lbl, px0 - sp * 0.25, py + sp * 0.15,
-                            sp * 0.90, ink_rgb, style, np_rng, italic=True, sp=sp,
-                        )
-                    if p_ends_here:
-                        expressive_glyphs.draw_ornate_pedal_rosette(
-                            canvas, px1, py + _pd_dy1 - sp * 0.08, sp, ink_rgb, style, np_rng
-                        )
-                        layer3_counts["ornate_pedal_rosettes"] += 1
-                    continue
-                if ped_mode in ("pure_bracket", "retake_notch", "dashed_bracket"):
-                    # M7 Pedal modes: pure bracket (└────┘), retake-notch (└─∧─┘), or dashed bracket (└ - - ┘)
-                    hk_h = sp * 0.65
-                    if p_starts_here:
-                        stroke_engine.draw_calligraphic_polyline(
-                            canvas,
-                            np.array([[px0, py - hk_h], [px0, py]], dtype=np.float64),
-                            ink_rgb,
-                            ped_w,
-                            style,
-                            kind="volta",
-                        )
-                    span_w_p = max(1.0, px1 - px0)
-                    if ped_mode == "retake_notch" and span_w_p >= sp * 2.2:
-                        n_notches = 1 if span_w_p < sp * 8.0 else 2
-                        notch_w = min(sp * 0.65, span_w_p * 0.14)
-                        notch_h = sp * 0.55
-                        pts_ped: List[List[float]] = [[px0, py]]
-                        for ni in range(n_notches):
-                            frac_n = (ni + 1) / float(n_notches + 1)
-                            nx_c = px0 + frac_n * span_w_p
-                            ny_c = py + frac_n * _pd_dy1 + 4.0 * frac_n * (1.0 - frac_n) * _pd_bow
-                            pts_ped.append([nx_c - 0.5 * notch_w, ny_c])
-                            pts_ped.append([nx_c, ny_c - notch_h])
-                            pts_ped.append([nx_c + 0.5 * notch_w, ny_c])
-                        pts_ped.append([px1, py + _pd_dy1])
-                        stroke_engine.draw_calligraphic_polyline(
-                            canvas,
-                            np.array(pts_ped, dtype=np.float64),
-                            ink_rgb,
-                            ped_w,
-                            style,
-                            kind="volta",
-                        )
-                    elif ped_mode == "dashed_bracket":
-                        dash_len = max(sp * 0.55, 4.0)
-                        gap_len = max(sp * 0.40, 3.0)
-                        cur_x_p = px0
-                        while cur_x_p < px1 - 1.0:
-                            seg_x1 = min(px1, cur_x_p + dash_len)
-                            t0_p = (cur_x_p - px0) / span_w_p
-                            t1_p = (seg_x1 - px0) / span_w_p
-                            y0_p = py + t0_p * _pd_dy1 + 4.0 * t0_p * (1.0 - t0_p) * _pd_bow
-                            y1_p = py + t1_p * _pd_dy1 + 4.0 * t1_p * (1.0 - t1_p) * _pd_bow
+                            sp * 0.90, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp,
+                            prose_boxes=prose_boxes, prose_class="pedal_text",
+                            sys_idx=sys_lay.system_index,
+                            measure_idx=(ped.start_measure if p_starts_here else m_lo),
+                            part_index=st_lay.part_index,
+                        ) + sp * 0.25
+                    if getattr(ped, "line", True):
+                        if line_x0 < px1 - sp * 0.15:
                             stroke_engine.draw_calligraphic_polyline(
                                 canvas,
-                                np.array([[cur_x_p, y0_p], [seg_x1, y1_p]], dtype=np.float64),
-                                ink_rgb,
-                                ped_w,
-                                style,
-                                kind="volta",
+                                np.array([
+                                    [line_x0, py],
+                                    [0.5 * (line_x0 + px1), py + 0.5 * _pd_dy1 + _pd_bow],
+                                    [px1, py + _pd_dy1],
+                                ], dtype=np.float64),
+                                ink_rgb, ped_w, style, kind="volta",
                             )
-                            cur_x_p = seg_x1 + gap_len
-                    else:
-                        stroke_engine.draw_calligraphic_polyline(
-                            canvas,
-                            np.array([
-                                [px0, py],
-                                [0.5 * (px0 + px1), py + 0.5 * _pd_dy1 + _pd_bow],
-                                [px1, py + _pd_dy1],
-                            ], dtype=np.float64),
-                            ink_rgb,
-                            ped_w,
-                            style,
-                            kind="volta",
+                        if p_ends_here:
+                            _pd_hk_dx = float(np_rng.uniform(-0.08, 0.08)) * sp * _ac_pd if _ac_pd > 1e-4 else 0.0
+                            stroke_engine.draw_calligraphic_polyline(
+                                canvas, np.array([[px1, py + _pd_dy1], [px1 + _pd_hk_dx, py + _pd_dy1 - sp * 0.65]], dtype=np.float64),
+                                ink_rgb, ped_w, style, kind="volta",
+                            )
+                    elif getattr(ped, "sign", True) and p_ends_here:
+                        _draw_handwritten_text(
+                            canvas, stroke_engine, "*", px1 - sp * 0.25, py + sp * 0.15,
+                            sp * 0.95, ink_rgb, style, np_rng, italic=False, preserve_case=True, sp=sp,
+                            prose_boxes=prose_boxes, prose_class="pedal_text",
+                            sys_idx=sys_lay.system_index,
+                            measure_idx=ped.end_measure,
+                            part_index=st_lay.part_index,
                         )
-                    if p_ends_here:
-                        stroke_engine.draw_calligraphic_polyline(
-                            canvas,
-                            np.array([[px1, py + _pd_dy1], [px1, py + _pd_dy1 - hk_h]], dtype=np.float64),
-                            ink_rgb,
-                            ped_w,
-                            style,
-                            kind="volta",
+
+            _tempo_end_by_lane_beat_blw: Dict[Tuple[int, Tuple[str, float]], float] = {}
+            for item in early_below:
+                _render_below_item(item, _tempo_end_by_lane_beat_blw)
+
+            # Unified Flat Per-System Lyric Baselines + Centered Inter-Syllable Hyphens
+            if pending_lyrics:
+                _in_hyphen_map = part_in_hyphen.setdefault(st_lay.part_index, {})
+                _resolved_lyric_items: List[Dict[str, Any]] = []
+                _verses_seen: set[int] = set()
+                _verse_x_bounds: Dict[int, List[float]] = {}
+
+                for l_rec in pending_lyrics:
+                    ev_l = l_rec["ev"]
+                    ex_l = float(l_rec["ex"])
+                    bx1_l = float(l_rec["bx1"])
+                    m_i_l = int(l_rec["m_idx"])
+                    ev_idx_l = int(l_rec["ev_idx"])
+                    meas_l = l_rec["meas"]
+                    b2x_l = l_rec["beat_to_x"]
+                    ev_sylls = getattr(ev_l, "lyric_syllabics", None) or {}
+                    ev_exts = getattr(ev_l, "lyric_extends", None) or ()
+
+                    for verse_num, raw_syll_txt in (ev_l.lyrics or ()):
+                        v_n = int(verse_num)
+                        _verses_seen.add(v_n)
+                        explicit_syll = str(ev_sylls.get(v_n, "") or "").strip().lower()
+                        has_trailing_dash = raw_syll_txt.endswith("-") and len(raw_syll_txt) > 1
+                        if explicit_syll in ("single", "begin", "middle", "end"):
+                            syll = explicit_syll
+                        elif has_trailing_dash:
+                            syll = "middle" if _in_hyphen_map.get(v_n, False) else "begin"
+                        else:
+                            syll = "end" if _in_hyphen_map.get(v_n, False) else "single"
+                        _in_hyphen_map[v_n] = syll in ("begin", "middle")
+                        disp_txt = raw_syll_txt[:-1] if (syll in ("begin", "middle") and has_trailing_dash) else raw_syll_txt
+                        sx_start = ex_l - sp * 0.45
+                        est_w_s = max(
+                            sp * 0.75,
+                            _est_txt_width(
+                                disp_txt,
+                                sp * 0.94,
+                                preserve_case=bool(style.get("preserve_lyric_case", True)),
+                            ),
                         )
-                    continue
-                line_x0 = px0
-                if getattr(ped, "sign", True) and p_starts_here:
-                    ped_lbl = (
-                        "Sost."
-                        if ped.kind == "sostenuto"
-                        else ("una corda" if ped.kind == "una-corda" else "Ped.")
+                        xb_l = _verse_x_bounds.setdefault(v_n, [sx_start, sx_start + est_w_s])
+                        xb_l[0] = min(xb_l[0], sx_start)
+                        xb_l[1] = max(xb_l[1], sx_start + est_w_s)
+                        _resolved_lyric_items.append(
+                            {
+                                "m_idx": m_i_l,
+                                "ev_idx": ev_idx_l,
+                                "ex": ex_l,
+                                "bx1": bx1_l,
+                                "x_start": sx_start,
+                                "verse": v_n,
+                                "syllabic": syll,
+                                "disp_txt": disp_txt,
+                            }
+                        )
+                    for ext_v, ext_t in ev_exts:
+                        ev_n = int(ext_v)
+                        _verses_seen.add(ev_n)
+                        if ext_t == "start":
+                            xb_l = _verse_x_bounds.setdefault(ev_n, [ex_l - sp * 0.45, min(bx1_l, ex_l + sp * 3.2)])
+                            xb_l[0] = min(xb_l[0], ex_l - sp * 0.45)
+                            xb_l[1] = max(xb_l[1], min(bx1_l, ex_l + sp * 3.2))
+
+                sorted_verses = sorted(_verses_seen)
+                ly_staff_yc = max(
+                    float(st_lay.y_center),
+                    float(y_fn_2(sys_lay.x_left, 0)),
+                    float(y_fn_2(sys_lay.x_right, 0)),
+                )
+                verse_baselines = text_layout.compute_system_lyric_baselines(
+                    staff_y_center=ly_staff_yc,
+                    sp=sp,
+                    lowest_note_stem_y=staff_lowest_music_y,
+                    verse_indices=sorted_verses,
+                )
+                ly_sz = sp * 0.94
+                ly_asc = 0.95 * ly_sz
+                ly_desc = 0.28 * ly_sz
+                ly_band_h = ly_asc + ly_desc
+                prev_v_base: Optional[float] = None
+                prev_v_bot: Optional[float] = None
+                for v_n in sorted_verses:
+                    vx_lo, vx_hi = _verse_x_bounds.get(v_n, [sys_lay.x_left, sys_lay.x_right])
+                    desired_base = verse_baselines[v_n]
+                    if prev_v_base is not None:
+                        desired_base = max(desired_base, prev_v_base + sp * 1.35)
+                    eff_max_y = sky_max_y
+                    if prev_v_bot is not None:
+                        eff_max_y = max(sky_max_y, prev_v_bot + 0.15 * sp + ly_band_h)
+                    placed_top = skyline.place_below(
+                        vx_lo, vx_hi, ly_band_h, desired_base - ly_asc,
+                        pad=sp * 0.20, max_y=eff_max_y, vpad=sp * 0.15,
                     )
-                    line_x0 = _draw_handwritten_text(
-                        canvas, stroke_engine, ped_lbl, px0 - sp * 0.25, py + sp * 0.15,
-                        sp * 0.90, ink_rgb, style, np_rng, italic=True, sp=sp,
-                    ) + sp * 0.25
-                if getattr(ped, "line", True):
-                    if line_x0 < px1 - sp * 0.15:
-                        stroke_engine.draw_calligraphic_polyline(
-                            canvas,
-                            np.array([
-                                [line_x0, py],
-                                [0.5 * (line_x0 + px1), py + 0.5 * _pd_dy1 + _pd_bow],
-                                [px1, py + _pd_dy1],
-                            ], dtype=np.float64),
-                            ink_rgb,
-                            ped_w,
-                            style,
-                            kind="volta",
-                        )
-                    if p_ends_here:
-                        _pd_hk_dx = float(np_rng.uniform(-0.08, 0.08)) * sp * _ac_pd if _ac_pd > 1e-4 else 0.0
-                        stroke_engine.draw_calligraphic_polyline(
-                            canvas,
-                            np.array([[px1, py + _pd_dy1], [px1 + _pd_hk_dx, py + _pd_dy1 - sp * 0.65]], dtype=np.float64),
-                            ink_rgb,
-                            ped_w,
-                            style,
-                            kind="volta",
-                        )
-                elif getattr(ped, "sign", True) and p_ends_here:
-                    _draw_handwritten_text(
-                        canvas, stroke_engine, "*", px1 - sp * 0.25, py + sp * 0.15,
-                        sp * 0.95, ink_rgb, style, np_rng, italic=False, sp=sp,
+                    if prev_v_bot is not None and placed_top < prev_v_bot + 0.15 * sp:
+                        placed_top = prev_v_bot + 0.15 * sp
+                    verse_baselines[v_n] = placed_top + ly_asc
+                    prev_v_base = verse_baselines[v_n]
+                    prev_v_bot = placed_top + ly_band_h
+
+                _ac_ly = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+                _mj_ly = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+                _ly_verse_xy: Dict[Tuple[int, int, int], Tuple[float, float]] = {}
+                _lyric_spans: List[text_layout.LyricSyllableSpan] = []
+
+                for r_item in _resolved_lyric_items:
+                    v_n = r_item["verse"]
+                    disp_txt = r_item["disp_txt"]
+                    sx_start = r_item["x_start"]
+                    _ly_dy = (
+                        float(np_rng.uniform(-0.09, 0.09)) * sp * _ac_ly
+                        if _ac_ly > 1e-4
+                        else (float(np_rng.uniform(-0.04, 0.04)) * sp if _mj_ly > 1e-4 else 0.0)
                     )
+                    ly_y = verse_baselines[v_n] + _ly_dy
+                    end_x_s = _draw_handwritten_text(
+                        canvas,
+                        stroke_engine,
+                        disp_txt,
+                        sx_start,
+                        ly_y,
+                        ly_sz,
+                        ink_rgb,
+                        style,
+                        np_rng,
+                        italic=False,
+                        sp=sp,
+                        prose_boxes=prose_boxes,
+                        prose_class="lyric_line",
+                        sys_idx=sys_lay.system_index,
+                        measure_idx=r_item["m_idx"],
+                        part_index=st_lay.part_index,
+                        verse=v_n,
+                    )
+                    actual_x_end = max(end_x_s, sx_start + sp * 0.45)
+                    _ly_verse_xy[(r_item["m_idx"], r_item["ev_idx"], v_n)] = (actual_x_end, verse_baselines[v_n])
+                    _lyric_spans.append(
+                        text_layout.LyricSyllableSpan(
+                            x_start=sx_start,
+                            x_end=actual_x_end,
+                            syllabic=r_item["syllabic"],
+                            verse=v_n,
+                            text=disp_txt,
+                        )
+                    )
+
+                # Melisma extenders (<extend type="start|stop"/>) aligned on flat per-system verse baselines
+                for l_rec in pending_lyrics:
+                    ev_l = l_rec["ev"]
+                    ex_l = float(l_rec["ex"])
+                    bx1_l = float(l_rec["bx1"])
+                    m_i_l = int(l_rec["m_idx"])
+                    ev_idx_l = int(l_rec["ev_idx"])
+                    meas_l = l_rec["meas"]
+                    b2x_l = l_rec["beat_to_x"]
+                    for ext_v, ext_t in (getattr(ev_l, "lyric_extends", None) or ()):
+                        if ext_t == "start":
+                            ev_n = int(ext_v)
+                            x_ext0, y_ext = _ly_verse_xy.get(
+                                (m_i_l, ev_idx_l, ev_n),
+                                (ex_l + sp * 0.55, verse_baselines.get(ev_n, ly_staff_yc + sp * 4.25)),
+                            )
+                            x_ext1 = min(bx1_l - sp * 0.4, ex_l + sp * 3.2)
+                            found_stop = False
+                            last_mel_x = x_ext0
+                            for nxt_ev in meas_l.events[ev_idx_l + 1:]:
+                                if not isinstance(nxt_ev, NoteEvent) or nxt_ev.is_grace:
+                                    continue
+                                nx_e = b2x_l(nxt_ev.beat_offset)
+                                nxt_exts = getattr(nxt_ev, "lyric_extends", None) or ()
+                                if any(nv == ev_n and nt == "stop" for nv, nt in nxt_exts):
+                                    x_ext1 = max(x_ext0 + sp * 0.6, nx_e + sp * 0.45)
+                                    found_stop = True
+                                    break
+                                if any(nv == ev_n for nv, _ in (nxt_ev.lyrics or ())):
+                                    break
+                                last_mel_x = max(last_mel_x, nx_e + sp * 0.40)
+                            if not found_stop and last_mel_x > x_ext0 + sp * 0.5:
+                                x_ext1 = last_mel_x
+                            if x_ext1 > x_ext0 + sp * 0.25:
+                                stroke_engine.draw_calligraphic_polyline(
+                                    canvas,
+                                    np.array([[x_ext0 + sp * 0.12, y_ext + sp * 0.08], [x_ext1, y_ext + sp * 0.08]], dtype=np.float64),
+                                    ink_rgb,
+                                    max(0.85, sp * 0.10),
+                                    style,
+                                    kind="volta",
+                                )
+
+                # Centered inter-syllable hyphens between adjacent begin/middle -> middle/end syllables
+                hyphen_xs_by_v = text_layout.compute_lyric_hyphens_by_verse(
+                    _lyric_spans,
+                    min_gap_px=sp * 0.48,
+                    max_single_gap_px=sp * 6.5,
+                )
+                h_half = sp * 0.20
+                h_lw = max(0.85, sp * 0.10)
+                for h_v, h_xs in hyphen_xs_by_v.items():
+                    h_y = verse_baselines[h_v] - sp * 0.24
+                    for hx_c in h_xs:
+                        hy_jit = float(np_rng.uniform(-0.04, 0.04)) * sp
+                        pts_hy = np.array(
+                            [[hx_c - h_half, h_y + hy_jit], [hx_c + h_half, h_y - hy_jit]],
+                            dtype=np.float64,
+                        )
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas, pts_hy, ink_rgb, h_lw, style, kind="text"
+                        )
+                # Trailing hyphen at system end if a hyphenated word continues onto the next system
+                _last_span_by_v: Dict[int, text_layout.LyricSyllableSpan] = {}
+                for spn_l in _lyric_spans:
+                    _last_span_by_v[spn_l.verse] = spn_l
+                for v_n, last_spn in _last_span_by_v.items():
+                    if last_spn.syllabic in ("begin", "middle"):
+                        has_more_v = any(
+                            any(int(lv) == v_n for lv, _ in (getattr(ev_f, "lyrics", None) or ()))
+                            for pm_f in part.measures[sys_lay.measure_end:]
+                            for ev_f in pm_f.events
+                        )
+                        if has_more_v:
+                            hx_end = min(float(sys_lay.x_right) - sp * 0.20, last_spn.x_end + sp * 0.35)
+                            if hx_end > last_spn.x_end + h_half + sp * 0.04:
+                                h_y_end = verse_baselines[v_n] - sp * 0.24
+                                stroke_engine.draw_calligraphic_polyline(
+                                    canvas,
+                                    np.array([[hx_end - h_half, h_y_end], [hx_end + h_half, h_y_end]], dtype=np.float64),
+                                    ink_rgb,
+                                    h_lw,
+                                    style,
+                                    kind="text",
+                                )
+
+            for item in late_below:
+                _render_below_item(item, _tempo_end_by_lane_beat_blw)
 
             # 2-Note Alternating Tremolos (<tremolo type="start|stop">)
             for tr2 in (getattr(part, "tremolo_spans", None) or ()):
@@ -7437,29 +8989,6 @@ def render_score_handwritten(
                             stroke_engine.draw_calligraphic_polyline(
                                 canvas, pts_tr, ink_rgb, tr_w, style, kind="beam"
                             )
-
-            # Horizontal Trill Wavy-Line Spanners (<wavy-line type="start|stop">)
-            for trl in (getattr(part, "trill_lines", None) or ()):
-                if trl.end_measure < m_lo or trl.start_measure >= m_hi:
-                    continue
-                if trl.start_measure in measure_beat_to_x:
-                    tx0_w = measure_beat_to_x[trl.start_measure](trl.start_beat) + sp * 0.85
-                else:
-                    tx0_w = sys_lay.x_left + sp * 1.2
-                if trl.end_measure in measure_beat_to_x:
-                    tx1_w = measure_beat_to_x[trl.end_measure](trl.end_beat)
-                else:
-                    tx1_w = sys_lay.x_right - sp * 0.5
-                if tx1_w > tx0_w + sp * 0.5:
-                    n_cyc_w = max(3, int(round((tx1_w - tx0_w) / (sp * 0.52))))
-                    n_pts_w = n_cyc_w * 8 + 1
-                    xs_w = np.linspace(tx0_w, tx1_w, n_pts_w)
-                    # Follow staff top curve smoothly above stems
-                    y_curve_w = np.array([max(sp * 1.15, float(y_fn_2(float(xw), -2)) - sp * 1.85) for xw in xs_w], dtype=np.float64)
-                    ys_w = y_curve_w + sp * 0.24 * np.sin(np.linspace(0.0, n_cyc_w * 2.0 * math.pi, n_pts_w))
-                    stroke_engine.draw_calligraphic_polyline(
-                        canvas, np.column_stack((xs_w, ys_w)), ink_rgb, max(1.3, sp * 0.16), style, kind="articulation"
-                    )
 
             # Glissando / Slide Spanners (<glissando>, <slide>)
             for gl in (getattr(part, "glissandos", None) or ()):
@@ -7510,7 +9039,25 @@ def render_score_handwritten(
                                 np_rng,
                                 italic=True,
                                 sp=sp,
+                                prose_boxes=prose_boxes,
+                                prose_class="expression_text",
+                                sys_idx=sys_lay.system_index,
+                                measure_idx=gl.start_measure,
+                                part_index=st_lay.part_index,
                             )
+
+            if s_idx == len(sys_lay.staves) - 1:
+                _sky_bot = max((b.y_bot for b in skyline.boxes), default=staff_lowest_music_y)
+                _pb_bot = max(
+                    (
+                        float(pb["y1"])
+                        for pb in prose_boxes
+                        if pb.get("sys_idx") == sys_lay.system_index
+                        and pb.get("part_index") == st_lay.part_index
+                    ),
+                    default=0.0,
+                )
+                _prev_sys_actual_bot_y = max(staff_lowest_music_y, _sky_bot, _pb_bot)
 
         # Cross-staff beams (xstaff) bridging adjacent staves in this system
         if xstaff_beam_groups:
@@ -7711,6 +9258,7 @@ def render_score_handwritten(
         clean_paper=clean_paper,
         skip_paper_wear=is_clean_for_degrade,
         allow_non_gt_text=bool(style.get("allow_non_gt_text", False)),
+        prose_boxes=prose_boxes,
     )
 
     # Optional legacy margin annotations (boxed rehearsal marks & conductor cues)

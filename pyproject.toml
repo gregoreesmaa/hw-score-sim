@@ -60,7 +60,15 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-hw_score_sim = ["py.typed", "style_packs/*.json", "fonts_ofl/*.ttf", "fonts_ofl/*.txt"]
+hw_score_sim = [
+    "py.typed",
+    "style_packs/*.json",
+    "fonts_ofl/*.ttf",
+    "fonts_ofl/*.txt",
+    "fonts_ofl_handwriting/*.ttf",
+    "fonts_ofl_handwriting/*.json",
+    "fonts_ofl_handwriting/*.md",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
