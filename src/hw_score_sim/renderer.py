@@ -835,7 +835,7 @@ def layout_score_pages(
             tight_arch = rng.uniform(2.6, 4.4) if n_staves == 1 else rng.uniform(3.2, 4.8)
             inter_system_gap = max(min_gap_sp * sp, min(inter_system_gap, tight_arch * sp))
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
-    elif n_staves > 1 and system_h > avail_h * 0.94:
+    if n_staves > 1 and system_h > avail_h * 0.94:
         # Ensure multi-staff & 25-52 part conductor systems fit cleanly without overlap.
         min_intra_mult = 2.2 if n_staves >= 25 else (2.6 if n_staves >= 13 else 3.6)
         max_gap = max(min_intra_mult * sp, (avail_h * 0.94 - n_staves * staff_h) / max(1, n_staves - 1))

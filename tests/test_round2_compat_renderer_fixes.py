@@ -259,3 +259,37 @@ def test_inter_system_blank_staff_respects_prev_bot_ext_and_sp_sys() -> None:
     # System 0 had deep low notes (prev_bot_ext_sp > 4.2), so blank staff must clear (prev_bot_ext_sp + 2.35)*sp
     assert blank_y >= prev_bot_y + (4.2 + 2.35) * sys0.staves[-1].sp - 1e-3
     assert abs(systems[1].staves[0].sp - sys0.staves[0].sp) < 1e-6
+
+
+def test_52_part_dense_archival_shrinks_to_fit_avail_h() -> None:
+    ms = [
+        MeasureData(
+            number=m_i + 1,
+            events=[NoteEvent(staff_steps=[4], accidentals=[None], duration_kind="whole", beat_offset=0.0, voice=1, pitches_info=[("B", 4, 0)])],
+        )
+        for m_i in range(8)
+    ]
+    parts = [PartData(name=f"P{i + 1}", staff_index=i, measures=list(ms)) for i in range(52)]
+    score = ParsedScore(title="52-Part Dense Archival", source_path="synthetic", parts=parts)
+    page_w, page_h = 1650, 2200
+    mt_frac, mb_frac = 0.055, 0.048
+    avail_h = float(page_h) * (1.0 - mt_frac - mb_frac)
+    systems = layout_score_pages(
+        score,
+        style={
+            "dense_archival": True,
+            "margin_top_frac": mt_frac,
+            "margin_bottom_frac": mb_frac,
+            "render_score_metadata": False,
+        },
+        page_w=page_w,
+        page_h=page_h,
+        rng=random.Random(42),
+    )
+    active = [s for s in systems if not s.is_blank_prerule]
+    assert len(active) >= 1
+    sys0 = active[0]
+    assert len(sys0.staves) == 52
+    system_h = (sys0.staves[-1].y_center + 2.0 * sys0.staves[-1].sp) - (sys0.staves[0].y_center - 2.0 * sys0.staves[0].sp)
+    assert system_h <= avail_h
+    assert sys0.staves[-1].y_center + 2.0 * sys0.staves[-1].sp <= page_h * (1.0 - mb_frac) + 1e-6
