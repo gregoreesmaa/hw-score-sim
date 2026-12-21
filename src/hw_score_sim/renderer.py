@@ -35,6 +35,7 @@ from .musescore_compat import (
     ScoreEvent,
     export_score_to_musicxml,
     parse_score,
+    select_parts_with_brace_guard,
 )
 
 
@@ -602,20 +603,7 @@ def layout_score_pages(
     style = style or {}
     rng = rng or random.Random(42)
 
-    parts = list(score.parts[:max_parts])
-    if 0 < max_parts < len(score.parts) and parts:
-        cut_bg = getattr(score.parts[max_parts], "brace_group", None)
-        if cut_bg is not None and getattr(parts[-1], "brace_group", None) == cut_bg:
-            trimmed = list(parts)
-            while trimmed and getattr(trimmed[-1], "brace_group", None) == cut_bg:
-                trimmed.pop()
-            if trimmed:
-                parts = trimmed
-            else:
-                ext_idx = max_parts
-                while ext_idx < len(score.parts) and getattr(score.parts[ext_idx], "brace_group", None) == cut_bg:
-                    parts.append(score.parts[ext_idx])
-                    ext_idx += 1
+    parts = select_parts_with_brace_guard(score.parts, max_parts)
     n_staves = max(1, len(parts))
     total_measures = score.num_measures
     hide_empty_staves = bool(getattr(score, "hide_empty_staves", False) or style.get("hide_empty_staves", False))
@@ -1337,10 +1325,11 @@ def layout_score_pages(
                 )
                 prev_bot_y = systems[-1].staves[-1].y_center if systems and systems[-1].staves else y_cursor
                 cand_blank_y = max(y_cursor, prev_bot_y + (prev_bot_ext_sp + 2.35) * sp)
-                if cand_blank_y + blank_step_h + system_h - staff_h * 0.5 <= bottom_lim:
+                reserve_sys_h = sys_h_here if can_hide_empty else system_h
+                if cand_blank_y + blank_step_h + reserve_sys_h - staff_h * 0.5 <= bottom_lim:
                     y_cursor = cand_blank_y
                     for _ib in range(n_inter_blank):
-                        if y_cursor + blank_step_h + system_h - staff_h * 0.5 <= bottom_lim:
+                        if y_cursor + blank_step_h + reserve_sys_h - staff_h * 0.5 <= bottom_lim:
                             if not _append_blank_staff(sp_sys):
                                 break
                         else:
@@ -5084,7 +5073,8 @@ def render_score_handwritten(
 
     score = score_path if isinstance(score_path, ParsedScore) else parse_score(score_path)
     _source_path_str = str(score.source_path) if isinstance(score_path, ParsedScore) else str(score_path)
-    page_w, page_h = resolve_conductor_page_size(min(int(max_parts), max(1, len(score.parts))), page_w, page_h)
+    braced_parts = select_parts_with_brace_guard(score.parts, max_parts)
+    page_w, page_h = resolve_conductor_page_size(max(1, len(braced_parts)), page_w, page_h)
     raw_style = styles.get_style(style_name) if hasattr(styles, "get_style") else styles.SCRIBE_STYLES[style_name]
     display_style_name = style_name if isinstance(style_name, str) else str(raw_style.get("name", "custom_style"))
     eff_hist_clean = bool(historical_clean or raw_style.get("historical_clean", False))
@@ -5712,6 +5702,11 @@ def render_score_handwritten(
         )
 
         if sys_lay.is_blank_prerule:
+            if sys_lay.staves:
+                _prev_sys_actual_bot_y = max(
+                    _prev_sys_actual_bot_y or 0.0,
+                    max(float(st.y_center) + 2.0 * float(st.sp) for st in sys_lay.staves),
+                )
             continue
 
         cur_active_sys_idx = active_sys_idx

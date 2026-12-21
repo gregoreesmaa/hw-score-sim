@@ -271,3 +271,215 @@ def test_inter_system_blank_prob_draws_separator_staves_with_clean_nonblank_gt(t
     assert all(not st["is_blank_prerule"] for s in nonblank for st in s["staves"])
     # Training exports never include blank separator staves
     assert len(gt_on["train_exports"]) == len(nonblank)
+
+
+def test_export_syncs_cursor_forward_backup_and_dirs_before_grace_and_rest(tmp_path: Path) -> None:
+    from hw_score_sim.musescore_compat import TempoEvent
+
+    meas = MeasureData(
+        number=1,
+        clef="G-2",
+        key_fifths=0,
+        time_sig=(4, 4),
+        barline="final",
+        dynamics=[
+            DynamicEvent(beat_offset=2.0, text="mf", placement="below"),
+            DynamicEvent(beat_offset=1.0, text="p", placement="below"),
+        ],
+        tempos=[TempoEvent(beat_offset=2.0, text="rit.")],
+        events=[
+            # Quarter note at beat 0 -> cursor_div advances to 480
+            NoteEvent(
+                staff_steps=[2],
+                accidentals=[None],
+                duration_kind="quarter",
+                beat_offset=0.0,
+                voice=1,
+                pitches_info=[("G", 4, 0)],
+            ),
+            # Grace note at beat 2.0 (after gap from 1.0 -> 2.0): must emit <forward> and flush dirs before <note><grace/>
+            NoteEvent(
+                staff_steps=[3],
+                accidentals=[None],
+                duration_kind="eighth",
+                beat_offset=2.0,
+                voice=1,
+                is_grace=True,
+                grace_slash=True,
+                pitches_info=[("A", 4, 0)],
+            ),
+            # Main note at beat 2.0
+            NoteEvent(
+                staff_steps=[4],
+                accidentals=[None],
+                duration_kind="quarter",
+                beat_offset=2.0,
+                voice=1,
+                pitches_info=[("B", 4, 0)],
+            ),
+            # Out-of-order RestEvent at beat 1.0 (< cursor_div 3.0): must emit <backup> before <rest>
+            RestEvent(
+                duration_kind="quarter",
+                beat_offset=1.0,
+                voice=1,
+            ),
+        ],
+    )
+    score = ParsedScore(
+        title="Cursor Sync",
+        source_path="synthetic",
+        parts=[PartData(name="Solo", staff_index=0, measures=[meas], raw_part_name="Solo")],
+    )
+    out_xml = export_score_to_musicxml(score, tmp_path / "cursor_sync.musicxml")
+    root = ET.fromstring(out_xml.read_text(encoding="utf-8"))
+    m_el = root.find("part/measure")
+    assert m_el is not None
+
+    children = [c.tag for c in m_el]
+    # Find grace note index and verify forward + direction precede it, and grace note has NO <duration>
+    notes = m_el.findall("note")
+    grace_notes = [n for n in notes if n.find("grace") is not None]
+    assert len(grace_notes) == 1
+    assert grace_notes[0].find("duration") is None
+
+    # Verify <forward> appeared before the grace note and <backup> appeared before the out-of-order rest
+    grace_idx = list(m_el).index(grace_notes[0])
+    pre_grace_tags = children[:grace_idx]
+    assert "forward" in pre_grace_tags
+    assert "direction" in pre_grace_tags
+
+    rest_notes = [n for n in notes if n.find("rest") is not None]
+    assert len(rest_notes) == 1
+    rest_idx = list(m_el).index(rest_notes[0])
+    assert "backup" in children[grace_idx:rest_idx]
+
+
+def test_export_max_parts_applies_brace_group_trim_and_extend_guard(tmp_path: Path) -> None:
+    # 3 parts: Solo (unbraced), Piano RH (brace_group=0), Piano LH (brace_group=0)
+    base = _make_voice_and_piano_score()
+
+    # max_parts=2 splits Piano RH/LH -> trims back to [Solo]
+    out_trim = export_score_to_musicxml(base, tmp_path / "trim.musicxml", max_parts=2)
+    root_trim = ET.fromstring(out_trim.read_text(encoding="utf-8"))
+    assert [sp.findtext("part-name") for sp in root_trim.findall("part-list/score-part")] == ["Voice"]
+
+    # If all parts share brace_group=0 and max_parts=1, trimming leaves empty -> extends to all braced staves
+    all_braced = _make_voice_and_piano_score()
+    all_braced.parts[0].brace_group = 0
+    all_braced.parts[0].raw_part_name = "Organ"
+    all_braced.parts[1].raw_part_name = "Organ"
+    all_braced.parts[2].raw_part_name = "Organ"
+    out_ext = export_score_to_musicxml(all_braced, tmp_path / "extend.musicxml", max_parts=1)
+    root_ext = ET.fromstring(out_ext.read_text(encoding="utf-8"))
+    assert [sp.findtext("part-name") for sp in root_ext.findall("part-list/score-part")] == ["Organ"]
+    assert root_ext.findtext("part/measure/attributes/staves") == "3"
+
+
+def test_blank_prerule_updates_prev_bot_y_and_can_hide_empty_inter_blank_uses_sys_h_here(tmp_path: Path) -> None:
+    from hw_score_sim.musescore_compat import TempoEvent
+
+    # Build a 4-part score with hide_empty_staves=True: system 1 has all 4 parts,
+    # systems >= 2 have only part 0 active so sys_h_here << system_h.
+    n_bars = 12
+    parts = []
+    for p_i in range(4):
+        p_measures = []
+        for m_i in range(n_bars):
+            if p_i == 0 or m_i < 2:
+                evs = [
+                    NoteEvent(
+                        staff_steps=[2],
+                        accidentals=[None],
+                        duration_kind="whole",
+                        beat_offset=0.0,
+                        voice=1,
+                        pitches_info=[("G", 4, 0)],
+                    )
+                ]
+            else:
+                evs = [RestEvent(duration_kind="whole", is_measure_rest=True, voice=1)]
+            tempos = [TempoEvent(beat_offset=0.0, text="Allegro")] if (p_i == 0 and m_i in (2, 4, 6)) else []
+            p_measures.append(
+                MeasureData(
+                    number=m_i + 1,
+                    clef="G-2",
+                    key_fifths=0,
+                    time_sig=(4, 4),
+                    barline="final" if m_i == n_bars - 1 else "single",
+                    tempos=tempos,
+                    events=evs,
+                )
+            )
+        parts.append(PartData(name=f"P{p_i+1}", staff_index=p_i, measures=p_measures, raw_part_name=f"P{p_i+1}"))
+
+    score = ParsedScore(title="Hide Empty Inter Blank", source_path="synthetic", parts=parts, hide_empty_staves=True)
+
+    # First verify layout_score_pages with tight page_h fits an inter-system blank when sys_h_here < system_h
+    systems = layout_score_pages(
+        score,
+        page_w=1650,
+        page_h=1260,
+        style={"sp": 11.0, "bars_per_system": 2},
+        inter_system_blank_prob=1.0,
+    )
+    blank_systems = [s for s in systems if s.is_blank_prerule]
+    active_systems = [s for s in systems if not s.is_blank_prerule]
+    assert len(active_systems) >= 2
+    assert len(blank_systems) >= 1, "expected inter-system blank staff using reduced sys_h_here"
+
+    # Also verify render_score_handwritten keeps following system's above-staff tempo boxes below blank prerule staff
+    gt = render_score_handwritten(
+        score,
+        "baroque_quill_neat",
+        tmp_path / "blank_skyline.png",
+        seed=23,
+        page_w=1650,
+        page_h=2200,
+        clean_paper=True,
+        inter_system_blank_prob=1.0,
+    )
+    gt_blanks = [s for s in gt["systems"] if s["is_blank_prerule"] and s["staves"]]
+    assert gt_blanks
+    first_blank_idx = gt_blanks[0]["system_index"]
+    blank_bot_y = max(float(st["y_center"]) + 2.0 * float(st["sp"]) for st in gt_blanks[0]["staves"])
+    for pb in gt.get("prose_boxes", []):
+        if int(pb.get("sys_idx", -1)) > first_blank_idx:
+            assert float(pb["y0"]) >= blank_bot_y - 1.0
+
+
+def test_render_conductor_page_size_uses_braced_n_parts(tmp_path: Path) -> None:
+    # 25 parts where parts 23 and 24 share brace_group=99, and max_parts=24:
+    # braced guard trims to 23 parts (<= 24), so conductor upscaling must NOT trigger!
+    meas = [
+        MeasureData(
+            number=1,
+            clef="G-2",
+            key_fifths=0,
+            time_sig=(4, 4),
+            barline="final",
+            events=[RestEvent(duration_kind="whole", is_measure_rest=True, voice=1)],
+        )
+    ]
+    parts = [
+        PartData(
+            name=f"P{i+1}",
+            staff_index=i,
+            measures=meas,
+            brace_group=(99 if i >= 23 else None),
+            raw_part_name=("Piano" if i >= 23 else f"P{i+1}"),
+        )
+        for i in range(25)
+    ]
+    score = ParsedScore(title="Conductor Braced Guard", source_path="synthetic", parts=parts)
+    gt = render_score_handwritten(
+        score,
+        "baroque_quill_neat",
+        tmp_path / "braced_24.png",
+        seed=5,
+        page_w=1650,
+        page_h=2200,
+        clean_paper=True,
+        max_parts=24,
+    )
+    assert gt["page_w"] == 1650
+    assert gt["page_h"] == 2200

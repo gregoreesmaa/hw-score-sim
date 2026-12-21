@@ -4200,6 +4200,31 @@ def _append_notations_el(
         ET.SubElement(not_el, "non-arpeggiate")
 
 
+def select_parts_with_brace_guard(
+    all_parts: Sequence[PartData],
+    max_parts: Optional[int],
+) -> List[PartData]:
+    """Slice ``all_parts`` to ``max_parts`` without splitting a contiguous ``brace_group``."""
+    if max_parts is None:
+        return list(all_parts)
+    lim = int(max_parts)
+    parts = list(all_parts[:lim])
+    if 0 < lim < len(all_parts) and parts:
+        cut_bg = getattr(all_parts[lim], "brace_group", None)
+        if cut_bg is not None and getattr(parts[-1], "brace_group", None) == cut_bg:
+            trimmed = list(parts)
+            while trimmed and getattr(trimmed[-1], "brace_group", None) == cut_bg:
+                trimmed.pop()
+            if trimmed:
+                parts = trimmed
+            else:
+                ext_idx = lim
+                while ext_idx < len(all_parts) and getattr(all_parts[ext_idx], "brace_group", None) == cut_bg:
+                    parts.append(all_parts[ext_idx])
+                    ext_idx += 1
+    return parts
+
+
 def export_score_to_musicxml(
     score: ParsedScore,
     out_path: Union[str, Path],
@@ -4274,7 +4299,7 @@ def export_score_to_musicxml(
             if 0 <= int(i) < len(score.parts)
         ]
     else:
-        parts_to_export = score.parts[:max_parts] if max_parts is not None else list(score.parts)
+        parts_to_export = select_parts_with_brace_guard(score.parts, max_parts)
 
     # Re-merge contiguous same-brace_group PartData staves by (source_part_id, brace_group)
     # (e.g. Piano RH/LH) back into a single multi-staff <part><staves>N</staves>,
@@ -5039,17 +5064,26 @@ def export_score_to_musicxml(
                             bk = ET.SubElement(m_el, "backup")
                             ET.SubElement(bk, "duration").text = str(prev_cursor_div)
                         cursor_div = 0
+
+                        def _sync_cursor_to(target_div: int) -> None:
+                            nonlocal cursor_div
+                            t_div = max(0, int(target_div))
+                            if t_div > cursor_div:
+                                if v_pos == 0 and t_div > 0:
+                                    _flush_dirs_up_to(t_div - 1, cursor_div)
+                                fw = ET.SubElement(m_el, "forward")
+                                ET.SubElement(fw, "duration").text = str(t_div - cursor_div)
+                                cursor_div = t_div
+                            elif t_div < cursor_div:
+                                bk = ET.SubElement(m_el, "backup")
+                                ET.SubElement(bk, "duration").text = str(cursor_div - t_div)
+                                cursor_div = t_div
+                            if v_pos == 0:
+                                _flush_dirs_up_to(cursor_div, cursor_div)
+
                         for ev_idx, ev in v_evs:
                             if isinstance(ev, RestEvent):
-                                target_div = int(round(ev.beat_offset * divisions))
-                                if target_div > cursor_div:
-                                    if v_pos == 0 and target_div > 0:
-                                        _flush_dirs_up_to(target_div - 1, cursor_div)
-                                    fw = ET.SubElement(m_el, "forward")
-                                    ET.SubElement(fw, "duration").text = str(target_div - cursor_div)
-                                    cursor_div = target_div
-                                if v_pos == 0:
-                                    _flush_dirs_up_to(cursor_div, cursor_div)
+                                _sync_cursor_to(int(round(ev.beat_offset * divisions)))
                                 n_el = ET.SubElement(m_el, "note")
                                 if getattr(ev, "hidden", False):
                                     n_el.set("print-object", "no")
@@ -5090,16 +5124,7 @@ def export_score_to_musicxml(
                                 )
                                 cursor_div += dur_div
                             elif isinstance(ev, NoteEvent):
-                                if not ev.is_grace:
-                                    target_div = int(round(ev.beat_offset * divisions))
-                                    if target_div > cursor_div:
-                                        if v_pos == 0 and target_div > 0:
-                                            _flush_dirs_up_to(target_div - 1, cursor_div)
-                                        fw = ET.SubElement(m_el, "forward")
-                                        ET.SubElement(fw, "duration").text = str(target_div - cursor_div)
-                                        cursor_div = target_div
-                                if v_pos == 0:
-                                    _flush_dirs_up_to(cursor_div, cursor_div)
+                                _sync_cursor_to(int(round(ev.beat_offset * divisions)))
                                 dur_div = max(1, int(round(ev.beats * divisions))) if not ev.is_grace else 0
                                 for h_i, step in enumerate(ev.staff_steps):
                                     n_el = ET.SubElement(m_el, "note")
