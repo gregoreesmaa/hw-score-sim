@@ -215,9 +215,10 @@ def test_part_naming_abbreviations_and_no_staff_pollution(tmp_path: Path) -> Non
     root = ET.fromstring(out.read_text(encoding="utf-8"))
     exported_names = [el.text for el in root.findall(".//part-list/score-part/part-name")]
     exported_abbrs = [el.text for el in root.findall(".//part-list/score-part/part-abbreviation")]
-    assert exported_names == ["Piano", "Piano", "Violoncello"]
+    assert exported_names == ["Piano", "Violoncello"]
     assert all("(Staff" not in (n or "") for n in exported_names)
-    assert exported_abbrs == ["Pno.", "Pno.", "Vc."]
+    assert exported_abbrs == ["Pno.", "Vc."]
+    assert root.findall("part")[0].findtext("measure/attributes/staves") == "2"
 
 
 def test_lossless_lyrics_elisions_and_syllabics_roundtrip(tmp_path: Path) -> None:

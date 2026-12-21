@@ -3891,6 +3891,7 @@ def _emit_direction_el(
     kind: str,
     payload: Any,
     placement: str = "below",
+    staff_num: Optional[int] = None,
 ) -> None:
     dir_el = ET.SubElement(parent, "direction")
     if placement in ("above", "below"):
@@ -3999,11 +4000,15 @@ def _emit_direction_el(
         if reh_enc and reh_enc != "auto":
             r_el.set("enclosure", str(reh_enc))
         r_el.text = str(reh_text)
+    if staff_num is not None:
+        ET.SubElement(dir_el, "staff").text = str(int(staff_num))
 
 
-def _append_clef_el(attr_el: ET.Element, clef_code: str) -> None:
+def _append_clef_el(attr_el: ET.Element, clef_code: str, staff_num: Optional[int] = None) -> None:
     base_c = base_clef_code(clef_code)
     c_el = ET.SubElement(attr_el, "clef")
+    if staff_num is not None:
+        c_el.set("number", str(int(staff_num)))
     if base_c == "none":
         ET.SubElement(c_el, "sign").text = "none"
         return
@@ -4269,23 +4274,46 @@ def export_score_to_musicxml(
     else:
         parts_to_export = score.parts[:max_parts] if max_parts is not None else list(score.parts)
 
+    # Re-merge contiguous same-brace_group PartData staves with identical raw_part_name
+    # (e.g. Piano RH/LH) back into a single multi-staff <part><staves>N</staves>.
+    exported_part_groups: List[List[PartData]] = []
+    for part in parts_to_export:
+        bg = getattr(part, "brace_group", None)
+        rname = getattr(part, "raw_part_name", None)
+        if (
+            exported_part_groups
+            and bg is not None
+            and rname is not None
+            and str(rname).strip() != ""
+        ):
+            prev_grp = exported_part_groups[-1]
+            prev_p = prev_grp[-1]
+            if (
+                getattr(prev_p, "brace_group", None) == bg
+                and getattr(prev_p, "raw_part_name", None) == rname
+            ):
+                prev_grp.append(part)
+                continue
+        exported_part_groups.append([part])
+
+    rep_parts = [grp[0] for grp in exported_part_groups]
     part_list = ET.SubElement(root, "part-list")
     # Build contiguous <part-group> spans for bracket, brace, and barline groups (>= 2 parts).
     group_spans: List[Tuple[int, int, str, bool]] = []
     for attr_name, sym_name in (("bracket_group", "bracket"), ("brace_group", "brace"), ("barline_group", "none")):
         cur_gid: Optional[int] = None
         g_start = 0
-        for idx_p, pt in enumerate(parts_to_export):
+        for idx_p, pt in enumerate(rep_parts):
             gid = getattr(pt, attr_name, None)
             if gid != cur_gid:
                 if cur_gid is not None and idx_p - g_start >= 2:
-                    has_bar = any(getattr(parts_to_export[k], "barline_group", None) is not None for k in range(g_start, idx_p))
+                    has_bar = any(getattr(rep_parts[k], "barline_group", None) is not None for k in range(g_start, idx_p))
                     group_spans.append((g_start, idx_p - 1, sym_name, has_bar))
                 cur_gid = gid
                 g_start = idx_p
-        if cur_gid is not None and len(parts_to_export) - g_start >= 2:
-            has_bar = any(getattr(parts_to_export[k], "barline_group", None) is not None for k in range(g_start, len(parts_to_export)))
-            group_spans.append((g_start, len(parts_to_export) - 1, sym_name, has_bar))
+        if cur_gid is not None and len(rep_parts) - g_start >= 2:
+            has_bar = any(getattr(rep_parts[k], "barline_group", None) is not None for k in range(g_start, len(rep_parts)))
+            group_spans.append((g_start, len(rep_parts) - 1, sym_name, has_bar))
     # Deduplicate standalone barline-only spans already covered by an identical brace/bracket span.
     covered_spans = {(s, e) for s, e, sym, _ in group_spans if sym != "none"}
     filtered_groups: List[Tuple[int, int, str, bool, int]] = []
@@ -4296,7 +4324,7 @@ def export_score_to_musicxml(
         filtered_groups.append((s, e, sym, has_bar, grp_num))
         grp_num += 1
 
-    for p_idx, part in enumerate(parts_to_export):
+    for p_idx, part in enumerate(rep_parts):
         for gs, ge, sym, has_bar, gnum in filtered_groups:
             if gs == p_idx:
                 pg_s = ET.SubElement(part_list, "part-group", type="start", number=str(gnum))
@@ -4328,736 +4356,865 @@ def export_score_to_musicxml(
         "final": "light-heavy",
     }
 
-    for p_idx, part in enumerate(parts_to_export):
+    for p_idx, staff_parts in enumerate(exported_part_groups):
+        n_staves = len(staff_parts)
         part_el = ET.SubElement(root, "part", id=f"P{p_idx + 1}")
+
+        meas_slices: List[List[MeasureData]] = []
         if measure_range is not None:
             m_start, m_end = int(measure_range[0]), int(measure_range[1])
             n_target = max(0, m_end - m_start)
-            meas_slice: List[MeasureData] = []
-            last_clef = part.measures[m_start - 1].clef if (0 < m_start <= len(part.measures)) else (part.measures[0].clef if part.measures else "G-2")
-            last_key = part.measures[m_start - 1].key_fifths if (0 < m_start <= len(part.measures)) else (part.measures[0].key_fifths if part.measures else 0)
-            last_ts = part.measures[m_start - 1].time_sig if (0 < m_start <= len(part.measures)) else (part.measures[0].time_sig if part.measures else (4, 4))
-            last_ts_sym = part.measures[m_start - 1].time_symbol if (0 < m_start <= len(part.measures)) else (part.measures[0].time_symbol if part.measures else None)
-            for rel_i in range(n_target):
-                abs_i = m_start + rel_i
-                if 0 <= abs_i < len(part.measures):
-                    md = part.measures[abs_i]
-                    last_clef, last_key, last_ts, last_ts_sym = md.clef, md.key_fifths, md.time_sig, md.time_symbol
-                    meas_slice.append(md)
-                else:
-                    meas_slice.append(
-                        MeasureData(
-                            number=abs_i + 1,
-                            clef=last_clef,
-                            key_fifths=last_key,
-                            time_sig=last_ts,
-                            time_symbol=last_ts_sym,
-                            events=[RestEvent(duration_kind="whole", is_measure_rest=True, voice=1)],
-                        )
-                    )
             slice_start = m_start
-            slice_end = m_start + len(meas_slice)
+            for part in staff_parts:
+                meas_slice: List[MeasureData] = []
+                last_clef = part.measures[m_start - 1].clef if (0 < m_start <= len(part.measures)) else (part.measures[0].clef if part.measures else "G-2")
+                last_key = part.measures[m_start - 1].key_fifths if (0 < m_start <= len(part.measures)) else (part.measures[0].key_fifths if part.measures else 0)
+                last_ts = part.measures[m_start - 1].time_sig if (0 < m_start <= len(part.measures)) else (part.measures[0].time_sig if part.measures else (4, 4))
+                last_ts_sym = part.measures[m_start - 1].time_symbol if (0 < m_start <= len(part.measures)) else (part.measures[0].time_symbol if part.measures else None)
+                for rel_i in range(n_target):
+                    abs_i = m_start + rel_i
+                    if 0 <= abs_i < len(part.measures):
+                        md = part.measures[abs_i]
+                        last_clef, last_key, last_ts, last_ts_sym = md.clef, md.key_fifths, md.time_sig, md.time_symbol
+                        meas_slice.append(md)
+                    else:
+                        meas_slice.append(
+                            MeasureData(
+                                number=abs_i + 1,
+                                clef=last_clef,
+                                key_fifths=last_key,
+                                time_sig=last_ts,
+                                time_symbol=last_ts_sym,
+                                events=[RestEvent(duration_kind="whole", is_measure_rest=True, voice=1)],
+                            )
+                        )
+                meas_slices.append(meas_slice)
+            slice_end = m_start + n_target
         else:
-            meas_slice = list(part.measures)
+            max_m_len = max((len(p.measures) for p in staff_parts), default=0)
             slice_start = 0
-            slice_end = len(meas_slice)
+            slice_end = max_m_len
+            for part in staff_parts:
+                ms = list(part.measures)
+                if len(ms) < max_m_len:
+                    last_clef = ms[-1].clef if ms else "G-2"
+                    last_key = ms[-1].key_fifths if ms else 0
+                    last_ts = ms[-1].time_sig if ms else (4, 4)
+                    last_ts_sym = ms[-1].time_symbol if ms else None
+                    for pad_i in range(len(ms), max_m_len):
+                        ms.append(
+                            MeasureData(
+                                number=pad_i + 1,
+                                clef=last_clef,
+                                key_fifths=last_key,
+                                time_sig=last_ts,
+                                time_symbol=last_ts_sym,
+                                events=[RestEvent(duration_kind="whole", is_measure_rest=True, voice=1)],
+                            )
+                        )
+                meas_slices.append(ms)
 
-        # Precompute part-level hairpin & ottava direction anchors per relative measure index.
-        # Tuple format: (beat_div, order_prio, dir_kind, payload, placement)
-        # Priority at identical beat_div: 0 = stop spans, 1 = dynamics, 2 = start spans, 3 = tempos.
-        span_dirs_by_rel_m: Dict[int, List[Tuple[int, int, str, Any, str]]] = {}
-        if meas_slice:
-            for hp_idx, hp in enumerate(part.hairpins):
-                if hp.end_measure < slice_start or hp.start_measure >= slice_end:
-                    continue
-                wnum = (hp_idx % 6) + 1
-                if hp.start_measure < slice_start:
-                    s_rel, s_beat = 0, 0.0
-                else:
-                    s_rel, s_beat = hp.start_measure - slice_start, hp.start_beat
-                if hp.end_measure >= slice_end:
-                    e_rel = len(meas_slice) - 1
-                    e_ts = meas_slice[e_rel].time_sig
-                    e_beat = e_ts[0] * (4.0 / max(1, e_ts[1]))
-                else:
-                    e_rel, e_beat = hp.end_measure - slice_start, hp.end_beat
-                span_dirs_by_rel_m.setdefault(s_rel, []).append(
-                    (int(round(s_beat * divisions)), 2, "wedge", (hp.kind, wnum), hp.placement)
-                )
-                span_dirs_by_rel_m.setdefault(e_rel, []).append(
-                    (int(round(e_beat * divisions)), 0, "wedge", ("stop", wnum), hp.placement)
-                )
+        n_meas = len(meas_slices[0]) if meas_slices else 0
 
-            for ot_idx, ot in enumerate(getattr(part, "ottavas", [])):
-                if ot.end_measure < slice_start or ot.start_measure >= slice_end:
-                    continue
-                onum = (ot_idx % 6) + 1
-                if ot.start_measure < slice_start:
-                    s_rel, s_beat = 0, 0.0
-                else:
-                    s_rel, s_beat = ot.start_measure - slice_start, ot.start_beat
-                if ot.end_measure >= slice_end:
-                    e_rel = len(meas_slice) - 1
-                    e_ts = meas_slice[e_rel].time_sig
-                    e_beat = e_ts[0] * (4.0 / max(1, e_ts[1]))
-                else:
-                    e_rel, e_beat = ot.end_measure - slice_start, ot.end_beat
-                span_dirs_by_rel_m.setdefault(s_rel, []).append(
-                    (int(round(s_beat * divisions)), 2, "octave-shift", (ot.kind, ot.size, onum), ot.placement)
-                )
-                span_dirs_by_rel_m.setdefault(e_rel, []).append(
-                    (int(round(e_beat * divisions)), 0, "octave-shift", ("stop", ot.size, onum), ot.placement)
-                )
+        # Precompute per-staff direction and note-level spanner maps
+        span_dirs_by_staff_rel_m: List[Dict[int, List[Tuple[int, int, str, Any, str]]]] = []
+        tremolo_by_staff_ev: List[Dict[Tuple[int, int], List[Tuple[str, int]]]] = []
+        gliss_by_staff_ev: List[Dict[Tuple[int, int], List[Tuple[str, str, int, str, str]]]] = []
+        wavy_by_staff_ev: List[Dict[Tuple[int, int], List[Tuple[str, int, str]]]] = []
 
-            clipped_peds: List[Tuple[int, float, int, float, str, bool, bool, str, Optional[str]]] = []
-            for ped in getattr(part, "pedals", []):
-                if ped.end_measure < slice_start or ped.start_measure >= slice_end:
-                    continue
-                if ped.start_measure < slice_start:
-                    s_rel, s_beat = 0, 0.0
-                else:
-                    s_rel, s_beat = ped.start_measure - slice_start, ped.start_beat
-                if ped.end_measure >= slice_end:
-                    e_rel = len(meas_slice) - 1
-                    e_ts = meas_slice[e_rel].time_sig
-                    e_beat = e_ts[0] * (4.0 / max(1, e_ts[1]))
-                else:
-                    e_rel, e_beat = ped.end_measure - slice_start, ped.end_beat
-                ped_pl = ped.placement if getattr(ped, "placement", None) in ("above", "below") else "below"
-                ped_txt = getattr(ped, "text", None)
-                clipped_peds.append((s_rel, float(s_beat), e_rel, float(e_beat), ped.kind, bool(ped.line), bool(ped.sign), ped_pl, ped_txt))
-
-            for p_i, (s_rel, s_beat, e_rel, e_beat, pkind, pline, psign, ped_pl, ped_txt) in enumerate(clipped_peds):
-                prev_touches = (
-                    p_i > 0
-                    and clipped_peds[p_i - 1][4] == pkind
-                    and clipped_peds[p_i - 1][2] == s_rel
-                    and abs(clipped_peds[p_i - 1][3] - s_beat) < 1e-4
-                )
-                next_touches = (
-                    p_i + 1 < len(clipped_peds)
-                    and clipped_peds[p_i + 1][4] == pkind
-                    and e_rel == clipped_peds[p_i + 1][0]
-                    and abs(e_beat - clipped_peds[p_i + 1][1]) < 1e-4
-                )
-                if prev_touches:
+        for si, part in enumerate(staff_parts):
+            ms_s = meas_slices[si]
+            span_dirs_by_rel_m: Dict[int, List[Tuple[int, int, str, Any, str]]] = {}
+            if ms_s:
+                for hp_idx, hp in enumerate(part.hairpins):
+                    if hp.end_measure < slice_start or hp.start_measure >= slice_end:
+                        continue
+                    wnum = (hp_idx % 6) + 1
+                    if hp.start_measure < slice_start:
+                        s_rel, s_beat = 0, 0.0
+                    else:
+                        s_rel, s_beat = hp.start_measure - slice_start, hp.start_beat
+                    if hp.end_measure >= slice_end:
+                        e_rel = len(ms_s) - 1
+                        e_ts = ms_s[e_rel].time_sig
+                        e_beat = e_ts[0] * (4.0 / max(1, e_ts[1]))
+                    else:
+                        e_rel, e_beat = hp.end_measure - slice_start, hp.end_beat
                     span_dirs_by_rel_m.setdefault(s_rel, []).append(
-                        (int(round(s_beat * divisions)), 2, "pedal", ("change", pline, psign, pkind, ped_txt), ped_pl)
+                        (int(round(s_beat * divisions)), 2, "wedge", (hp.kind, wnum), hp.placement)
                     )
-                else:
-                    span_dirs_by_rel_m.setdefault(s_rel, []).append(
-                        (int(round(s_beat * divisions)), 2, "pedal", ("start", pline, psign, pkind, ped_txt), ped_pl)
-                    )
-                if not next_touches:
                     span_dirs_by_rel_m.setdefault(e_rel, []).append(
-                        (int(round(e_beat * divisions)), 0, "pedal", ("stop", pline, psign, pkind, None), ped_pl)
+                        (int(round(e_beat * divisions)), 0, "wedge", ("stop", wnum), hp.placement)
                     )
 
-        # Precompute note-level spanners (2-note tremolo, glissando/slide, trill wavy-line) keyed by (abs_m_idx, ev_idx)
-        tremolo_by_ev: Dict[Tuple[int, int], List[Tuple[str, int]]] = {}
-        gliss_by_ev: Dict[Tuple[int, int], List[Tuple[str, str, int, str, str]]] = {}
-        wavy_by_ev: Dict[Tuple[int, int], List[Tuple[str, int, str]]] = {}
-        if meas_slice:
-            for tr in getattr(part, "tremolo_spans", []):
-                if slice_start <= tr.start_measure < slice_end and slice_start <= tr.end_measure < slice_end:
-                    nmk = max(1, min(4, int(getattr(tr, "marks", 3) or 3)))
-                    tremolo_by_ev.setdefault((tr.start_measure, tr.start_event_idx), []).append(("start", nmk))
-                    tremolo_by_ev.setdefault((tr.end_measure, tr.end_event_idx), []).append(("stop", nmk))
-            for gl_idx, gl in enumerate(getattr(part, "glissandos", [])):
-                if slice_start <= gl.start_measure < slice_end and slice_start <= gl.end_measure < slice_end:
-                    gnum = (gl_idx % 6) + 1
-                    lt = str(getattr(gl, "line_type", "wavy") or "wavy").strip().lower()
-                    tag_name = "slide" if lt == "solid" else "glissando"
-                    gtxt = str(getattr(gl, "text", "") or "").strip()
-                    gliss_by_ev.setdefault((gl.start_measure, gl.start_event_idx), []).append((tag_name, "start", gnum, lt, gtxt))
-                    gliss_by_ev.setdefault((gl.end_measure, gl.end_event_idx), []).append((tag_name, "stop", gnum, lt, ""))
-            for trl_idx, trl in enumerate(getattr(part, "trill_lines", [])):
-                if trl.end_measure < slice_start or trl.start_measure >= slice_end:
-                    continue
-                wnum = (trl_idx % 6) + 1
-                s_abs = max(slice_start, trl.start_measure)
-                e_abs = min(slice_end - 1, trl.end_measure)
-                s_target_beat = 0.0 if trl.start_measure < slice_start else float(trl.start_beat)
-                start_key: Optional[Tuple[int, int]] = None
-                for am in range(s_abs, e_abs + 1):
-                    md_w = meas_slice[am - slice_start]
-                    fallback_k: Optional[Tuple[int, int]] = None
-                    for ei_w, ev_w in enumerate(md_w.events):
-                        if isinstance(ev_w, NoteEvent) and not ev_w.is_grace:
-                            if fallback_k is None:
-                                fallback_k = (am, ei_w)
-                            if am > trl.start_measure or ev_w.beat_offset >= s_target_beat - 1e-3:
-                                start_key = (am, ei_w)
-                                break
-                    if start_key is not None:
-                        break
-                    if fallback_k is not None:
-                        start_key = fallback_k
-                        break
-                stop_key: Optional[Tuple[int, int]] = None
-                for am in range(e_abs, s_abs - 1, -1):
-                    md_w = meas_slice[am - slice_start]
-                    fallback_k = None
-                    for ei_w in range(len(md_w.events) - 1, -1, -1):
-                        ev_w = md_w.events[ei_w]
-                        if isinstance(ev_w, NoteEvent) and not ev_w.is_grace:
-                            if fallback_k is None:
-                                fallback_k = (am, ei_w)
-                            if trl.end_measure >= slice_end or am < trl.end_measure or ev_w.beat_offset < float(trl.end_beat) - 1e-3:
-                                stop_key = (am, ei_w)
-                                break
-                    if stop_key is not None:
-                        break
-                    if fallback_k is not None:
-                        stop_key = fallback_k
-                        break
-                if start_key is not None and stop_key is not None and start_key <= stop_key:
-                    wl_pl = str(getattr(trl, "placement", "above") or "above")
-                    wavy_by_ev.setdefault(start_key, []).append(("start", wnum, wl_pl))
-                    wavy_by_ev.setdefault(stop_key, []).append(("stop", wnum, wl_pl))
+                for ot_idx, ot in enumerate(getattr(part, "ottavas", [])):
+                    if ot.end_measure < slice_start or ot.start_measure >= slice_end:
+                        continue
+                    onum = (ot_idx % 6) + 1
+                    if ot.start_measure < slice_start:
+                        s_rel, s_beat = 0, 0.0
+                    else:
+                        s_rel, s_beat = ot.start_measure - slice_start, ot.start_beat
+                    if ot.end_measure >= slice_end:
+                        e_rel = len(ms_s) - 1
+                        e_ts = ms_s[e_rel].time_sig
+                        e_beat = e_ts[0] * (4.0 / max(1, e_ts[1]))
+                    else:
+                        e_rel, e_beat = ot.end_measure - slice_start, ot.end_beat
+                    span_dirs_by_rel_m.setdefault(s_rel, []).append(
+                        (int(round(s_beat * divisions)), 2, "octave-shift", (ot.kind, ot.size, onum), ot.placement)
+                    )
+                    span_dirs_by_rel_m.setdefault(e_rel, []).append(
+                        (int(round(e_beat * divisions)), 0, "octave-shift", ("stop", ot.size, onum), ot.placement)
+                    )
 
-        in_measure_repeat = False
-        in_slash_style = False
-        in_hyphen_word: Dict[Tuple[int, int], bool] = {}
-        staff_tunings = list(getattr(part, "staff_tunings", []) or ())
-        for m_idx, meas in enumerate(meas_slice):
+                clipped_peds: List[Tuple[int, float, int, float, str, bool, bool, str, Optional[str]]] = []
+                for ped in getattr(part, "pedals", []):
+                    if ped.end_measure < slice_start or ped.start_measure >= slice_end:
+                        continue
+                    if ped.start_measure < slice_start:
+                        s_rel, s_beat = 0, 0.0
+                    else:
+                        s_rel, s_beat = ped.start_measure - slice_start, ped.start_beat
+                    if ped.end_measure >= slice_end:
+                        e_rel = len(ms_s) - 1
+                        e_ts = ms_s[e_rel].time_sig
+                        e_beat = e_ts[0] * (4.0 / max(1, e_ts[1]))
+                    else:
+                        e_rel, e_beat = ped.end_measure - slice_start, ped.end_beat
+                    ped_pl = ped.placement if getattr(ped, "placement", None) in ("above", "below") else "below"
+                    ped_txt = getattr(ped, "text", None)
+                    clipped_peds.append((s_rel, float(s_beat), e_rel, float(e_beat), ped.kind, bool(ped.line), bool(ped.sign), ped_pl, ped_txt))
+
+                for p_i, (s_rel, s_beat, e_rel, e_beat, pkind, pline, psign, ped_pl, ped_txt) in enumerate(clipped_peds):
+                    prev_touches = (
+                        p_i > 0
+                        and clipped_peds[p_i - 1][4] == pkind
+                        and clipped_peds[p_i - 1][2] == s_rel
+                        and abs(clipped_peds[p_i - 1][3] - s_beat) < 1e-4
+                    )
+                    next_touches = (
+                        p_i + 1 < len(clipped_peds)
+                        and clipped_peds[p_i + 1][4] == pkind
+                        and e_rel == clipped_peds[p_i + 1][0]
+                        and abs(e_beat - clipped_peds[p_i + 1][1]) < 1e-4
+                    )
+                    if prev_touches:
+                        span_dirs_by_rel_m.setdefault(s_rel, []).append(
+                            (int(round(s_beat * divisions)), 2, "pedal", ("change", pline, psign, pkind, ped_txt), ped_pl)
+                        )
+                    else:
+                        span_dirs_by_rel_m.setdefault(s_rel, []).append(
+                            (int(round(s_beat * divisions)), 2, "pedal", ("start", pline, psign, pkind, ped_txt), ped_pl)
+                        )
+                    if not next_touches:
+                        span_dirs_by_rel_m.setdefault(e_rel, []).append(
+                            (int(round(e_beat * divisions)), 0, "pedal", ("stop", pline, psign, pkind, None), ped_pl)
+                        )
+
+            tremolo_by_ev: Dict[Tuple[int, int], List[Tuple[str, int]]] = {}
+            gliss_by_ev: Dict[Tuple[int, int], List[Tuple[str, str, int, str, str]]] = {}
+            wavy_by_ev: Dict[Tuple[int, int], List[Tuple[str, int, str]]] = {}
+            if ms_s:
+                for tr in getattr(part, "tremolo_spans", []):
+                    if slice_start <= tr.start_measure < slice_end and slice_start <= tr.end_measure < slice_end:
+                        nmk = max(1, min(4, int(getattr(tr, "marks", 3) or 3)))
+                        tremolo_by_ev.setdefault((tr.start_measure, tr.start_event_idx), []).append(("start", nmk))
+                        tremolo_by_ev.setdefault((tr.end_measure, tr.end_event_idx), []).append(("stop", nmk))
+                for gl_idx, gl in enumerate(getattr(part, "glissandos", [])):
+                    if slice_start <= gl.start_measure < slice_end and slice_start <= gl.end_measure < slice_end:
+                        gnum = (gl_idx % 6) + 1
+                        lt = str(getattr(gl, "line_type", "wavy") or "wavy").strip().lower()
+                        tag_name = "slide" if lt == "solid" else "glissando"
+                        gtxt = str(getattr(gl, "text", "") or "").strip()
+                        gliss_by_ev.setdefault((gl.start_measure, gl.start_event_idx), []).append((tag_name, "start", gnum, lt, gtxt))
+                        gliss_by_ev.setdefault((gl.end_measure, gl.end_event_idx), []).append((tag_name, "stop", gnum, lt, ""))
+                for trl_idx, trl in enumerate(getattr(part, "trill_lines", [])):
+                    if trl.end_measure < slice_start or trl.start_measure >= slice_end:
+                        continue
+                    wnum = (trl_idx % 6) + 1
+                    s_abs = max(slice_start, trl.start_measure)
+                    e_abs = min(slice_end - 1, trl.end_measure)
+                    s_target_beat = 0.0 if trl.start_measure < slice_start else float(trl.start_beat)
+                    start_key: Optional[Tuple[int, int]] = None
+                    for am in range(s_abs, e_abs + 1):
+                        md_w = ms_s[am - slice_start]
+                        fallback_k: Optional[Tuple[int, int]] = None
+                        for ei_w, ev_w in enumerate(md_w.events):
+                            if isinstance(ev_w, NoteEvent) and not ev_w.is_grace:
+                                if fallback_k is None:
+                                    fallback_k = (am, ei_w)
+                                if am > trl.start_measure or ev_w.beat_offset >= s_target_beat - 1e-3:
+                                    start_key = (am, ei_w)
+                                    break
+                        if start_key is not None:
+                            break
+                        if fallback_k is not None:
+                            start_key = fallback_k
+                            break
+                    stop_key: Optional[Tuple[int, int]] = None
+                    for am in range(e_abs, s_abs - 1, -1):
+                        md_w = ms_s[am - slice_start]
+                        fallback_k = None
+                        for ei_w in range(len(md_w.events) - 1, -1, -1):
+                            ev_w = md_w.events[ei_w]
+                            if isinstance(ev_w, NoteEvent) and not ev_w.is_grace:
+                                if fallback_k is None:
+                                    fallback_k = (am, ei_w)
+                                if trl.end_measure >= slice_end or am < trl.end_measure or ev_w.beat_offset < float(trl.end_beat) - 1e-3:
+                                    stop_key = (am, ei_w)
+                                    break
+                        if stop_key is not None:
+                            break
+                        if fallback_k is not None:
+                            stop_key = fallback_k
+                            break
+                    if start_key is not None and stop_key is not None and start_key <= stop_key:
+                        wl_pl = str(getattr(trl, "placement", "above") or "above")
+                        wavy_by_ev.setdefault(start_key, []).append(("start", wnum, wl_pl))
+                        wavy_by_ev.setdefault(stop_key, []).append(("stop", wnum, wl_pl))
+
+            span_dirs_by_staff_rel_m.append(span_dirs_by_rel_m)
+            tremolo_by_staff_ev.append(tremolo_by_ev)
+            gliss_by_staff_ev.append(gliss_by_ev)
+            wavy_by_staff_ev.append(wavy_by_ev)
+
+        in_measure_repeat = [False] * n_staves
+        in_slash_style = [False] * n_staves
+        in_hyphen_word: Dict[Tuple[int, int, int], bool] = {}
+        staff_tunings_list = [list(getattr(p, "staff_tunings", []) or ()) for p in staff_parts]
+
+        for m_idx in range(n_meas):
             abs_m_idx = slice_start + m_idx
-            m_num_out = (m_idx + 1) if measure_range is not None else meas.number
+            meas0 = meas_slices[0][m_idx]
+            m_num_out = (m_idx + 1) if measure_range is not None else meas0.number
             m_el = ET.SubElement(part_el, "measure", number=str(m_num_out))
-            nominal_beats_m = meas.time_sig[0] * (4.0 / max(1, meas.time_sig[1]))
+            nominal_beats_m = meas0.time_sig[0] * (4.0 / max(1, meas0.time_sig[1]))
             max_fill_m = max(
-                ((ev.beat_offset + ev.beats) for ev in meas.events if not (isinstance(ev, NoteEvent) and ev.is_grace)),
+                (
+                    (ev.beat_offset + ev.beats)
+                    for si in range(n_staves)
+                    for ev in meas_slices[si][m_idx].events
+                    if not (isinstance(ev, NoteEvent) and ev.is_grace)
+                ),
                 default=0.0,
             )
-            has_mr_ev = any(isinstance(ev, RestEvent) and ev.is_measure_rest for ev in meas.events)
-            is_pickup_m = bool(getattr(meas, "implicit", False)) or (
+            has_mr_ev = all(
+                any(isinstance(ev, RestEvent) and ev.is_measure_rest for ev in meas_slices[si][m_idx].events)
+                for si in range(n_staves)
+            )
+            is_pickup_m = any(bool(getattr(meas_slices[si][m_idx], "implicit", False)) for si in range(n_staves)) or (
                 abs_m_idx == 0
-                and len(part.measures) > 1
-                and bool(meas.events)
+                and len(staff_parts[0].measures) > 1
+                and any(bool(meas_slices[si][m_idx].events) for si in range(n_staves))
                 and not has_mr_ev
                 and max_fill_m < nominal_beats_m - 1e-3
             )
             if is_pickup_m:
                 m_el.set("implicit", "yes")
-            need_mrep_start = meas.measure_repeat > 0 and not in_measure_repeat
-            need_mrep_stop = meas.measure_repeat == 0 and in_measure_repeat
-            need_slash_start = bool(getattr(meas, "slash_style", False)) and not in_slash_style
-            need_slash_stop = (not bool(getattr(meas, "slash_style", False))) and in_slash_style
-            need_multirest = int(getattr(meas, "multi_bar_rest", 0) or 0) > 1
-            need_transpose = getattr(meas, "transpose", None) is not None
-            need_staff_hidden = bool(getattr(meas, "staff_hidden", False))
-            if (
+
+            need_mrep_start = [meas_slices[si][m_idx].measure_repeat > 0 and not in_measure_repeat[si] for si in range(n_staves)]
+            need_mrep_stop = [meas_slices[si][m_idx].measure_repeat == 0 and in_measure_repeat[si] for si in range(n_staves)]
+            need_slash_start = [bool(getattr(meas_slices[si][m_idx], "slash_style", False)) and not in_slash_style[si] for si in range(n_staves)]
+            need_slash_stop = [(not bool(getattr(meas_slices[si][m_idx], "slash_style", False))) and in_slash_style[si] for si in range(n_staves)]
+            need_multirest = [int(getattr(meas_slices[si][m_idx], "multi_bar_rest", 0) or 0) > 1 for si in range(n_staves)]
+            need_transpose = [getattr(meas_slices[si][m_idx], "transpose", None) is not None for si in range(n_staves)]
+            need_staff_hidden = [bool(getattr(meas_slices[si][m_idx], "staff_hidden", False)) for si in range(n_staves)]
+
+            any_attr_needed = (
                 m_idx == 0
-                or meas.clef_change
-                or meas.key_change
-                or meas.time_change
-                or need_mrep_start
-                or need_mrep_stop
-                or need_slash_start
-                or need_slash_stop
-                or need_multirest
-                or need_transpose
-                or need_staff_hidden
-            ):
+                or any(
+                    meas_slices[si][m_idx].clef_change
+                    or meas_slices[si][m_idx].key_change
+                    or meas_slices[si][m_idx].time_change
+                    or need_mrep_start[si]
+                    or need_mrep_stop[si]
+                    or need_slash_start[si]
+                    or need_slash_stop[si]
+                    or need_multirest[si]
+                    or need_transpose[si]
+                    or need_staff_hidden[si]
+                    for si in range(n_staves)
+                )
+            )
+            if any_attr_needed:
                 attr = ET.SubElement(m_el, "attributes")
                 if m_idx == 0:
                     ET.SubElement(attr, "divisions").text = str(divisions)
-                if m_idx == 0 or meas.key_change:
-                    k_el = ET.SubElement(attr, "key")
-                    ET.SubElement(k_el, "fifths").text = str(meas.key_fifths)
-                if m_idx == 0 or meas.time_change:
-                    t_sym = getattr(meas, "time_symbol", None)
+                # Key signature
+                if n_staves == 1:
+                    if m_idx == 0 or meas0.key_change:
+                        k_el = ET.SubElement(attr, "key")
+                        ET.SubElement(k_el, "fifths").text = str(meas0.key_fifths)
+                else:
+                    any_kc = any(meas_slices[si][m_idx].key_change for si in range(n_staves))
+                    if m_idx == 0 or any_kc:
+                        same_keys = all(meas_slices[si][m_idx].key_fifths == meas0.key_fifths for si in range(n_staves))
+                        all_kc = all(meas_slices[si][m_idx].key_change for si in range(n_staves))
+                        if same_keys and (m_idx == 0 or all_kc):
+                            k_el = ET.SubElement(attr, "key")
+                            ET.SubElement(k_el, "fifths").text = str(meas0.key_fifths)
+                        else:
+                            for si in range(n_staves):
+                                meas_s = meas_slices[si][m_idx]
+                                if m_idx == 0 or meas_s.key_change:
+                                    k_el = ET.SubElement(attr, "key", number=str(si + 1))
+                                    ET.SubElement(k_el, "fifths").text = str(meas_s.key_fifths)
+                # Time signature
+                if m_idx == 0 or any(meas_slices[si][m_idx].time_change for si in range(n_staves)):
+                    t_sym = getattr(meas0, "time_symbol", None)
                     if t_sym is None and style is not None:
                         from .expressive_glyphs import resolve_time_sig_symbol
-                        t_sym = resolve_time_sig_symbol(meas.time_sig[0], meas.time_sig[1], style, time_symbol=None)
+                        t_sym = resolve_time_sig_symbol(meas0.time_sig[0], meas0.time_sig[1], style, time_symbol=None)
                     t_el = ET.SubElement(attr, "time")
                     if t_sym in ("common", "cut"):
                         t_el.set("symbol", t_sym)
-                    ET.SubElement(t_el, "beats").text = str(meas.time_sig[0])
-                    ET.SubElement(t_el, "beat-type").text = str(meas.time_sig[1])
-                bar_clef = getattr(meas, "start_clef", None) or meas.clef
-                base_c = base_clef_code(bar_clef)
-                if m_idx == 0 or meas.clef_change:
-                    _append_clef_el(attr, bar_clef)
-                sl_val = int(getattr(meas, "staff_lines", 5) or 5)
-                is_tab_clef = base_c.startswith("T-")
-                if is_tab_clef:
-                    try:
-                        tab_n = int(base_c.split("-", 1)[1])
-                        if sl_val == 5 and tab_n >= 4 and tab_n != 5:
-                            sl_val = tab_n
-                    except ValueError:
-                        pass
-                emit_staff_details_m0 = m_idx == 0 and (sl_val != 5 or is_tab_clef or bool(staff_tunings))
-                if emit_staff_details_m0 or need_staff_hidden:
-                    sd_el = ET.SubElement(attr, "staff-details")
-                    if need_staff_hidden:
-                        sd_el.set("print-object", "no")
-                    if emit_staff_details_m0:
-                        ET.SubElement(sd_el, "staff-lines").text = str(max(1, min(8, sl_val)))
-                        for t_line, t_step, t_alt, t_oct in staff_tunings:
-                            st_el = ET.SubElement(sd_el, "staff-tuning", line=str(int(t_line)))
-                            ET.SubElement(st_el, "tuning-step").text = str(t_step)
-                            if int(t_alt) != 0:
-                                ET.SubElement(st_el, "tuning-alter").text = str(int(t_alt))
-                            ET.SubElement(st_el, "tuning-octave").text = str(int(t_oct))
-                if need_transpose and meas.transpose is not None:
-                    tr_dia, tr_chr, tr_oct = meas.transpose
-                    tr_el = ET.SubElement(attr, "transpose")
-                    ET.SubElement(tr_el, "diatonic").text = str(int(tr_dia))
-                    ET.SubElement(tr_el, "chromatic").text = str(int(tr_chr))
-                    if int(tr_oct) != 0:
-                        ET.SubElement(tr_el, "octave-change").text = str(int(tr_oct))
-                if need_multirest:
-                    ms_mr_el = ET.SubElement(attr, "measure-style")
-                    ET.SubElement(ms_mr_el, "multiple-rest").text = str(int(meas.multi_bar_rest))
-                if need_mrep_start:
-                    ms_el = ET.SubElement(attr, "measure-style")
-                    mrep_el = ET.SubElement(ms_el, "measure-repeat", type="start")
-                    mrep_el.text = str(int(meas.measure_repeat))
-                    in_measure_repeat = True
-                elif need_mrep_stop:
-                    ms_el = ET.SubElement(attr, "measure-style")
-                    ET.SubElement(ms_el, "measure-repeat", type="stop")
-                    in_measure_repeat = False
-                if need_slash_start:
-                    ms_sl_el = ET.SubElement(attr, "measure-style")
-                    sl_tag = ET.SubElement(ms_sl_el, "slash", type="start")
-                    if getattr(meas, "slash_use_stems", False):
-                        sl_tag.set("use-stems", "yes")
-                    in_slash_style = True
-                elif need_slash_stop:
-                    ms_sl_el = ET.SubElement(attr, "measure-style")
-                    ET.SubElement(ms_sl_el, "slash", type="stop")
-                    in_slash_style = False
+                    ET.SubElement(t_el, "beats").text = str(meas0.time_sig[0])
+                    ET.SubElement(t_el, "beat-type").text = str(meas0.time_sig[1])
+                if m_idx == 0 and n_staves >= 2:
+                    ET.SubElement(attr, "staves").text = str(n_staves)
+                # Clef(s)
+                sl_vals: List[int] = []
+                is_tab_clefs: List[bool] = []
+                for si in range(n_staves):
+                    meas_s = meas_slices[si][m_idx]
+                    bar_clef = getattr(meas_s, "start_clef", None) or meas_s.clef
+                    base_c = base_clef_code(bar_clef)
+                    if m_idx == 0 or meas_s.clef_change:
+                        _append_clef_el(attr, bar_clef, staff_num=(si + 1 if n_staves >= 2 else None))
+                    sl_val = int(getattr(meas_s, "staff_lines", 5) or 5)
+                    is_tab_clef = base_c.startswith("T-")
+                    if is_tab_clef:
+                        try:
+                            tab_n = int(base_c.split("-", 1)[1])
+                            if sl_val == 5 and tab_n >= 4 and tab_n != 5:
+                                sl_val = tab_n
+                        except ValueError:
+                            pass
+                    sl_vals.append(sl_val)
+                    is_tab_clefs.append(is_tab_clef)
+                # Staff details
+                for si in range(n_staves):
+                    emit_staff_details_m0 = m_idx == 0 and (sl_vals[si] != 5 or is_tab_clefs[si] or bool(staff_tunings_list[si]))
+                    if emit_staff_details_m0 or need_staff_hidden[si]:
+                        sd_el = ET.SubElement(attr, "staff-details")
+                        if n_staves >= 2:
+                            sd_el.set("number", str(si + 1))
+                        if need_staff_hidden[si]:
+                            sd_el.set("print-object", "no")
+                        if emit_staff_details_m0:
+                            ET.SubElement(sd_el, "staff-lines").text = str(max(1, min(8, sl_vals[si])))
+                            for t_line, t_step, t_alt, t_oct in staff_tunings_list[si]:
+                                st_el = ET.SubElement(sd_el, "staff-tuning", line=str(int(t_line)))
+                                ET.SubElement(st_el, "tuning-step").text = str(t_step)
+                                if int(t_alt) != 0:
+                                    ET.SubElement(st_el, "tuning-alter").text = str(int(t_alt))
+                                ET.SubElement(st_el, "tuning-octave").text = str(int(t_oct))
+                # Transposition
+                for si in range(n_staves):
+                    meas_s = meas_slices[si][m_idx]
+                    if need_transpose[si] and meas_s.transpose is not None:
+                        tr_dia, tr_chr, tr_oct = meas_s.transpose
+                        tr_el = ET.SubElement(attr, "transpose")
+                        if n_staves >= 2:
+                            tr_el.set("number", str(si + 1))
+                        ET.SubElement(tr_el, "diatonic").text = str(int(tr_dia))
+                        ET.SubElement(tr_el, "chromatic").text = str(int(tr_chr))
+                        if int(tr_oct) != 0:
+                            ET.SubElement(tr_el, "octave-change").text = str(int(tr_oct))
+                # Measure styles (multi-rest, measure-repeat, slash)
+                for si in range(n_staves):
+                    meas_s = meas_slices[si][m_idx]
+                    if need_multirest[si]:
+                        ms_mr_el = ET.SubElement(attr, "measure-style")
+                        if n_staves >= 2:
+                            ms_mr_el.set("number", str(si + 1))
+                        ET.SubElement(ms_mr_el, "multiple-rest").text = str(int(meas_s.multi_bar_rest))
+                    if need_mrep_start[si]:
+                        ms_el = ET.SubElement(attr, "measure-style")
+                        if n_staves >= 2:
+                            ms_el.set("number", str(si + 1))
+                        mrep_el = ET.SubElement(ms_el, "measure-repeat", type="start")
+                        mrep_el.text = str(int(meas_s.measure_repeat))
+                        in_measure_repeat[si] = True
+                    elif need_mrep_stop[si]:
+                        ms_el = ET.SubElement(attr, "measure-style")
+                        if n_staves >= 2:
+                            ms_el.set("number", str(si + 1))
+                        ET.SubElement(ms_el, "measure-repeat", type="stop")
+                        in_measure_repeat[si] = False
+                    if need_slash_start[si]:
+                        ms_sl_el = ET.SubElement(attr, "measure-style")
+                        if n_staves >= 2:
+                            ms_sl_el.set("number", str(si + 1))
+                        sl_tag = ET.SubElement(ms_sl_el, "slash", type="start")
+                        if getattr(meas_s, "slash_use_stems", False):
+                            sl_tag.set("use-stems", "yes")
+                        in_slash_style[si] = True
+                    elif need_slash_stop[si]:
+                        ms_sl_el = ET.SubElement(attr, "measure-style")
+                        if n_staves >= 2:
+                            ms_sl_el.set("number", str(si + 1))
+                        ET.SubElement(ms_sl_el, "slash", type="stop")
+                        in_slash_style[si] = False
 
-            # Left barline: forward repeat and/or volta ending start
+            # Left barline: forward repeat and/or volta ending start (shared across staves of <part>)
+            volta_meas = next((meas_slices[si][m_idx] for si in range(n_staves) if meas_slices[si][m_idx].volta is not None), meas0)
             volta_start_here = False
             volta_end_here = False
             volta_num = "1"
-            if meas.volta is not None:
-                v_start = max(slice_start, meas.volta.start_measure)
-                v_end = min(slice_end - 1, meas.volta.end_measure)
+            if volta_meas.volta is not None:
+                v_start = max(slice_start, volta_meas.volta.start_measure)
+                v_end = min(slice_end - 1, volta_meas.volta.end_measure)
                 volta_start_here = abs_m_idx == v_start
                 volta_end_here = abs_m_idx == v_end
-                raw_v_num = (getattr(meas.volta, "number", None) or "").strip()
+                raw_v_num = (getattr(volta_meas.volta, "number", None) or "").strip()
                 if raw_v_num and raw_v_num != "1":
                     volta_num = raw_v_num
                 else:
-                    v_digits = re.sub(r"[^0-9,]", "", meas.volta.text or "")
+                    v_digits = re.sub(r"[^0-9,]", "", volta_meas.volta.text or "")
                     volta_num = v_digits or raw_v_num or "1"
 
-            if meas.left_barline == "repeat_left" or volta_start_here:
+            has_repeat_left = any(meas_slices[si][m_idx].left_barline == "repeat_left" for si in range(n_staves))
+            if has_repeat_left or volta_start_here:
                 bl_left = ET.SubElement(m_el, "barline", location="left")
-                if meas.left_barline == "repeat_left":
+                if has_repeat_left:
                     ET.SubElement(bl_left, "bar-style").text = "heavy-light"
                     ET.SubElement(bl_left, "repeat", direction="forward")
-                if volta_start_here and meas.volta is not None:
+                if volta_start_here and volta_meas.volta is not None:
                     end_el = ET.SubElement(bl_left, "ending", number=volta_num, type="start")
-                    end_el.text = meas.volta.text
+                    end_el.text = volta_meas.volta.text
 
-            # Collect all beat-anchored directions for this measure
-            meas_dirs: List[Tuple[int, int, str, Any, str]] = list(span_dirs_by_rel_m.get(m_idx, []))
-            for dyn in meas.dynamics:
-                if dyn.text and dyn.text.strip():
-                    meas_dirs.append(
-                        (int(round(dyn.beat_offset * divisions)), 1, "dynamics", dyn.text.strip(), dyn.placement)
-                    )
-            for tmp in meas.tempos:
-                if tmp.text and tmp.text.strip():
-                    tmp_pl = tmp.placement if getattr(tmp, "placement", None) in ("above", "below") else "above"
-                    t_kind = getattr(tmp, "kind", "tempo") or "tempo"
-                    t_fs = getattr(tmp, "font_style", None)
-                    t_fw = getattr(tmp, "font_weight", None)
-                    dir_kind = "other-direction" if t_kind == "other" else "words"
-                    meas_dirs.append(
-                        (int(round(tmp.beat_offset * divisions)), 3, dir_kind, (tmp.text.strip(), t_fs, t_fw), tmp_pl)
-                    )
-            for reh in getattr(meas, "rehearsals", []):
-                if reh.text and reh.text.strip():
-                    reh_pl = reh.placement if getattr(reh, "placement", None) in ("above", "below") else "above"
-                    meas_dirs.append(
-                        (int(round(reh.beat_offset * divisions)), 0, "rehearsal", (reh.text.strip(), reh.enclosure), reh_pl)
-                    )
-            for nav in getattr(meas, "navigations", []):
-                n_kind = str(getattr(nav, "kind", "") or "").strip().lower()
-                if n_kind in ("segno", "coda"):
-                    n_pl = nav.placement if getattr(nav, "placement", None) in ("above", "below") else "above"
-                    meas_dirs.append(
-                        (int(round(nav.beat_offset * divisions)), 0, n_kind, None, n_pl)
-                    )
-            for mc in getattr(meas, "mid_changes", []):
-                meas_dirs.append(
-                    (int(round(mc.beat_offset * divisions)), -1, "mid-attributes", mc, "none")
-                )
-            for harm in getattr(meas, "harmonies", []):
-                if (harm.text and harm.text.strip()) or getattr(harm, "frame", None) is not None:
-                    h_pl = harm.placement if getattr(harm, "placement", None) in ("above", "below") else "above"
-                    meas_dirs.append(
-                        (int(round(harm.beat_offset * divisions)), 2, "harmony", harm, h_pl)
-                    )
-            for fb in getattr(meas, "figured_bass", []):
-                if fb.figures or fb.extend:
-                    fb_pl = fb.placement if getattr(fb, "placement", None) in ("above", "below") else "below"
-                    meas_dirs.append(
-                        (int(round(fb.beat_offset * divisions)), 4, "figured-bass", fb, fb_pl)
-                    )
-            meas_dirs.sort(key=lambda item: (item[0], item[1]))
-            dir_cursor = 0
+            prev_staff_end_div = 0
+            for si in range(n_staves):
+                s_num = si + 1
+                staff_attr = s_num if n_staves >= 2 else None
+                meas = meas_slices[si][m_idx]
+                if si > 0 and prev_staff_end_div > 0:
+                    bk_st = ET.SubElement(m_el, "backup")
+                    ET.SubElement(bk_st, "duration").text = str(prev_staff_end_div)
 
-            def _flush_dirs_up_to(limit_div: int) -> None:
-                nonlocal dir_cursor
-                while dir_cursor < len(meas_dirs) and meas_dirs[dir_cursor][0] <= limit_div:
-                    _, _, d_kind, d_payload, d_pl = meas_dirs[dir_cursor]
-                    if d_kind == "harmony":
-                        h_el = ET.SubElement(m_el, "harmony", placement=d_pl)
-                        if d_payload.root_step:
-                            r_sub = ET.SubElement(h_el, "root")
-                            ET.SubElement(r_sub, "root-step").text = d_payload.root_step
-                            if d_payload.root_alter:
-                                ET.SubElement(r_sub, "root-alter").text = str(d_payload.root_alter)
-                        k_sub = ET.SubElement(h_el, "kind")
-                        k_sub.text = d_payload.kind or ("none" if not d_payload.root_step else "major")
-                        if d_payload.kind_text:
-                            k_sub.set("text", d_payload.kind_text)
-                        elif not d_payload.root_step and d_payload.text:
-                            k_sub.set("text", d_payload.text)
-                        if d_payload.bass_step:
-                            b_sub = ET.SubElement(h_el, "bass")
-                            ET.SubElement(b_sub, "bass-step").text = d_payload.bass_step
-                            if d_payload.bass_alter:
-                                ET.SubElement(b_sub, "bass-alter").text = str(d_payload.bass_alter)
-                        for d_val, d_alt, d_type in getattr(d_payload, "degrees", ()):
-                            d_val_s = str(d_val).strip()
-                            if not d_val_s:
-                                continue
-                            deg_sub = ET.SubElement(h_el, "degree")
-                            ET.SubElement(deg_sub, "degree-value").text = d_val_s
-                            ET.SubElement(deg_sub, "degree-alter").text = str(int(d_alt))
-                            ET.SubElement(deg_sub, "degree-type").text = str(d_type or "add").strip().lower()
-                        h_frame = getattr(d_payload, "frame", None)
-                        if h_frame is not None:
-                            fr_sub = ET.SubElement(h_el, "frame")
-                            ET.SubElement(fr_sub, "frame-strings").text = str(int(h_frame.strings))
-                            ET.SubElement(fr_sub, "frame-frets").text = str(int(h_frame.frets))
-                            if int(h_frame.first_fret) > 1:
-                                ET.SubElement(fr_sub, "first-fret").text = str(int(h_frame.first_fret))
-                            for fn_str, fn_fret, fn_barre in getattr(h_frame, "notes", ()):
-                                fn_sub = ET.SubElement(fr_sub, "frame-note")
-                                ET.SubElement(fn_sub, "string").text = str(int(fn_str))
-                                ET.SubElement(fn_sub, "fret").text = str(int(fn_fret))
-                                if fn_barre in ("start", "stop"):
-                                    ET.SubElement(fn_sub, "barre", type=str(fn_barre))
-                    elif d_kind == "figured-bass":
-                        fb_el = ET.SubElement(m_el, "figured-bass", placement=d_pl)
-                        if getattr(d_payload, "parentheses", False):
-                            fb_el.set("parentheses", "yes")
-                        if not d_payload.figures and d_payload.extend:
-                            fig_sub = ET.SubElement(fb_el, "figure")
-                            ET.SubElement(fig_sub, "extend")
-                        for row_s in d_payload.figures:
-                            fig_sub = ET.SubElement(fb_el, "figure")
-                            s_rem = row_s
-                            for tok, xml_acc in (
-                                ("bb", "flat-flat"),
-                                ("x", "double-sharp"),
-                                ("#", "sharp"),
-                                ("b", "flat"),
-                                ("n", "natural"),
-                                ("+", "vertical"),
-                                ("\\", "back-slash"),
-                                ("/", "slash"),
-                            ):
-                                if s_rem.startswith(tok):
-                                    ET.SubElement(fig_sub, "prefix").text = xml_acc
-                                    s_rem = s_rem[len(tok):]
-                                    break
-                            suffix_xml: Optional[str] = None
-                            for tok, xml_acc in (
-                                ("bb", "flat-flat"),
-                                ("x", "double-sharp"),
-                                ("\\", "back-slash"),
-                                ("/", "slash"),
-                                ("+", "vertical"),
-                                ("#", "sharp"),
-                                ("b", "flat"),
-                                ("n", "natural"),
-                            ):
-                                if s_rem.endswith(tok):
-                                    suffix_xml = xml_acc
-                                    s_rem = s_rem[:-len(tok)]
-                                    break
-                            if s_rem:
-                                ET.SubElement(fig_sub, "figure-number").text = s_rem
-                            if suffix_xml:
-                                ET.SubElement(fig_sub, "suffix").text = suffix_xml
-                            if d_payload.extend:
+                # Collect all beat-anchored directions for this (staff, measure)
+                meas_dirs: List[Tuple[int, int, str, Any, str]] = list(span_dirs_by_staff_rel_m[si].get(m_idx, []))
+                for dyn in meas.dynamics:
+                    if dyn.text and dyn.text.strip():
+                        meas_dirs.append(
+                            (int(round(dyn.beat_offset * divisions)), 1, "dynamics", dyn.text.strip(), dyn.placement)
+                        )
+                for tmp in meas.tempos:
+                    if tmp.text and tmp.text.strip():
+                        tmp_pl = tmp.placement if getattr(tmp, "placement", None) in ("above", "below") else "above"
+                        t_kind = getattr(tmp, "kind", "tempo") or "tempo"
+                        t_fs = getattr(tmp, "font_style", None)
+                        t_fw = getattr(tmp, "font_weight", None)
+                        dir_kind = "other-direction" if t_kind == "other" else "words"
+                        meas_dirs.append(
+                            (int(round(tmp.beat_offset * divisions)), 3, dir_kind, (tmp.text.strip(), t_fs, t_fw), tmp_pl)
+                        )
+                for reh in getattr(meas, "rehearsals", []):
+                    if reh.text and reh.text.strip():
+                        reh_pl = reh.placement if getattr(reh, "placement", None) in ("above", "below") else "above"
+                        meas_dirs.append(
+                            (int(round(reh.beat_offset * divisions)), 0, "rehearsal", (reh.text.strip(), reh.enclosure), reh_pl)
+                        )
+                for nav in getattr(meas, "navigations", []):
+                    n_kind = str(getattr(nav, "kind", "") or "").strip().lower()
+                    if n_kind in ("segno", "coda"):
+                        n_pl = nav.placement if getattr(nav, "placement", None) in ("above", "below") else "above"
+                        meas_dirs.append(
+                            (int(round(nav.beat_offset * divisions)), 0, n_kind, None, n_pl)
+                        )
+                for mc in getattr(meas, "mid_changes", []):
+                    meas_dirs.append(
+                        (int(round(mc.beat_offset * divisions)), -1, "mid-attributes", mc, "none")
+                    )
+                for harm in getattr(meas, "harmonies", []):
+                    if (harm.text and harm.text.strip()) or getattr(harm, "frame", None) is not None:
+                        h_pl = harm.placement if getattr(harm, "placement", None) in ("above", "below") else "above"
+                        meas_dirs.append(
+                            (int(round(harm.beat_offset * divisions)), 2, "harmony", harm, h_pl)
+                        )
+                for fb in getattr(meas, "figured_bass", []):
+                    if fb.figures or fb.extend:
+                        fb_pl = fb.placement if getattr(fb, "placement", None) in ("above", "below") else "below"
+                        meas_dirs.append(
+                            (int(round(fb.beat_offset * divisions)), 4, "figured-bass", fb, fb_pl)
+                        )
+                meas_dirs.sort(key=lambda item: (item[0], item[1]))
+                dir_cursor = 0
+
+                def _flush_dirs_up_to(limit_div: int) -> None:
+                    nonlocal dir_cursor
+                    while dir_cursor < len(meas_dirs) and meas_dirs[dir_cursor][0] <= limit_div:
+                        _, _, d_kind, d_payload, d_pl = meas_dirs[dir_cursor]
+                        if d_kind == "harmony":
+                            h_el = ET.SubElement(m_el, "harmony", placement=d_pl)
+                            if d_payload.root_step:
+                                r_sub = ET.SubElement(h_el, "root")
+                                ET.SubElement(r_sub, "root-step").text = d_payload.root_step
+                                if d_payload.root_alter:
+                                    ET.SubElement(r_sub, "root-alter").text = str(d_payload.root_alter)
+                            k_sub = ET.SubElement(h_el, "kind")
+                            k_sub.text = d_payload.kind or ("none" if not d_payload.root_step else "major")
+                            if d_payload.kind_text:
+                                k_sub.set("text", d_payload.kind_text)
+                            elif not d_payload.root_step and d_payload.text:
+                                k_sub.set("text", d_payload.text)
+                            if d_payload.bass_step:
+                                b_sub = ET.SubElement(h_el, "bass")
+                                ET.SubElement(b_sub, "bass-step").text = d_payload.bass_step
+                                if d_payload.bass_alter:
+                                    ET.SubElement(b_sub, "bass-alter").text = str(d_payload.bass_alter)
+                            for d_val, d_alt, d_type in getattr(d_payload, "degrees", ()):
+                                d_val_s = str(d_val).strip()
+                                if not d_val_s:
+                                    continue
+                                deg_sub = ET.SubElement(h_el, "degree")
+                                ET.SubElement(deg_sub, "degree-value").text = d_val_s
+                                ET.SubElement(deg_sub, "degree-alter").text = str(int(d_alt))
+                                ET.SubElement(deg_sub, "degree-type").text = str(d_type or "add").strip().lower()
+                            h_frame = getattr(d_payload, "frame", None)
+                            if h_frame is not None:
+                                fr_sub = ET.SubElement(h_el, "frame")
+                                ET.SubElement(fr_sub, "frame-strings").text = str(int(h_frame.strings))
+                                ET.SubElement(fr_sub, "frame-frets").text = str(int(h_frame.frets))
+                                if int(h_frame.first_fret) > 1:
+                                    ET.SubElement(fr_sub, "first-fret").text = str(int(h_frame.first_fret))
+                                for fn_str, fn_fret, fn_barre in getattr(h_frame, "notes", ()):
+                                    fn_sub = ET.SubElement(fr_sub, "frame-note")
+                                    ET.SubElement(fn_sub, "string").text = str(int(fn_str))
+                                    ET.SubElement(fn_sub, "fret").text = str(int(fn_fret))
+                                    if fn_barre in ("start", "stop"):
+                                        ET.SubElement(fn_sub, "barre", type=str(fn_barre))
+                            if staff_attr is not None:
+                                ET.SubElement(h_el, "staff").text = str(staff_attr)
+                        elif d_kind == "figured-bass":
+                            fb_el = ET.SubElement(m_el, "figured-bass", placement=d_pl)
+                            if getattr(d_payload, "parentheses", False):
+                                fb_el.set("parentheses", "yes")
+                            if not d_payload.figures and d_payload.extend:
+                                fig_sub = ET.SubElement(fb_el, "figure")
                                 ET.SubElement(fig_sub, "extend")
-                    elif d_kind == "mid-attributes":
-                        mc_attr = ET.SubElement(m_el, "attributes")
-                        if d_payload.kind == "clef":
-                            _append_clef_el(mc_attr, str(d_payload.value))
-                        elif d_payload.kind == "key":
-                            k_mid = ET.SubElement(mc_attr, "key")
-                            ET.SubElement(k_mid, "fifths").text = str(int(d_payload.value))
-                        elif d_payload.kind == "time" and isinstance(d_payload.value, tuple):
-                            t_mid = ET.SubElement(mc_attr, "time")
-                            if len(d_payload.value) >= 3 and d_payload.value[2] in ("common", "cut"):
-                                t_mid.set("symbol", str(d_payload.value[2]))
-                            ET.SubElement(t_mid, "beats").text = str(int(d_payload.value[0]))
-                            ET.SubElement(t_mid, "beat-type").text = str(int(d_payload.value[1]))
-                    else:
-                        _emit_direction_el(m_el, d_kind, d_payload, d_pl)
-                    dir_cursor += 1
+                            for row_s in d_payload.figures:
+                                fig_sub = ET.SubElement(fb_el, "figure")
+                                s_rem = row_s
+                                for tok, xml_acc in (
+                                    ("bb", "flat-flat"),
+                                    ("x", "double-sharp"),
+                                    ("#", "sharp"),
+                                    ("b", "flat"),
+                                    ("n", "natural"),
+                                    ("+", "vertical"),
+                                    ("\\", "back-slash"),
+                                    ("/", "slash"),
+                                ):
+                                    if s_rem.startswith(tok):
+                                        ET.SubElement(fig_sub, "prefix").text = xml_acc
+                                        s_rem = s_rem[len(tok):]
+                                        break
+                                suffix_xml: Optional[str] = None
+                                for tok, xml_acc in (
+                                    ("bb", "flat-flat"),
+                                    ("x", "double-sharp"),
+                                    ("\\", "back-slash"),
+                                    ("/", "slash"),
+                                    ("+", "vertical"),
+                                    ("#", "sharp"),
+                                    ("b", "flat"),
+                                    ("n", "natural"),
+                                ):
+                                    if s_rem.endswith(tok):
+                                        suffix_xml = xml_acc
+                                        s_rem = s_rem[:-len(tok)]
+                                        break
+                                if s_rem:
+                                    ET.SubElement(fig_sub, "figure-number").text = s_rem
+                                if suffix_xml:
+                                    ET.SubElement(fig_sub, "suffix").text = suffix_xml
+                                if d_payload.extend:
+                                    ET.SubElement(fig_sub, "extend")
+                            if staff_attr is not None:
+                                ET.SubElement(fb_el, "staff").text = str(staff_attr)
+                        elif d_kind == "mid-attributes":
+                            mc_attr = ET.SubElement(m_el, "attributes")
+                            if d_payload.kind == "clef":
+                                _append_clef_el(mc_attr, str(d_payload.value), staff_num=staff_attr)
+                            elif d_payload.kind == "key":
+                                k_mid = ET.SubElement(mc_attr, "key")
+                                if staff_attr is not None:
+                                    k_mid.set("number", str(staff_attr))
+                                ET.SubElement(k_mid, "fifths").text = str(int(d_payload.value))
+                            elif d_payload.kind == "time" and isinstance(d_payload.value, tuple):
+                                t_mid = ET.SubElement(mc_attr, "time")
+                                if len(d_payload.value) >= 3 and d_payload.value[2] in ("common", "cut"):
+                                    t_mid.set("symbol", str(d_payload.value[2]))
+                                ET.SubElement(t_mid, "beats").text = str(int(d_payload.value[0]))
+                                ET.SubElement(t_mid, "beat-type").text = str(int(d_payload.value[1]))
+                        else:
+                            _emit_direction_el(m_el, d_kind, d_payload, d_pl, staff_num=staff_attr)
+                        dir_cursor += 1
 
-            # Empty measures must still carry a full-measure rest so downstream converters
-            # preserve every barline 1:1 with the rendered system.
-            full_meas_div = max(1, int(round(meas.time_sig[0] * (4.0 / max(1, meas.time_sig[1])) * divisions)))
-            if not meas.events:
-                _flush_dirs_up_to(0)
-                n_el = ET.SubElement(m_el, "note")
-                r_el = ET.SubElement(n_el, "rest")
-                r_el.set("measure", "yes")
-                ET.SubElement(n_el, "duration").text = str(full_meas_div)
-                ET.SubElement(n_el, "voice").text = "1"
-                _flush_dirs_up_to(10**9)
-            else:
-                # Group events by voice and track exact divisions cursor for clean <backup>/<forward>
-                voices = sorted({getattr(e, "voice", 1) for e in meas.events}) or [1]
-                prev_cursor_div = 0
-                for v_pos, v in enumerate(voices):
-                    v_evs = [
-                        (ev_idx, e)
-                        for ev_idx, e in enumerate(meas.events)
-                        if getattr(e, "voice", 1) == v
-                    ]
-                    beam_grp_indices: Dict[int, List[int]] = {}
-                    for ev_idx, e in v_evs:
-                        if isinstance(e, NoteEvent) and not e.is_grace and e.beam_group is not None:
-                            beam_grp_indices.setdefault(e.beam_group, []).append(ev_idx)
-                    beam_state_by_ev: Dict[int, str] = {}
-                    for _bg_id, _idxs in beam_grp_indices.items():
-                        if len(_idxs) >= 2:
-                            for pos_b, ei_b in enumerate(_idxs):
-                                if pos_b == 0:
-                                    beam_state_by_ev[ei_b] = "begin"
-                                elif pos_b == len(_idxs) - 1:
-                                    beam_state_by_ev[ei_b] = "end"
-                                else:
-                                    beam_state_by_ev[ei_b] = "continue"
-                    if v_pos > 0 and prev_cursor_div > 0:
-                        bk = ET.SubElement(m_el, "backup")
-                        ET.SubElement(bk, "duration").text = str(prev_cursor_div)
-                    cursor_div = 0
-                    for ev_idx, ev in v_evs:
-                        if isinstance(ev, RestEvent):
-                            target_div = int(round(ev.beat_offset * divisions))
-                            if target_div > cursor_div:
-                                fw = ET.SubElement(m_el, "forward")
-                                ET.SubElement(fw, "duration").text = str(target_div - cursor_div)
-                                cursor_div = target_div
-                            if v_pos == 0:
-                                _flush_dirs_up_to(cursor_div)
-                            n_el = ET.SubElement(m_el, "note")
-                            if getattr(ev, "hidden", False):
-                                n_el.set("print-object", "no")
-                            if getattr(ev, "is_cue", False):
-                                ET.SubElement(n_el, "cue")
-                            r_el = ET.SubElement(n_el, "rest")
-                            if ev.is_measure_rest:
-                                r_el.set("measure", "yes")
-                            dur_div = max(
-                                1,
-                                int(
-                                    round(
-                                        (
-                                            meas.time_sig[0] * (4.0 / max(1, meas.time_sig[1]))
-                                            if ev.is_measure_rest
-                                            else ev.beats
-                                        )
-                                        * divisions
-                                    )
-                                ),
-                            )
-                            ET.SubElement(n_el, "duration").text = str(dur_div)
-                            ET.SubElement(n_el, "voice").text = str(v)
-                            if not ev.is_measure_rest:
-                                ET.SubElement(n_el, "type").text = ev.duration_kind
-                                for _ in range(ev.dots):
-                                    ET.SubElement(n_el, "dot")
-                                if ev.tuplet_actual and ev.tuplet_normal:
-                                    tm = ET.SubElement(n_el, "time-modification")
-                                    ET.SubElement(tm, "actual-notes").text = str(ev.tuplet_actual)
-                                    ET.SubElement(tm, "normal-notes").text = str(ev.tuplet_normal)
-                            _append_notations_el(
-                                n_el,
-                                tuplet_pos=ev.tuplet_pos if (ev.tuplet_actual and ev.tuplet_normal) else None,
-                                articulations=ev.articulations,
-                            )
-                            cursor_div += dur_div
-                        elif isinstance(ev, NoteEvent):
-                            if not ev.is_grace:
+                # Empty measures must still carry a full-measure rest so downstream converters
+                # preserve every barline 1:1 with the rendered system.
+                full_meas_div = max(1, int(round(meas.time_sig[0] * (4.0 / max(1, meas.time_sig[1])) * divisions)))
+                if not meas.events:
+                    _flush_dirs_up_to(0)
+                    n_el = ET.SubElement(m_el, "note")
+                    r_el = ET.SubElement(n_el, "rest")
+                    r_el.set("measure", "yes")
+                    ET.SubElement(n_el, "duration").text = str(full_meas_div)
+                    ET.SubElement(n_el, "voice").text = str(1 + si * 4)
+                    if staff_attr is not None:
+                        ET.SubElement(n_el, "staff").text = str(staff_attr)
+                    _flush_dirs_up_to(10**9)
+                    prev_staff_end_div = full_meas_div
+                else:
+                    # Group events by voice and track exact divisions cursor for clean <backup>/<forward>
+                    voices = sorted({getattr(e, "voice", 1) for e in meas.events}) or [1]
+                    prev_cursor_div = 0
+                    for v_pos, v in enumerate(voices):
+                        v_out = v + si * 4
+                        v_evs = [
+                            (ev_idx, e)
+                            for ev_idx, e in enumerate(meas.events)
+                            if getattr(e, "voice", 1) == v
+                        ]
+                        beam_grp_indices: Dict[int, List[int]] = {}
+                        for ev_idx, e in v_evs:
+                            if isinstance(e, NoteEvent) and not e.is_grace and e.beam_group is not None:
+                                beam_grp_indices.setdefault(e.beam_group, []).append(ev_idx)
+                        beam_state_by_ev: Dict[int, str] = {}
+                        for _bg_id, _idxs in beam_grp_indices.items():
+                            if len(_idxs) >= 2:
+                                for pos_b, ei_b in enumerate(_idxs):
+                                    if pos_b == 0:
+                                        beam_state_by_ev[ei_b] = "begin"
+                                    elif pos_b == len(_idxs) - 1:
+                                        beam_state_by_ev[ei_b] = "end"
+                                    else:
+                                        beam_state_by_ev[ei_b] = "continue"
+                        if v_pos > 0 and prev_cursor_div > 0:
+                            bk = ET.SubElement(m_el, "backup")
+                            ET.SubElement(bk, "duration").text = str(prev_cursor_div)
+                        cursor_div = 0
+                        for ev_idx, ev in v_evs:
+                            if isinstance(ev, RestEvent):
                                 target_div = int(round(ev.beat_offset * divisions))
                                 if target_div > cursor_div:
                                     fw = ET.SubElement(m_el, "forward")
                                     ET.SubElement(fw, "duration").text = str(target_div - cursor_div)
                                     cursor_div = target_div
-                            if v_pos == 0:
-                                _flush_dirs_up_to(cursor_div)
-                            dur_div = max(1, int(round(ev.beats * divisions))) if not ev.is_grace else 0
-                            for h_i, step in enumerate(ev.staff_steps):
+                                if v_pos == 0:
+                                    _flush_dirs_up_to(cursor_div)
                                 n_el = ET.SubElement(m_el, "note")
+                                if getattr(ev, "hidden", False):
+                                    n_el.set("print-object", "no")
                                 if getattr(ev, "is_cue", False):
                                     ET.SubElement(n_el, "cue")
-                                if ev.is_grace:
-                                    g_el = ET.SubElement(n_el, "grace")
-                                    if ev.grace_slash:
-                                        g_el.set("slash", "yes")
-                                if h_i > 0:
-                                    ET.SubElement(n_el, "chord")
-                                if h_i < len(ev.pitches_info):
-                                    letter, octave, alter = ev.pitches_info[h_i]
-                                else:
-                                    letter, octave = _staff_step_to_letter_octave(step, meas.clef)
-                                    alter = 0
-                                if getattr(ev, "unpitched", False):
-                                    up_el = ET.SubElement(n_el, "unpitched")
-                                    ET.SubElement(up_el, "display-step").text = letter
-                                    ET.SubElement(up_el, "display-octave").text = str(octave)
-                                else:
-                                    pitch_el = ET.SubElement(n_el, "pitch")
-                                    ET.SubElement(pitch_el, "step").text = letter
-                                    if alter != 0:
-                                        ET.SubElement(pitch_el, "alter").text = str(alter)
-                                    ET.SubElement(pitch_el, "octave").text = str(octave)
-                                if not ev.is_grace:
-                                    ET.SubElement(n_el, "duration").text = str(dur_div)
-                                has_tie_stop = h_i < len(ev.tie_stops) and bool(ev.tie_stops[h_i])
-                                has_tie_start = h_i < len(ev.tie_starts) and bool(ev.tie_starts[h_i])
-                                if has_tie_stop:
-                                    ET.SubElement(n_el, "tie", type="stop")
-                                if has_tie_start:
-                                    ET.SubElement(n_el, "tie", type="start")
-                                ET.SubElement(n_el, "voice").text = str(v)
-                                ET.SubElement(n_el, "type").text = ev.duration_kind
-                                for _ in range(ev.dots):
-                                    ET.SubElement(n_el, "dot")
-                                nh_shape = ev.noteheads[h_i] if h_i < len(getattr(ev, "noteheads", ())) else None
-                                if nh_shape and nh_shape != "normal":
-                                    ET.SubElement(n_el, "notehead").text = str(nh_shape)
-                                acc = ev.accidentals[h_i] if h_i < len(ev.accidentals) else None
-                                if acc and acc in acc_to_mxml:
-                                    acc_el = ET.SubElement(n_el, "accidental")
-                                    acc_el.text = acc_to_mxml[acc]
-                                    if h_i < len(ev.courtesy_accidentals) and ev.courtesy_accidentals[h_i]:
-                                        acc_el.set("parentheses", "yes")
-                                        acc_el.set("cautionary", "yes")
-                                if ev.tuplet_actual and ev.tuplet_normal and not ev.is_grace:
-                                    tm = ET.SubElement(n_el, "time-modification")
-                                    ET.SubElement(tm, "actual-notes").text = str(ev.tuplet_actual)
-                                    ET.SubElement(tm, "normal-notes").text = str(ev.tuplet_normal)
-                                if h_i == 0 and ev.stem_dir in (1, -1, 0):
-                                    stem_str = "up" if ev.stem_dir == 1 else ("down" if ev.stem_dir == -1 else "none")
-                                    ET.SubElement(n_el, "stem").text = stem_str
-                                if h_i == 0 and ev_idx in beam_state_by_ev:
-                                    ET.SubElement(n_el, "beam", number="1").text = beam_state_by_ev[ev_idx]
-                                ev_key = (abs_m_idx, ev_idx)
+                                r_el = ET.SubElement(n_el, "rest")
+                                if ev.is_measure_rest:
+                                    r_el.set("measure", "yes")
+                                dur_div = max(
+                                    1,
+                                    int(
+                                        round(
+                                            (
+                                                meas.time_sig[0] * (4.0 / max(1, meas.time_sig[1]))
+                                                if ev.is_measure_rest
+                                                else ev.beats
+                                            )
+                                            * divisions
+                                        )
+                                    ),
+                                )
+                                ET.SubElement(n_el, "duration").text = str(dur_div)
+                                ET.SubElement(n_el, "voice").text = str(v_out)
+                                if not ev.is_measure_rest:
+                                    ET.SubElement(n_el, "type").text = ev.duration_kind
+                                    for _ in range(ev.dots):
+                                        ET.SubElement(n_el, "dot")
+                                    if ev.tuplet_actual and ev.tuplet_normal:
+                                        tm = ET.SubElement(n_el, "time-modification")
+                                        ET.SubElement(tm, "actual-notes").text = str(ev.tuplet_actual)
+                                        ET.SubElement(tm, "normal-notes").text = str(ev.tuplet_normal)
+                                if staff_attr is not None:
+                                    ET.SubElement(n_el, "staff").text = str(staff_attr)
                                 _append_notations_el(
                                     n_el,
-                                    tie_stop=has_tie_stop,
-                                    tie_start=has_tie_start,
-                                    slur_stops=ev.slur_stops if h_i == 0 else None,
-                                    slur_starts=ev.slur_starts if h_i == 0 else None,
-                                    tuplet_pos=(
-                                        ev.tuplet_pos
-                                        if (h_i == 0 and ev.tuplet_actual and ev.tuplet_normal and not ev.is_grace)
-                                        else None
-                                    ),
-                                    articulations=ev.articulations if h_i == 0 else None,
-                                    string_num=ev.strings[h_i] if h_i < len(getattr(ev, "strings", ())) else None,
-                                    fret_num=ev.frets[h_i] if h_i < len(getattr(ev, "frets", ())) else None,
-                                    hopo_starts=getattr(ev, "hopo_starts", None) if h_i == 0 else None,
-                                    hopo_stops=getattr(ev, "hopo_stops", None) if h_i == 0 else None,
-                                    bend=ev.bends[h_i] if h_i < len(getattr(ev, "bends", ())) else None,
-                                    sticking=getattr(ev, "sticking", None) if h_i == 0 else None,
-                                    fingerings=getattr(ev, "fingerings", None) if h_i == 0 else None,
-                                    wavy_lines=wavy_by_ev.get(ev_key) if h_i == 0 else None,
-                                    tremolo_2n=tremolo_by_ev.get(ev_key) if h_i == 0 else None,
-                                    glissandos=gliss_by_ev.get(ev_key) if h_i == 0 else None,
+                                    tuplet_pos=ev.tuplet_pos if (ev.tuplet_actual and ev.tuplet_normal) else None,
+                                    articulations=ev.articulations,
                                 )
-                                ev_exts = getattr(ev, "lyric_extends", None) or ()
-                                if h_i == 0 and (ev.lyrics or ev_exts):
-                                    ext_by_v = {int(ev_v): str(ev_t) for ev_v, ev_t in ev_exts}
-                                    lyr_by_v = {int(lv): str(lt) for lv, lt in ev.lyrics}
-                                    verse_order: List[int] = []
-                                    for lv, _ in ev.lyrics:
-                                        if int(lv) not in verse_order:
-                                            verse_order.append(int(lv))
-                                    for ev_v, _ in ev_exts:
-                                        if int(ev_v) not in verse_order:
-                                            verse_order.append(int(ev_v))
-                                    ev_sylls = getattr(ev, "lyric_syllabics", None) or {}
-                                    for vno in verse_order:
-                                        lyr_el = ET.SubElement(n_el, "lyric", number=str(vno))
-                                        if vno in lyr_by_v:
-                                            l_txt = lyr_by_v[vno]
-                                            h_key = (v, vno)
-                                            was_hyph = in_hyphen_word.get(h_key, False)
-                                            explicit_syll = ev_sylls.get(vno)
-                                            if l_txt.endswith("-") and len(l_txt) > 1:
-                                                syll_out = (
-                                                    explicit_syll
-                                                    if explicit_syll in ("begin", "middle")
-                                                    else ("middle" if was_hyph else "begin")
-                                                )
-                                                text_body = l_txt[:-1]
-                                                in_hyphen_word[h_key] = True
-                                            else:
-                                                syll_out = (
-                                                    explicit_syll
-                                                    if explicit_syll in ("single", "end")
-                                                    else ("end" if was_hyph else "single")
-                                                )
-                                                text_body = l_txt
-                                                in_hyphen_word[h_key] = False
-                                            if "‿" in text_body:
-                                                parts_el = [p for p in text_body.split("‿") if p]
-                                                if parts_el:
-                                                    for pi, part_s in enumerate(parts_el):
-                                                        if pi == 0:
-                                                            ET.SubElement(lyr_el, "syllabic").text = (
-                                                                "end" if was_hyph else ("single" if len(parts_el) > 1 else syll_out)
-                                                            )
-                                                        else:
-                                                            ET.SubElement(lyr_el, "elision").text = "‿"
-                                                            ET.SubElement(lyr_el, "syllabic").text = (
-                                                                syll_out if pi == len(parts_el) - 1 else "single"
-                                                            )
-                                                        ET.SubElement(lyr_el, "text").text = part_s
+                                cursor_div += dur_div
+                            elif isinstance(ev, NoteEvent):
+                                if not ev.is_grace:
+                                    target_div = int(round(ev.beat_offset * divisions))
+                                    if target_div > cursor_div:
+                                        fw = ET.SubElement(m_el, "forward")
+                                        ET.SubElement(fw, "duration").text = str(target_div - cursor_div)
+                                        cursor_div = target_div
+                                if v_pos == 0:
+                                    _flush_dirs_up_to(cursor_div)
+                                dur_div = max(1, int(round(ev.beats * divisions))) if not ev.is_grace else 0
+                                for h_i, step in enumerate(ev.staff_steps):
+                                    n_el = ET.SubElement(m_el, "note")
+                                    if getattr(ev, "is_cue", False):
+                                        ET.SubElement(n_el, "cue")
+                                    if ev.is_grace:
+                                        g_el = ET.SubElement(n_el, "grace")
+                                        if ev.grace_slash:
+                                            g_el.set("slash", "yes")
+                                    if h_i > 0:
+                                        ET.SubElement(n_el, "chord")
+                                    if h_i < len(ev.pitches_info):
+                                        letter, octave, alter = ev.pitches_info[h_i]
+                                    else:
+                                        letter, octave = _staff_step_to_letter_octave(step, meas.clef)
+                                        alter = 0
+                                    if getattr(ev, "unpitched", False):
+                                        up_el = ET.SubElement(n_el, "unpitched")
+                                        ET.SubElement(up_el, "display-step").text = letter
+                                        ET.SubElement(up_el, "display-octave").text = str(octave)
+                                    else:
+                                        pitch_el = ET.SubElement(n_el, "pitch")
+                                        ET.SubElement(pitch_el, "step").text = letter
+                                        if alter != 0:
+                                            ET.SubElement(pitch_el, "alter").text = str(alter)
+                                        ET.SubElement(pitch_el, "octave").text = str(octave)
+                                    if not ev.is_grace:
+                                        ET.SubElement(n_el, "duration").text = str(dur_div)
+                                    has_tie_stop = h_i < len(ev.tie_stops) and bool(ev.tie_stops[h_i])
+                                    has_tie_start = h_i < len(ev.tie_starts) and bool(ev.tie_starts[h_i])
+                                    if has_tie_stop:
+                                        ET.SubElement(n_el, "tie", type="stop")
+                                    if has_tie_start:
+                                        ET.SubElement(n_el, "tie", type="start")
+                                    ET.SubElement(n_el, "voice").text = str(v_out)
+                                    ET.SubElement(n_el, "type").text = ev.duration_kind
+                                    for _ in range(ev.dots):
+                                        ET.SubElement(n_el, "dot")
+                                    nh_shape = ev.noteheads[h_i] if h_i < len(getattr(ev, "noteheads", ())) else None
+                                    if nh_shape and nh_shape != "normal":
+                                        ET.SubElement(n_el, "notehead").text = str(nh_shape)
+                                    acc = ev.accidentals[h_i] if h_i < len(ev.accidentals) else None
+                                    if acc and acc in acc_to_mxml:
+                                        acc_el = ET.SubElement(n_el, "accidental")
+                                        acc_el.text = acc_to_mxml[acc]
+                                        if h_i < len(ev.courtesy_accidentals) and ev.courtesy_accidentals[h_i]:
+                                            acc_el.set("parentheses", "yes")
+                                            acc_el.set("cautionary", "yes")
+                                    if ev.tuplet_actual and ev.tuplet_normal and not ev.is_grace:
+                                        tm = ET.SubElement(n_el, "time-modification")
+                                        ET.SubElement(tm, "actual-notes").text = str(ev.tuplet_actual)
+                                        ET.SubElement(tm, "normal-notes").text = str(ev.tuplet_normal)
+                                    if h_i == 0 and ev.stem_dir in (1, -1, 0):
+                                        stem_str = "up" if ev.stem_dir == 1 else ("down" if ev.stem_dir == -1 else "none")
+                                        ET.SubElement(n_el, "stem").text = stem_str
+                                    if staff_attr is not None:
+                                        ET.SubElement(n_el, "staff").text = str(staff_attr)
+                                    if h_i == 0 and ev_idx in beam_state_by_ev:
+                                        ET.SubElement(n_el, "beam", number="1").text = beam_state_by_ev[ev_idx]
+                                    ev_key = (abs_m_idx, ev_idx)
+                                    _append_notations_el(
+                                        n_el,
+                                        tie_stop=has_tie_stop,
+                                        tie_start=has_tie_start,
+                                        slur_stops=ev.slur_stops if h_i == 0 else None,
+                                        slur_starts=ev.slur_starts if h_i == 0 else None,
+                                        tuplet_pos=(
+                                            ev.tuplet_pos
+                                            if (h_i == 0 and ev.tuplet_actual and ev.tuplet_normal and not ev.is_grace)
+                                            else None
+                                        ),
+                                        articulations=ev.articulations if h_i == 0 else None,
+                                        string_num=ev.strings[h_i] if h_i < len(getattr(ev, "strings", ())) else None,
+                                        fret_num=ev.frets[h_i] if h_i < len(getattr(ev, "frets", ())) else None,
+                                        hopo_starts=getattr(ev, "hopo_starts", None) if h_i == 0 else None,
+                                        hopo_stops=getattr(ev, "hopo_stops", None) if h_i == 0 else None,
+                                        bend=ev.bends[h_i] if h_i < len(getattr(ev, "bends", ())) else None,
+                                        sticking=getattr(ev, "sticking", None) if h_i == 0 else None,
+                                        fingerings=getattr(ev, "fingerings", None) if h_i == 0 else None,
+                                        wavy_lines=wavy_by_staff_ev[si].get(ev_key) if h_i == 0 else None,
+                                        tremolo_2n=tremolo_by_staff_ev[si].get(ev_key) if h_i == 0 else None,
+                                        glissandos=gliss_by_staff_ev[si].get(ev_key) if h_i == 0 else None,
+                                    )
+                                    ev_exts = getattr(ev, "lyric_extends", None) or ()
+                                    if h_i == 0 and (ev.lyrics or ev_exts):
+                                        ext_by_v = {int(ev_v): str(ev_t) for ev_v, ev_t in ev_exts}
+                                        lyr_by_v = {int(lv): str(lt) for lv, lt in ev.lyrics}
+                                        verse_order: List[int] = []
+                                        for lv, _ in ev.lyrics:
+                                            if int(lv) not in verse_order:
+                                                verse_order.append(int(lv))
+                                        for ev_v, _ in ev_exts:
+                                            if int(ev_v) not in verse_order:
+                                                verse_order.append(int(ev_v))
+                                        ev_sylls = getattr(ev, "lyric_syllabics", None) or {}
+                                        for vno in verse_order:
+                                            lyr_el = ET.SubElement(n_el, "lyric", number=str(vno))
+                                            if vno in lyr_by_v:
+                                                l_txt = lyr_by_v[vno]
+                                                h_key = (si, v, vno)
+                                                was_hyph = in_hyphen_word.get(h_key, False)
+                                                explicit_syll = ev_sylls.get(vno)
+                                                if l_txt.endswith("-") and len(l_txt) > 1:
+                                                    syll_out = (
+                                                        explicit_syll
+                                                        if explicit_syll in ("begin", "middle")
+                                                        else ("middle" if was_hyph else "begin")
+                                                    )
+                                                    text_body = l_txt[:-1]
+                                                    in_hyphen_word[h_key] = True
+                                                else:
+                                                    syll_out = (
+                                                        explicit_syll
+                                                        if explicit_syll in ("single", "end")
+                                                        else ("end" if was_hyph else "single")
+                                                    )
+                                                    text_body = l_txt
+                                                    in_hyphen_word[h_key] = False
+                                                if "‿" in text_body:
+                                                    parts_el = [p for p in text_body.split("‿") if p]
+                                                    if parts_el:
+                                                        for pi, part_s in enumerate(parts_el):
+                                                            if pi == 0:
+                                                                ET.SubElement(lyr_el, "syllabic").text = (
+                                                                    "end" if was_hyph else ("single" if len(parts_el) > 1 else syll_out)
+                                                                )
+                                                            else:
+                                                                ET.SubElement(lyr_el, "elision").text = "‿"
+                                                                ET.SubElement(lyr_el, "syllabic").text = (
+                                                                    syll_out if pi == len(parts_el) - 1 else "single"
+                                                                )
+                                                            ET.SubElement(lyr_el, "text").text = part_s
+                                                    else:
+                                                        ET.SubElement(lyr_el, "syllabic").text = syll_out
+                                                        ET.SubElement(lyr_el, "text").text = text_body
                                                 else:
                                                     ET.SubElement(lyr_el, "syllabic").text = syll_out
                                                     ET.SubElement(lyr_el, "text").text = text_body
-                                            else:
-                                                ET.SubElement(lyr_el, "syllabic").text = syll_out
-                                                ET.SubElement(lyr_el, "text").text = text_body
-                                        if vno in ext_by_v:
-                                            ET.SubElement(lyr_el, "extend", type=ext_by_v[vno])
-                            if not ev.is_grace:
-                                cursor_div += dur_div
-                    if v_pos == 0:
-                        _flush_dirs_up_to(10**9)
-                    prev_cursor_div = cursor_div
+                                            if vno in ext_by_v:
+                                                ET.SubElement(lyr_el, "extend", type=ext_by_v[vno])
+                                if not ev.is_grace:
+                                    cursor_div += dur_div
+                        if v_pos == 0:
+                            _flush_dirs_up_to(10**9)
+                        prev_cursor_div = cursor_div
+                    prev_staff_end_div = prev_cursor_div
 
             # Right barline: repeat backward, double/final bar-style, and/or volta ending stop
-            if meas.barline == "repeat_right" or meas.barline in bar_style_map or volta_end_here:
+            right_bl = next(
+                (meas_slices[si][m_idx].barline for si in range(n_staves) if meas_slices[si][m_idx].barline != "single"),
+                meas0.barline,
+            )
+            if right_bl == "repeat_right" or right_bl in bar_style_map or volta_end_here:
                 bl_el = ET.SubElement(m_el, "barline", location="right")
-                if meas.barline == "repeat_right":
+                if right_bl == "repeat_right":
                     ET.SubElement(bl_el, "bar-style").text = "light-heavy"
                     ET.SubElement(bl_el, "repeat", direction="backward")
-                elif meas.barline in bar_style_map:
-                    ET.SubElement(bl_el, "bar-style").text = bar_style_map[meas.barline]
-                if volta_end_here and meas.volta is not None:
-                    e_type = "stop" if meas.volta.closed_right else "discontinue"
+                elif right_bl in bar_style_map:
+                    ET.SubElement(bl_el, "bar-style").text = bar_style_map[right_bl]
+                if volta_end_here and volta_meas.volta is not None:
+                    e_type = "stop" if volta_meas.volta.closed_right else "discontinue"
                     ET.SubElement(bl_el, "ending", number=volta_num, type=e_type)
 
     out = Path(out_path)

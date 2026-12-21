@@ -574,6 +574,7 @@ def layout_score_pages(
     style: Optional[Dict[str, Any]] = None,
     rng: Optional[random.Random] = None,
     max_parts: int = 52,
+    inter_system_blank_prob: float = 0.0,
 ) -> List[SystemLayout]:
     """Wrap score measures into systems that fit on page 1."""
     style = style or {}
@@ -849,6 +850,15 @@ def layout_score_pages(
     bar_width_var = float(style.get("bar_width_var", 0.12))
     prerule_prob = float(style.get("blank_prerule_prob", 0.0))
     prerule_fill_page = bool(prerule_prob > 0.0 and rng.random() < prerule_prob)
+    eff_inter_sys_blank_prob = float(
+        np.clip(
+            inter_system_blank_prob
+            if float(inter_system_blank_prob or 0.0) > 0.0
+            else (style.get("inter_system_blank_prob") or 0.0),
+            0.0,
+            1.0,
+        )
+    )
     est_systems = max(2, int(math.ceil(max(1, total_measures) / float(bars_per_sys_default))))
 
     systems: List[SystemLayout] = []
@@ -1166,7 +1176,17 @@ def layout_score_pages(
 
             sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
             if hide_empty_staves and active_sys_count >= 1 and len(parts) >= 2:
-                active_pairs = [(p_i, p) for p_i, p in sys_part_pairs if _part_has_active_content(p, m_start, m_end)]
+                active_brace_groups = {
+                    p.brace_group
+                    for _p_i, p in sys_part_pairs
+                    if p.brace_group is not None and _part_has_active_content(p, m_start, m_end)
+                }
+                active_pairs = [
+                    (p_i, p)
+                    for p_i, p in sys_part_pairs
+                    if _part_has_active_content(p, m_start, m_end)
+                    or (p.brace_group is not None and p.brace_group in active_brace_groups)
+                ]
                 if active_pairs:
                     sys_part_pairs = active_pairs
 
@@ -1243,6 +1263,24 @@ def layout_score_pages(
                 and y_cursor + blank_step_h + system_h - staff_h * 0.5 <= page_h - margin_bottom
             ):
                 _append_blank_staff()
+            elif (
+                eff_inter_sys_blank_prob > 0.0
+                and m_cursor < total_measures
+                and rng.random() < eff_inter_sys_blank_prob
+            ):
+                n_inter_blank = rng.randint(1, 2)
+                bottom_lim = (
+                    page_h
+                    - margin_bottom
+                    - (hc_bottom_reserve if hc_placed_unused == 0 else 0.0)
+                    - extra_bottom_reserve
+                )
+                for _ib in range(n_inter_blank):
+                    if y_cursor + blank_step_h + system_h - staff_h * 0.5 <= bottom_lim:
+                        if not _append_blank_staff():
+                            break
+                    else:
+                        break
         else:
             if use_hc_unused:
                 if hc_placed_unused < hc_target_unused:
@@ -4959,6 +4997,7 @@ def render_score_handwritten(
     raw_anchor_prob: Optional[float] = None,
     real_paper_bank: Optional[Union[str, Path, Sequence[Any], bool]] = None,
     real_paper_prob: float = 1.0,
+    inter_system_blank_prob: float = 0.0,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -5089,6 +5128,8 @@ def render_score_handwritten(
         style["scanner_margin_frac"] = round(float(np.clip(scanner_margin_frac, 0.0, max_sm)), 4)
         if style["scanner_margin_frac"] >= 0.005:
             style["dog_ear_prob"] = 0.0
+    if float(inter_system_blank_prob or 0.0) > 0.0:
+        style["inter_system_blank_prob"] = float(np.clip(inter_system_blank_prob, 0.0, 1.0))
     if clean_paper and not eff_hist_clean and not eff_hist_era:
         style["paper_binding_mode"] = "none"
         style["paper_background_grid"] = "none"
