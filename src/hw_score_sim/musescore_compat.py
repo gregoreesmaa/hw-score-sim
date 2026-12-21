@@ -4273,8 +4273,6 @@ def export_score_to_musicxml(
             for i in part_indices
             if 0 <= int(i) < len(score.parts)
         ]
-        if max_parts is not None:
-            parts_to_export = parts_to_export[:max_parts]
     else:
         parts_to_export = score.parts[:max_parts] if max_parts is not None else list(score.parts)
 
@@ -4861,122 +4859,120 @@ def export_score_to_musicxml(
                 meas_dirs.sort(key=lambda item: (item[0], item[1]))
                 dir_cursor = 0
 
-                def _flush_dirs_up_to(limit_div: int) -> None:
-                    nonlocal dir_cursor
-                    while dir_cursor < len(meas_dirs) and meas_dirs[dir_cursor][0] <= limit_div:
-                        _, _, d_kind, d_payload, d_pl = meas_dirs[dir_cursor]
-                        if d_kind == "harmony":
-                            h_el = ET.SubElement(m_el, "harmony", placement=d_pl)
-                            if d_payload.root_step:
-                                r_sub = ET.SubElement(h_el, "root")
-                                ET.SubElement(r_sub, "root-step").text = d_payload.root_step
-                                if d_payload.root_alter:
-                                    ET.SubElement(r_sub, "root-alter").text = str(d_payload.root_alter)
-                            k_sub = ET.SubElement(h_el, "kind")
-                            k_sub.text = d_payload.kind or ("none" if not d_payload.root_step else "major")
-                            if d_payload.kind_text:
-                                k_sub.set("text", d_payload.kind_text)
-                            elif not d_payload.root_step and d_payload.text:
-                                k_sub.set("text", d_payload.text)
-                            if d_payload.bass_step:
-                                b_sub = ET.SubElement(h_el, "bass")
-                                ET.SubElement(b_sub, "bass-step").text = d_payload.bass_step
-                                if d_payload.bass_alter:
-                                    ET.SubElement(b_sub, "bass-alter").text = str(d_payload.bass_alter)
-                            for d_val, d_alt, d_type in getattr(d_payload, "degrees", ()):
-                                d_val_s = str(d_val).strip()
-                                if not d_val_s:
-                                    continue
-                                deg_sub = ET.SubElement(h_el, "degree")
-                                ET.SubElement(deg_sub, "degree-value").text = d_val_s
-                                ET.SubElement(deg_sub, "degree-alter").text = str(int(d_alt))
-                                ET.SubElement(deg_sub, "degree-type").text = str(d_type or "add").strip().lower()
-                            h_frame = getattr(d_payload, "frame", None)
-                            if h_frame is not None:
-                                fr_sub = ET.SubElement(h_el, "frame")
-                                ET.SubElement(fr_sub, "frame-strings").text = str(int(h_frame.strings))
-                                ET.SubElement(fr_sub, "frame-frets").text = str(int(h_frame.frets))
-                                if int(h_frame.first_fret) > 1:
-                                    ET.SubElement(fr_sub, "first-fret").text = str(int(h_frame.first_fret))
-                                for fn_str, fn_fret, fn_barre in getattr(h_frame, "notes", ()):
-                                    fn_sub = ET.SubElement(fr_sub, "frame-note")
-                                    ET.SubElement(fn_sub, "string").text = str(int(fn_str))
-                                    ET.SubElement(fn_sub, "fret").text = str(int(fn_fret))
-                                    if fn_barre in ("start", "stop"):
-                                        ET.SubElement(fn_sub, "barre", type=str(fn_barre))
-                            if staff_attr is not None:
-                                ET.SubElement(h_el, "staff").text = str(staff_attr)
-                        elif d_kind == "figured-bass":
-                            fb_el = ET.SubElement(m_el, "figured-bass", placement=d_pl)
-                            if getattr(d_payload, "parentheses", False):
-                                fb_el.set("parentheses", "yes")
-                            if not d_payload.figures and d_payload.extend:
-                                fig_sub = ET.SubElement(fb_el, "figure")
+                def _emit_dir_entry(entry: Tuple[int, int, str, Any, str]) -> None:
+                    _, _, d_kind, d_payload, d_pl = entry
+                    if d_kind == "harmony":
+                        h_el = ET.SubElement(m_el, "harmony", placement=d_pl)
+                        if d_payload.root_step:
+                            r_sub = ET.SubElement(h_el, "root")
+                            ET.SubElement(r_sub, "root-step").text = d_payload.root_step
+                            if d_payload.root_alter:
+                                ET.SubElement(r_sub, "root-alter").text = str(d_payload.root_alter)
+                        k_sub = ET.SubElement(h_el, "kind")
+                        k_sub.text = d_payload.kind or ("none" if not d_payload.root_step else "major")
+                        if d_payload.kind_text:
+                            k_sub.set("text", d_payload.kind_text)
+                        elif not d_payload.root_step and d_payload.text:
+                            k_sub.set("text", d_payload.text)
+                        if d_payload.bass_step:
+                            b_sub = ET.SubElement(h_el, "bass")
+                            ET.SubElement(b_sub, "bass-step").text = d_payload.bass_step
+                            if d_payload.bass_alter:
+                                ET.SubElement(b_sub, "bass-alter").text = str(d_payload.bass_alter)
+                        for d_val, d_alt, d_type in getattr(d_payload, "degrees", ()):
+                            d_val_s = str(d_val).strip()
+                            if not d_val_s:
+                                continue
+                            deg_sub = ET.SubElement(h_el, "degree")
+                            ET.SubElement(deg_sub, "degree-value").text = d_val_s
+                            ET.SubElement(deg_sub, "degree-alter").text = str(int(d_alt))
+                            ET.SubElement(deg_sub, "degree-type").text = str(d_type or "add").strip().lower()
+                        h_frame = getattr(d_payload, "frame", None)
+                        if h_frame is not None:
+                            fr_sub = ET.SubElement(h_el, "frame")
+                            ET.SubElement(fr_sub, "frame-strings").text = str(int(h_frame.strings))
+                            ET.SubElement(fr_sub, "frame-frets").text = str(int(h_frame.frets))
+                            if int(h_frame.first_fret) > 1:
+                                ET.SubElement(fr_sub, "first-fret").text = str(int(h_frame.first_fret))
+                            for fn_str, fn_fret, fn_barre in getattr(h_frame, "notes", ()):
+                                fn_sub = ET.SubElement(fr_sub, "frame-note")
+                                ET.SubElement(fn_sub, "string").text = str(int(fn_str))
+                                ET.SubElement(fn_sub, "fret").text = str(int(fn_fret))
+                                if fn_barre in ("start", "stop"):
+                                    ET.SubElement(fn_sub, "barre", type=str(fn_barre))
+                        if staff_attr is not None:
+                            ET.SubElement(h_el, "staff").text = str(staff_attr)
+                    elif d_kind == "figured-bass":
+                        fb_el = ET.SubElement(m_el, "figured-bass", placement=d_pl)
+                        if getattr(d_payload, "parentheses", False):
+                            fb_el.set("parentheses", "yes")
+                        if not d_payload.figures and d_payload.extend:
+                            fig_sub = ET.SubElement(fb_el, "figure")
+                            ET.SubElement(fig_sub, "extend")
+                        for row_s in d_payload.figures:
+                            fig_sub = ET.SubElement(fb_el, "figure")
+                            s_rem = row_s
+                            for tok, xml_acc in (
+                                ("bb", "flat-flat"),
+                                ("x", "double-sharp"),
+                                ("#", "sharp"),
+                                ("b", "flat"),
+                                ("n", "natural"),
+                                ("+", "vertical"),
+                                ("\\", "back-slash"),
+                                ("/", "slash"),
+                            ):
+                                if s_rem.startswith(tok):
+                                    ET.SubElement(fig_sub, "prefix").text = xml_acc
+                                    s_rem = s_rem[len(tok):]
+                                    break
+                            suffix_xml: Optional[str] = None
+                            for tok, xml_acc in (
+                                ("bb", "flat-flat"),
+                                ("x", "double-sharp"),
+                                ("\\", "back-slash"),
+                                ("/", "slash"),
+                                ("+", "vertical"),
+                                ("#", "sharp"),
+                                ("b", "flat"),
+                                ("n", "natural"),
+                            ):
+                                if s_rem.endswith(tok):
+                                    suffix_xml = xml_acc
+                                    s_rem = s_rem[:-len(tok)]
+                                    break
+                            if s_rem:
+                                ET.SubElement(fig_sub, "figure-number").text = s_rem
+                            if suffix_xml:
+                                ET.SubElement(fig_sub, "suffix").text = suffix_xml
+                            if d_payload.extend:
                                 ET.SubElement(fig_sub, "extend")
-                            for row_s in d_payload.figures:
-                                fig_sub = ET.SubElement(fb_el, "figure")
-                                s_rem = row_s
-                                for tok, xml_acc in (
-                                    ("bb", "flat-flat"),
-                                    ("x", "double-sharp"),
-                                    ("#", "sharp"),
-                                    ("b", "flat"),
-                                    ("n", "natural"),
-                                    ("+", "vertical"),
-                                    ("\\", "back-slash"),
-                                    ("/", "slash"),
-                                ):
-                                    if s_rem.startswith(tok):
-                                        ET.SubElement(fig_sub, "prefix").text = xml_acc
-                                        s_rem = s_rem[len(tok):]
-                                        break
-                                suffix_xml: Optional[str] = None
-                                for tok, xml_acc in (
-                                    ("bb", "flat-flat"),
-                                    ("x", "double-sharp"),
-                                    ("\\", "back-slash"),
-                                    ("/", "slash"),
-                                    ("+", "vertical"),
-                                    ("#", "sharp"),
-                                    ("b", "flat"),
-                                    ("n", "natural"),
-                                ):
-                                    if s_rem.endswith(tok):
-                                        suffix_xml = xml_acc
-                                        s_rem = s_rem[:-len(tok)]
-                                        break
-                                if s_rem:
-                                    ET.SubElement(fig_sub, "figure-number").text = s_rem
-                                if suffix_xml:
-                                    ET.SubElement(fig_sub, "suffix").text = suffix_xml
-                                if d_payload.extend:
-                                    ET.SubElement(fig_sub, "extend")
+                        if staff_attr is not None:
+                            ET.SubElement(fb_el, "staff").text = str(staff_attr)
+                    elif d_kind == "mid-attributes":
+                        mc_attr = ET.SubElement(m_el, "attributes")
+                        if d_payload.kind == "clef":
+                            _append_clef_el(mc_attr, str(d_payload.value), staff_num=staff_attr)
+                        elif d_payload.kind == "key":
+                            k_mid = ET.SubElement(mc_attr, "key")
                             if staff_attr is not None:
-                                ET.SubElement(fb_el, "staff").text = str(staff_attr)
-                        elif d_kind == "mid-attributes":
-                            mc_attr = ET.SubElement(m_el, "attributes")
-                            if d_payload.kind == "clef":
-                                _append_clef_el(mc_attr, str(d_payload.value), staff_num=staff_attr)
-                            elif d_payload.kind == "key":
-                                k_mid = ET.SubElement(mc_attr, "key")
-                                if staff_attr is not None:
-                                    k_mid.set("number", str(staff_attr))
-                                ET.SubElement(k_mid, "fifths").text = str(int(d_payload.value))
-                            elif d_payload.kind == "time" and isinstance(d_payload.value, tuple):
-                                t_mid = ET.SubElement(mc_attr, "time")
-                                if len(d_payload.value) >= 3 and d_payload.value[2] in ("common", "cut"):
-                                    t_mid.set("symbol", str(d_payload.value[2]))
-                                ET.SubElement(t_mid, "beats").text = str(int(d_payload.value[0]))
-                                ET.SubElement(t_mid, "beat-type").text = str(int(d_payload.value[1]))
-                        else:
-                            _emit_direction_el(m_el, d_kind, d_payload, d_pl, staff_num=staff_attr)
-                        dir_cursor += 1
+                                k_mid.set("number", str(staff_attr))
+                            ET.SubElement(k_mid, "fifths").text = str(int(d_payload.value))
+                        elif d_payload.kind == "time" and isinstance(d_payload.value, tuple):
+                            t_mid = ET.SubElement(mc_attr, "time")
+                            if len(d_payload.value) >= 3 and d_payload.value[2] in ("common", "cut"):
+                                t_mid.set("symbol", str(d_payload.value[2]))
+                            ET.SubElement(t_mid, "beats").text = str(int(d_payload.value[0]))
+                            ET.SubElement(t_mid, "beat-type").text = str(int(d_payload.value[1]))
+                    else:
+                        _emit_direction_el(m_el, d_kind, d_payload, d_pl, staff_num=staff_attr)
 
-                def _flush_remaining_dirs_exact(cur_pos_div: int) -> None:
-                    if dir_cursor >= len(meas_dirs):
+                def _flush_dirs_up_to(limit_div: int, cur_pos_div: int = 0) -> None:
+                    nonlocal dir_cursor
+                    if dir_cursor >= len(meas_dirs) or meas_dirs[dir_cursor][0] > limit_div:
                         return
                     pos_div = cur_pos_div
-                    while dir_cursor < len(meas_dirs):
+                    while dir_cursor < len(meas_dirs) and meas_dirs[dir_cursor][0] <= limit_div:
                         target_div = max(0, meas_dirs[dir_cursor][0])
                         if target_div < pos_div:
                             bk_d = ET.SubElement(m_el, "backup")
@@ -4986,13 +4982,19 @@ def export_score_to_musicxml(
                             fw_d = ET.SubElement(m_el, "forward")
                             ET.SubElement(fw_d, "duration").text = str(target_div - pos_div)
                             pos_div = target_div
-                        _flush_dirs_up_to(target_div)
+                        while dir_cursor < len(meas_dirs) and max(0, meas_dirs[dir_cursor][0]) == target_div:
+                            _emit_dir_entry(meas_dirs[dir_cursor])
+                            dir_cursor += 1
                     if pos_div < cur_pos_div:
                         fw_rest = ET.SubElement(m_el, "forward")
                         ET.SubElement(fw_rest, "duration").text = str(cur_pos_div - pos_div)
                     elif pos_div > cur_pos_div:
                         bk_rest = ET.SubElement(m_el, "backup")
                         ET.SubElement(bk_rest, "duration").text = str(pos_div - cur_pos_div)
+
+                def _flush_remaining_dirs_exact(cur_pos_div: int) -> None:
+                    if dir_cursor < len(meas_dirs):
+                        _flush_dirs_up_to(meas_dirs[-1][0], cur_pos_div)
 
                 # Empty measures must still carry a full-measure rest so downstream converters
                 # preserve every barline 1:1 with the rendered system.
@@ -5041,11 +5043,13 @@ def export_score_to_musicxml(
                             if isinstance(ev, RestEvent):
                                 target_div = int(round(ev.beat_offset * divisions))
                                 if target_div > cursor_div:
+                                    if v_pos == 0 and target_div > 0:
+                                        _flush_dirs_up_to(target_div - 1, cursor_div)
                                     fw = ET.SubElement(m_el, "forward")
                                     ET.SubElement(fw, "duration").text = str(target_div - cursor_div)
                                     cursor_div = target_div
                                 if v_pos == 0:
-                                    _flush_dirs_up_to(cursor_div)
+                                    _flush_dirs_up_to(cursor_div, cursor_div)
                                 n_el = ET.SubElement(m_el, "note")
                                 if getattr(ev, "hidden", False):
                                     n_el.set("print-object", "no")
@@ -5089,11 +5093,13 @@ def export_score_to_musicxml(
                                 if not ev.is_grace:
                                     target_div = int(round(ev.beat_offset * divisions))
                                     if target_div > cursor_div:
+                                        if v_pos == 0 and target_div > 0:
+                                            _flush_dirs_up_to(target_div - 1, cursor_div)
                                         fw = ET.SubElement(m_el, "forward")
                                         ET.SubElement(fw, "duration").text = str(target_div - cursor_div)
                                         cursor_div = target_div
                                 if v_pos == 0:
-                                    _flush_dirs_up_to(cursor_div)
+                                    _flush_dirs_up_to(cursor_div, cursor_div)
                                 dur_div = max(1, int(round(ev.beats * divisions))) if not ev.is_grace else 0
                                 for h_i, step in enumerate(ev.staff_steps):
                                     n_el = ET.SubElement(m_el, "note")

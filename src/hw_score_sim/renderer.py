@@ -425,6 +425,13 @@ def _estimate_system_notehead_extents(
 
 def _part_has_active_content(part: Any, m_start: int, m_end: int) -> bool:
     """Return True if ``part`` has any sounding/non-measure-rest notation in [m_start, m_end)."""
+    for span_attr in ("hairpins", "ottavas", "pedals", "trill_lines"):
+        for spn in getattr(part, span_attr, ()) or ():
+            if (
+                int(getattr(spn, "end_measure", -1)) >= m_start
+                and int(getattr(spn, "start_measure", m_end)) < m_end
+            ):
+                return True
     for m_i in range(m_start, m_end):
         if m_i >= len(part.measures):
             continue
@@ -436,7 +443,11 @@ def _part_has_active_content(part: Any, m_start: int, m_end: int) -> bool:
             or getattr(pm, "rehearsals", None)
             or getattr(pm, "tempos", None)
             or getattr(pm, "harmonies", None)
-            or getattr(pm, "fermatas", None)
+            or getattr(pm, "figured_bass", None)
+            or getattr(pm, "navigations", None)
+            or getattr(pm, "mid_changes", None)
+            or getattr(pm, "inst_change", None)
+            or getattr(pm, "volta", None) is not None
         ):
             return True
         if pm.multi_bar_rest > 1:
@@ -913,9 +924,11 @@ def layout_score_pages(
         else:
             req_bottom_blank = 0
 
-    def _append_blank_staff() -> bool:
+    def _append_blank_staff(staff_sp: Optional[float] = None) -> bool:
         nonlocal sys_idx, y_cursor, hc_placed_unused
-        if y_cursor + staff_h * 0.5 > page_h - margin_bottom:
+        eff_sp = float(sp if staff_sp is None else staff_sp)
+        eff_staff_h = 4.0 * eff_sp
+        if y_cursor + eff_staff_h * 0.5 > page_h - margin_bottom:
             return False
         staves_b = [
             StaffLayout(
@@ -925,7 +938,7 @@ def layout_score_pages(
                 x_left=x_left_base,
                 x_right=x_right_base,
                 y_center=y_cursor,
-                sp=sp,
+                sp=eff_sp,
             )
         ]
         systems.append(
@@ -1002,19 +1015,19 @@ def layout_score_pages(
             - extra_bottom_reserve
         )
         can_hide_empty = hide_empty_staves and active_sys_count >= 1 and len(parts) >= 2 and m_cursor < total_measures
-        if not can_hide_empty and y_cursor + system_h - staff_h * 0.5 > bottom_lim:
+        if m_cursor < total_measures and not can_hide_empty and y_cursor + system_h - staff_h * 0.5 > bottom_lim:
             break
 
         if m_cursor < total_measures:
+            delta_choices = [-1, 0, 0, 1] if (total_measures - m_cursor > bars_per_sys_default + 1) else [0]
+            bars_this_sys = min(
+                total_measures - m_cursor,
+                bars_per_sys_default + rng.choice(delta_choices),
+            )
+            bars_this_sys = max(1, bars_this_sys)
+            m_start = m_cursor
+            m_end = m_cursor + bars_this_sys
             if can_hide_empty:
-                delta_choices = [-1, 0, 0, 1] if (total_measures - m_cursor > bars_per_sys_default + 1) else [0]
-                bars_this_sys = min(
-                    total_measures - m_cursor,
-                    bars_per_sys_default + rng.choice(delta_choices),
-                )
-                bars_this_sys = max(1, bars_this_sys)
-                m_start = m_cursor
-                m_end = m_cursor + bars_this_sys
                 sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
                 active_brace_groups = {
                     p.brace_group
@@ -1030,12 +1043,29 @@ def layout_score_pages(
                 if active_pairs:
                     sys_part_pairs = active_pairs
                 sys_h_here = len(sys_part_pairs) * staff_h + max(0, len(sys_part_pairs) - 1) * intra_gap
-                if y_cursor + sys_h_here - staff_h * 0.5 > bottom_lim:
-                    break
-                m_cursor = m_end
             else:
                 sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
                 sys_h_here = system_h
+
+            sys_parts = [p for _p_i, p in sys_part_pairs]
+            cur_top_ext_sp, cur_bot_ext_sp = _estimate_system_vertical_extents(
+                sys_parts, m_start, m_end, stem_length_scale=stem_scale
+            )
+            cur_top_head_sp, cur_bot_head_sp = _estimate_system_notehead_extents(sys_parts, m_start, m_end)
+
+            min_legible_y = y_cursor
+            if active_sys_count > 0 and systems:
+                prev_active = next((s for s in reversed(systems) if not s.is_blank_prerule), None)
+                if prev_active is not None and prev_active.staves:
+                    prev_bot_y = prev_active.staves[-1].y_center
+                    min_legible_y = prev_bot_y + (4.0 + min_gap_sp) * sp
+                    if pierce_sp > 0.0:
+                        # Keep notehead bodies cleanly separated while letting stems/ledgers/beams/slurs pierce 2-3 sp
+                        head_floor_y = prev_bot_y + max(4.0 + min_gap_sp, prev_bot_head_sp + cur_top_head_sp + 0.85) * sp
+                        min_legible_y = max(min_legible_y, min(head_floor_y, prev_bot_y + (4.0 + min_gap_sp + 1.8) * sp))
+            if max(y_cursor, min_legible_y) + sys_h_here - staff_h * 0.5 > bottom_lim:
+                break
+            m_cursor = m_end
 
             prog = sys_idx / float(max(1, est_systems - 1))
             drift = skew_drift_px * (prog - 0.5)
@@ -1052,17 +1082,6 @@ def layout_score_pages(
             if x_right <= x_left + 160.0:
                 x_left, x_right = x_left_base, x_right_base
 
-            if not can_hide_empty:
-                delta_choices = [-1, 0, 0, 1] if (total_measures - m_cursor > bars_per_sys_default + 1) else [0]
-                bars_this_sys = min(
-                    total_measures - m_cursor,
-                    bars_per_sys_default + rng.choice(delta_choices),
-                )
-                bars_this_sys = max(1, bars_this_sys)
-                m_start = m_cursor
-                m_end = m_cursor + bars_this_sys
-                m_cursor = m_end
-
             # Enable natural short final system across non-grid modes
             if m_end >= total_measures and bars_this_sys < bars_per_sys_default:
                 if final_short_frac < 0.99:
@@ -1072,15 +1091,10 @@ def layout_score_pages(
                     eff_short = float(np.clip(prop_final * rng.uniform(0.92, 1.18), 0.42, 0.92))
                     x_right = x_left + eff_short * (x_right - x_left)
 
-            sys_parts = [p for _p_i, p in sys_part_pairs]
             # Bounded cross-system extent check for active systems > 0:
             # allows stem-tip/beam/lyric near-collisions & kiss-overlaps up to (0.35 + vcol_relax_sp)*sp,
             # or deep piercing up to pierce_sp*sp (2.0-3.0 sp) on messy/autograph profiles,
             # while enforcing hard notehead legibility floor (center-to-center >= (4.0 + min_gap_sp)*sp).
-            cur_top_ext_sp, cur_bot_ext_sp = _estimate_system_vertical_extents(
-                sys_parts, m_start, m_end, stem_length_scale=stem_scale
-            )
-            cur_top_head_sp, cur_bot_head_sp = _estimate_system_notehead_extents(sys_parts, m_start, m_end)
             if active_sys_count == 0:
                 # Push system 0 down when headers/metadata or extreme high ledger lines would collide or clip
                 min_sys0_y = cur_top_ext_sp * sp + sp * 1.2
@@ -1097,11 +1111,6 @@ def layout_score_pages(
                 prev_active = next((s for s in reversed(systems) if not s.is_blank_prerule), None)
                 if prev_active is not None and prev_active.staves:
                     prev_bot_y = prev_active.staves[-1].y_center
-                    min_legible_y = prev_bot_y + (4.0 + min_gap_sp) * sp
-                    if pierce_sp > 0.0:
-                        # Keep notehead bodies cleanly separated while letting stems/ledgers/beams/slurs pierce 2-3 sp
-                        head_floor_y = prev_bot_y + max(4.0 + min_gap_sp, prev_bot_head_sp + cur_top_head_sp + 0.85) * sp
-                        min_legible_y = max(min_legible_y, min(head_floor_y, prev_bot_y + (4.0 + min_gap_sp + 1.8) * sp))
                     if y_cursor < min_legible_y:
                         y_cursor = min_legible_y
                     elif vr_mode not in ("crushed_collision_sketch", "progressive_squeeze_panic"):
@@ -1313,7 +1322,7 @@ def layout_score_pages(
                 and m_cursor < total_measures
                 and y_cursor + blank_step_h + system_h - staff_h * 0.5 <= page_h - margin_bottom
             ):
-                _append_blank_staff()
+                _append_blank_staff(sp_sys)
             elif (
                 eff_inter_sys_blank_prob > 0.0
                 and m_cursor < total_measures
@@ -1326,12 +1335,16 @@ def layout_score_pages(
                     - (hc_bottom_reserve if hc_placed_unused == 0 else 0.0)
                     - extra_bottom_reserve
                 )
-                for _ib in range(n_inter_blank):
-                    if y_cursor + blank_step_h + system_h - staff_h * 0.5 <= bottom_lim:
-                        if not _append_blank_staff():
+                prev_bot_y = systems[-1].staves[-1].y_center if systems and systems[-1].staves else y_cursor
+                cand_blank_y = max(y_cursor, prev_bot_y + (prev_bot_ext_sp + 2.35) * sp)
+                if cand_blank_y + blank_step_h + system_h - staff_h * 0.5 <= bottom_lim:
+                    y_cursor = cand_blank_y
+                    for _ib in range(n_inter_blank):
+                        if y_cursor + blank_step_h + system_h - staff_h * 0.5 <= bottom_lim:
+                            if not _append_blank_staff(sp_sys):
+                                break
+                        else:
                             break
-                    else:
-                        break
         else:
             if use_hc_unused:
                 if hc_placed_unused < hc_target_unused:
@@ -4307,7 +4320,7 @@ def _export_training_systems(
             score,
             export_dir / f"{sys_stem}.musicxml",
             measure_range=(sys_lay.measure_start, sys_lay.measure_end),
-            max_parts=max_parts,
+            max_parts=None,
             style=style,
             part_indices=sys_part_indices,
         )
