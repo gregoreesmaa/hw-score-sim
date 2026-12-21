@@ -68,6 +68,11 @@ def _staff_line_offsets(staff_lines: int) -> Tuple[float, ...]:
     return tuple(-0.5 * (n - 1) + i for i in range(n))
 
 
+def _staff_center_step(staff_lines: int) -> int:
+    """Return the diatonic staff_step at y_center for a 1..8-line staff (0 for 1-line, 4 for 5-line)."""
+    return max(1, min(8, int(staff_lines or 5))) - 1
+
+
 def _staff_barline_span(staff_lines: int) -> Tuple[float, float]:
     """Return (top_offset_sp, bot_offset_sp) for barlines on a 1..8-line staff."""
     n = max(1, min(8, int(staff_lines)))
@@ -105,21 +110,23 @@ def _estimate_system_vertical_extents(
         return (2.8, 2.8)
     top_part = parts[0]
     bot_part = parts[-1]
-    top_ext = max(2.6, 0.5 * (max(1, min(8, int(getattr(top_part, "staff_lines", 5) or 5))) - 1) + 0.6)
-    bot_ext = max(2.6, 0.5 * (max(1, min(8, int(getattr(bot_part, "staff_lines", 5) or 5))) - 1) + 0.6)
+    top_center = _staff_center_step(getattr(top_part, "staff_lines", 5))
+    bot_center = _staff_center_step(getattr(bot_part, "staff_lines", 5))
+    top_ext = max(2.6, 0.5 * top_center + 0.6)
+    bot_ext = max(2.6, 0.5 * bot_center + 0.6)
     for m_i in range(m_start, m_end):
         if m_i < len(top_part.measures):
             for ev in top_part.measures[m_i].events:
                 if isinstance(ev, NoteEvent) and ev.staff_steps:
                     hi = max(ev.staff_steps)
-                    # Staff top line is step 8 (+2*sp above center); stems/beams add ~1.6*sp
-                    above_sp = max(2.2, (hi - 4) * 0.5 + 1.4)
+                    # Staff top line is step 2*top_center; stems/beams add ~1.4*sp
+                    above_sp = max(2.2, (hi - top_center) * 0.5 + 1.4)
                     top_ext = max(top_ext, above_sp)
         if m_i < len(bot_part.measures):
             for ev in bot_part.measures[m_i].events:
                 if isinstance(ev, NoteEvent) and ev.staff_steps:
                     lo = min(ev.staff_steps)
-                    below_sp = max(2.2, (4 - lo) * 0.5 + 1.4)
+                    below_sp = max(2.2, (bot_center - lo) * 0.5 + 1.4)
                     if ev.lyrics:
                         below_sp = max(below_sp, 3.6)
                     bot_ext = max(bot_ext, min(4.4, below_sp))
@@ -140,6 +147,8 @@ def _estimate_system_notehead_extents(
         return (2.0, 2.0)
     top_part = parts[0]
     bot_part = parts[-1]
+    top_center = _staff_center_step(getattr(top_part, "staff_lines", 5))
+    bot_center = _staff_center_step(getattr(bot_part, "staff_lines", 5))
     top_head = 2.0
     bot_head = 2.0
     for m_i in range(m_start, m_end):
@@ -147,13 +156,13 @@ def _estimate_system_notehead_extents(
             for ev in top_part.measures[m_i].events:
                 if isinstance(ev, NoteEvent) and ev.staff_steps:
                     hi = max(ev.staff_steps)
-                    above_h = max(2.0, min(3.4, (hi - 4) * 0.5 + 0.55))
+                    above_h = max(2.0, min(3.4, (hi - top_center) * 0.5 + 0.55))
                     top_head = max(top_head, above_h)
         if m_i < len(bot_part.measures):
             for ev in bot_part.measures[m_i].events:
                 if isinstance(ev, NoteEvent) and ev.staff_steps:
                     lo = min(ev.staff_steps)
-                    below_h = max(2.0, min(3.4, (4 - lo) * 0.5 + 0.55))
+                    below_h = max(2.0, min(3.4, (bot_center - lo) * 0.5 + 0.55))
                     bot_head = max(bot_head, below_h)
     return (top_head, bot_head)
 
@@ -1593,10 +1602,12 @@ def _draw_ledger_lines(
     rng: Any,
     glyph_mod: Any = None,
     skip_ledger_steps: Optional[set[int]] = None,
+    n_staff_lines: int = 5,
 ) -> None:
     if not steps:
         return
-    if not skip_ledger_steps and glyph_mod is not None and hasattr(glyph_mod, "draw_ledger_lines"):
+    center_step = _staff_center_step(n_staff_lines)
+    if center_step == 4 and not skip_ledger_steps and glyph_mod is not None and hasattr(glyph_mod, "draw_ledger_lines"):
         np_r = rng if isinstance(rng, np.random.Generator) else np.random.default_rng(int(rng.randrange(0, 2**31)))
         glyph_mod.draw_ledger_lines(
             canvas=canvas,
@@ -1624,7 +1635,7 @@ def _draw_ledger_lines(
     if glyph_mod is not None and hasattr(glyph_mod, "draw_ledger_line"):
         np_r = rng if isinstance(rng, np.random.Generator) else np.random.default_rng(int(rng.randrange(0, 2**31)))
         for ls in ledger_steps:
-            ly = y_center - (ls - 4) * (sp * 0.5)
+            ly = y_center - (ls - center_step) * (sp * 0.5)
             glyph_mod.draw_ledger_line(canvas, x, ly, sp, ink_rgb, style, np_r)
         return
 
@@ -1636,7 +1647,7 @@ def _draw_ledger_lines(
     ledger_w_scale = float(np.clip(style.get("ledger_weight_scale", 1.0) or 1.0, 0.45, 2.60))
     w_px = max(0.55, sp * 0.09 * float(style.get("stroke_scale", 1.0)) * ledger_w_scale)
     for ls in ledger_steps:
-        ly = y_center - (ls - 4) * (sp * 0.5)
+        ly = y_center - (ls - center_step) * (sp * 0.5)
         pts = np.asarray(
             [
                 [x - half_w, ly + rng.uniform(-0.5, 0.5)],
@@ -5458,6 +5469,10 @@ def render_score_handwritten(
                         if _glen >= 2:
                             for _gpos, _ei in enumerate(_bg_evs):
                                 beam_group_pos[_ei] = (_gpos, _glen)
+                    n_staff_lines_m = max(1, min(8, int(getattr(st_lay, "staff_lines", 5) or 5)))
+                    center_step_m = _staff_center_step(n_staff_lines_m)
+                    tab_line_offsets = _staff_line_offsets(n_staff_lines_m)
+                    is_tab_measure = str(meas.clef or "").upper().startswith("T-")
                     beam_group_dir: Dict[int, int] = {}
                     for ev_i, ev in enumerate(meas.events):
                         eff_bg = eff_beam_groups[ev_i]
@@ -5477,7 +5492,7 @@ def render_score_handwritten(
                             for s in ev.staff_steps
                         ]
                         avg_s = sum(steps_in_bg) / max(1, len(steps_in_bg))
-                        beam_group_dir[bg_id] = -1 if avg_s >= 4.0 else 1
+                        beam_group_dir[bg_id] = 1 if n_staff_lines_m == 1 else (-1 if avg_s >= float(center_step_m) else 1)
 
                     # Correlated 6D biomechanical pen-motor coupling (opt-in / style-driven)
                     motor_offsets_m: Optional[List[Dict[str, float]]] = None
@@ -5495,16 +5510,16 @@ def render_score_handwritten(
                                 elif _ev_m.stem_dir is not None:
                                     _sdir_m = _ev_m.stem_dir
                                 else:
-                                    _steps_m = _ev_m.staff_steps or [4]
-                                    _sdir_m = -1 if (sum(_steps_m) / len(_steps_m)) >= 4.0 else 1
+                                    _steps_m = _ev_m.staff_steps or [center_step_m]
+                                    _sdir_m = 1 if n_staff_lines_m == 1 else (-1 if (sum(_steps_m) / len(_steps_m)) >= float(center_step_m) else 1)
                                 _bcnt_m = _beam_cnt_map.get(_ev_m.duration_kind, 0) if (_eff_bg_m is not None or _ev_m.is_grace) else 0
-                                _steps_l = _ev_m.staff_steps or [4]
+                                _steps_l = _ev_m.staff_steps or [center_step_m]
                                 _avg_step_m = sum(_steps_l) / len(_steps_l)
                                 _csz_m = max(1, len(_steps_l))
                             else:
                                 _sdir_m = 1
                                 _bcnt_m = 0
-                                _avg_step_m = 4.0
+                                _avg_step_m = float(center_step_m)
                                 _csz_m = 1
                             _ms_contexts.append(
                                 {
@@ -5596,9 +5611,6 @@ def render_score_handwritten(
                     tuplet_groups: Dict[int, List[Tuple[float, float, float, int, int, Optional[int], bool]]] = {}
                     prev_note_by_voice: Dict[int, Dict[str, Any]] = {}
                     open_hopo: Dict[int, Tuple[float, float, str]] = {}
-                    n_staff_lines_m = max(1, min(8, int(getattr(st_lay, "staff_lines", 5) or 5)))
-                    tab_line_offsets = _staff_line_offsets(n_staff_lines_m)
-                    is_tab_measure = str(meas.clef or "").upper().startswith("T-")
                     n_meas_in_sys = max(1, sys_lay.measure_end - sys_lay.measure_start)
                     pitch_slop = page_pitch_slop
                     chord_stag = page_chord_stag
@@ -5681,6 +5693,35 @@ def render_score_handwritten(
 
                         _ledger_w_scale = float(np.clip(style.get("ledger_weight_scale", 1.0) or 1.0, 0.45, 2.60))
                         _merged_lw = max(0.60, sp * 0.095 * float(style.get("stroke_scale", 1.0)) * _ledger_w_scale)
+
+                        def _flush_merged_ledger_run(run_idxs: List[int], ls_step: int) -> None:
+                            if len(run_idxs) < 2 or float(np_rng.random()) >= _ledger_merge_prob:
+                                return
+                            for _ri in run_idxs:
+                                merged_ledger_skip.add((_ri, ls_step))
+                            _xa = float(ev_xs[run_idxs[0]]) - sp * 0.92
+                            _xb = float(ev_xs[run_idxs[-1]]) + sp * 0.92
+                            _xm = 0.5 * (_xa + _xb)
+                            _ya = float(y_mid(_xa)) - (ls_step - center_step_m) * (sp * 0.5)
+                            _ym = float(y_mid(_xm)) - (ls_step - center_step_m) * (sp * 0.5)
+                            _yb = float(y_mid(_xb)) - (ls_step - center_step_m) * (sp * 0.5)
+                            _pts_ml = np.array(
+                                [
+                                    [_xa, _ya + float(np_rng.uniform(-0.35, 0.35))],
+                                    [_xm, _ym + float(np_rng.uniform(-0.45, 0.45))],
+                                    [_xb, _yb + float(np_rng.uniform(-0.35, 0.35))],
+                                ],
+                                dtype=np.float64,
+                            )
+                            stroke_engine.draw_calligraphic_polyline(
+                                canvas=canvas,
+                                pts=_pts_ml,
+                                color_rgb=ink_rgb,
+                                base_width=_merged_lw,
+                                style=style,
+                                kind="ledger",
+                            )
+
                         for _ls in sorted(_all_ls):
                             _run: List[int] = []
                             for _ei_l in range(len(meas.events)):
@@ -5688,84 +5729,12 @@ def render_score_handwritten(
                                     if _run and (ev_xs[_ei_l] - ev_xs[_run[-1]]) <= sp * 2.4:
                                         _run.append(_ei_l)
                                     else:
-                                        if len(_run) >= 2 and float(np_rng.random()) < _ledger_merge_prob:
-                                            for _ri in _run:
-                                                merged_ledger_skip.add((_ri, _ls))
-                                            _xa = float(ev_xs[_run[0]]) - sp * 0.92
-                                            _xb = float(ev_xs[_run[-1]]) + sp * 0.92
-                                            _xm = 0.5 * (_xa + _xb)
-                                            _ya = float(y_mid(_xa)) - (_ls - 4) * (sp * 0.5)
-                                            _ym = float(y_mid(_xm)) - (_ls - 4) * (sp * 0.5)
-                                            _yb = float(y_mid(_xb)) - (_ls - 4) * (sp * 0.5)
-                                            _pts_ml = np.array(
-                                                [
-                                                    [_xa, _ya + float(np_rng.uniform(-0.35, 0.35))],
-                                                    [_xm, _ym + float(np_rng.uniform(-0.45, 0.45))],
-                                                    [_xb, _yb + float(np_rng.uniform(-0.35, 0.35))],
-                                                ],
-                                                dtype=np.float64,
-                                            )
-                                            stroke_engine.draw_calligraphic_polyline(
-                                                canvas=canvas,
-                                                pts=_pts_ml,
-                                                color_rgb=ink_rgb,
-                                                base_width=_merged_lw,
-                                                style=style,
-                                                kind="ledger",
-                                            )
+                                        _flush_merged_ledger_run(_run, _ls)
                                         _run = [_ei_l]
                                 else:
-                                    if len(_run) >= 2 and float(np_rng.random()) < _ledger_merge_prob:
-                                        for _ri in _run:
-                                            merged_ledger_skip.add((_ri, _ls))
-                                        _xa = float(ev_xs[_run[0]]) - sp * 0.92
-                                        _xb = float(ev_xs[_run[-1]]) + sp * 0.92
-                                        _xm = 0.5 * (_xa + _xb)
-                                        _ya = float(y_mid(_xa)) - (_ls - 4) * (sp * 0.5)
-                                        _ym = float(y_mid(_xm)) - (_ls - 4) * (sp * 0.5)
-                                        _yb = float(y_mid(_xb)) - (_ls - 4) * (sp * 0.5)
-                                        _pts_ml = np.array(
-                                            [
-                                                [_xa, _ya + float(np_rng.uniform(-0.35, 0.35))],
-                                                [_xm, _ym + float(np_rng.uniform(-0.45, 0.45))],
-                                                [_xb, _yb + float(np_rng.uniform(-0.35, 0.35))],
-                                            ],
-                                            dtype=np.float64,
-                                        )
-                                        stroke_engine.draw_calligraphic_polyline(
-                                            canvas=canvas,
-                                            pts=_pts_ml,
-                                            color_rgb=ink_rgb,
-                                            base_width=_merged_lw,
-                                            style=style,
-                                            kind="ledger",
-                                        )
+                                    _flush_merged_ledger_run(_run, _ls)
                                     _run = []
-                            if len(_run) >= 2 and float(np_rng.random()) < _ledger_merge_prob:
-                                for _ri in _run:
-                                    merged_ledger_skip.add((_ri, _ls))
-                                _xa = float(ev_xs[_run[0]]) - sp * 0.92
-                                _xb = float(ev_xs[_run[-1]]) + sp * 0.92
-                                _xm = 0.5 * (_xa + _xb)
-                                _ya = float(y_mid(_xa)) - (_ls - 4) * (sp * 0.5)
-                                _ym = float(y_mid(_xm)) - (_ls - 4) * (sp * 0.5)
-                                _yb = float(y_mid(_xb)) - (_ls - 4) * (sp * 0.5)
-                                _pts_ml = np.array(
-                                    [
-                                        [_xa, _ya + float(np_rng.uniform(-0.35, 0.35))],
-                                        [_xm, _ym + float(np_rng.uniform(-0.45, 0.45))],
-                                        [_xb, _yb + float(np_rng.uniform(-0.35, 0.35))],
-                                    ],
-                                    dtype=np.float64,
-                                )
-                                stroke_engine.draw_calligraphic_polyline(
-                                    canvas=canvas,
-                                    pts=_pts_ml,
-                                    color_rgb=ink_rgb,
-                                    base_width=_merged_lw,
-                                    style=style,
-                                    kind="ledger",
-                                )
+                            _flush_merged_ledger_run(_run, _ls)
 
                     for ev_idx, (ev, ex) in enumerate(zip(meas.events, ev_xs)):
                         motor_ev = motor_offsets_m[ev_idx] if (motor_offsets_m is not None and ev_idx < len(motor_offsets_m)) else None
@@ -5782,7 +5751,12 @@ def render_score_handwritten(
                             if len(meas.voices_present) >= 2:
                                 ry += -sp * 1.1 if (ev.voice % 2 == 1) else sp * 1.1
                             elif str(ev.duration_kind).strip().lower() in ("whole", "1", "semibreve"):
-                                ry -= sp
+                                if n_staff_lines_m in (1, 3):
+                                    ry = yc
+                                elif n_staff_lines_m in (2, 4):
+                                    ry -= 0.5 * sp
+                                else:
+                                    ry -= sp
                             elif str(ev.duration_kind).strip().lower() in ("breve", "double-whole", "double_whole"):
                                 ry -= 0.5 * sp
                             rest_style_ev = style
@@ -5883,6 +5857,7 @@ def render_score_handwritten(
                             _draw_ledger_lines(
                                 canvas, stroke_engine, ex, yc, sp, ev.staff_steps, ink_rgb, style, np_rng,
                                 glyph_mod=glyph_variants, skip_ledger_steps=_ev_skip_ls,
+                                n_staff_lines=n_staff_lines_m,
                             )
 
                         eff_bg = eff_beam_groups[ev_idx]
@@ -5894,7 +5869,7 @@ def render_score_handwritten(
                             stem_dir = ev.stem_dir
                         else:
                             avg_step = sum(ev.staff_steps) / len(ev.staff_steps)
-                            stem_dir = -1 if avg_step >= 4.0 else 1
+                            stem_dir = 1 if n_staff_lines_m == 1 else (-1 if avg_step >= float(center_step_m) else 1)
 
                         u_in_bar = float(np.clip((ex - bx0) / max(1.0, bx1 - bx0), 0.0, 1.0))
                         ev_style = _modulate_event_style(
@@ -5992,7 +5967,7 @@ def render_score_handwritten(
                                 if str_val is not None and 1 <= int(str_val) <= n_staff_lines_m:
                                     ny = float(y_fn_2(ex, tab_line_offsets[int(str_val) - 1]))
                                 else:
-                                    ny = yc - (st_step - 4) * (sp * 0.5)
+                                    ny = yc - (st_step - center_step_m) * (sp * 0.5)
                                 hx = ex
                                 ys_note.append(ny)
                                 xs_note.append(hx)
@@ -6032,7 +6007,7 @@ def render_score_handwritten(
                                 y_slop = float(np.clip((base_slop_sp + head_res_sp) * sp, -0.145 * sp, 0.145 * sp))
                             else:
                                 y_slop = float(np.clip(np_rng.normal(0.0, pitch_slop * sp), -0.145 * sp, 0.145 * sp)) if pitch_slop > 0.0 else 0.0
-                            ny = yc - (st_step - 4) * (sp * 0.5) + y_slop
+                            ny = yc - (st_step - center_step_m) * (sp * 0.5) + y_slop
                             ys_note.append(ny)
                             step_to_y[st_step] = ny
                             hx_off = (
@@ -6515,7 +6490,7 @@ def render_score_handwritten(
                                             break
                                         last_mel_x = max(last_mel_x, nx_e + sp * 0.40)
                                         # Clear downward stems of spanned notes
-                                        if nxt_ev.staff_steps and min(nxt_ev.staff_steps) >= 4:
+                                        if nxt_ev.staff_steps and n_staff_lines_m >= 2 and min(nxt_ev.staff_steps) >= center_step_m:
                                             y_ext = max(y_ext, yc + sp * 4.75 + (ext_v - 1) * sp * 1.35)
                                     if not found_stop and last_mel_x > x_ext0 + sp * 0.5:
                                         x_ext1 = last_mel_x
@@ -7036,8 +7011,9 @@ def render_score_handwritten(
                         next_step = int(nev.staff_steps[0])
                         break
                 if next_step is not None:
+                    center_step_s = _staff_center_step(getattr(st_lay, "staff_lines", 5))
                     cx_cust = min(float(page_w) - sp * 1.1, float(sys_lay.x_right) + sp * 0.65)
-                    cy_cust = float(y_mid(sys_lay.x_right)) - (next_step - 4) * (sp * 0.5)
+                    cy_cust = float(y_mid(sys_lay.x_right)) - (next_step - center_step_s) * (sp * 0.5)
                     _draw_custos(canvas, stroke_engine, cx_cust, cy_cust, sp, ink_rgb, style, np_rng)
                     layer3_counts["custodes"] += 1
 

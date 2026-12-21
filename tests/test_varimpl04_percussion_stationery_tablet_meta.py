@@ -324,3 +324,121 @@ def test_mixed_g2_slash_part_and_perc_3line_part_no_clef_bleed(tmp_path: Path) -
     assert parsed.parts[0].measures[0].key_fifths == 5
     assert [m.clef for m in parsed.parts[1].measures] == ["percussion-2", "percussion-2"]
     assert parsed.parts[1].staff_lines == 3
+
+
+def test_percussion_1line_and_multistaff_vertical_centering(tmp_path: Path, monkeypatch) -> None:
+    """1..5-line staves center notes by (n_staff_lines - 1), placing E4 ON 1-line, F4 above, D4 below."""
+    assert [renderer._staff_center_step(n) for n in range(1, 6)] == [0, 1, 2, 3, 4]
+
+    def _make_steps_xml(n_lines: int) -> str:
+        # E4 (st_step=0), F4 (st_step=+1), D4 (st_step=-1) as whole notes
+        return f"""<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list>
+    <score-part id="P1"><part-name>Perc</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions>
+        <key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>percussion</sign><line>2</line></clef>
+        <staff-details><staff-lines>{n_lines}</staff-lines></staff-details>
+      </attributes>
+      <note>
+        <unpitched><display-step>E</display-step><display-octave>4</display-octave></unpitched>
+        <duration>16</duration><voice>1</voice><type>whole</type>
+      </note>
+    </measure>
+    <measure number="2">
+      <note>
+        <unpitched><display-step>F</display-step><display-octave>4</display-octave></unpitched>
+        <duration>16</duration><voice>1</voice><type>whole</type>
+      </note>
+    </measure>
+    <measure number="3">
+      <note>
+        <unpitched><display-step>D</display-step><display-octave>4</display-octave></unpitched>
+        <duration>16</duration><voice>1</voice><type>whole</type>
+      </note>
+    </measure>
+  </part>
+</score-partwise>
+"""
+
+    base_style = modern_presets.get_modern_preset("modern_tablet_stylus", seed=7, jitter=False)
+    clean_style = dict(base_style)
+    clean_style.update(
+        {
+            "pitch_y_slop_sp": 0.0,
+            "page_slope_deg": 0.0,
+            "system_slope_deg": 0.0,
+            "staff_slope_deg": 0.0,
+            "staff_curve_px": 0.0,
+            "staff_bspline_amp_sp": 0.0,
+            "use_bspline_staff": False,
+            "stroke_jitter": 0.0,
+            "staff_contrast_mode": "normal",
+        }
+    )
+
+    recorded_pts: list[tuple[float, float]] = []
+    orig_draw_nh = glyph_variants.draw_notehead
+
+    def _spy_draw_notehead(*args, **kwargs):
+        cx_val = kwargs.get("cx") if "cx" in kwargs else args[2]
+        cy_val = kwargs.get("cy") if "cy" in kwargs else args[3]
+        recorded_pts.append((float(cx_val), float(cy_val)))
+        return orig_draw_nh(*args, **kwargs)
+
+    monkeypatch.setattr(glyph_variants, "draw_notehead", _spy_draw_notehead)
+
+    for n_lines in (1, 2, 3, 4, 5):
+        recorded_pts.clear()
+        xml_path = tmp_path / f"center_{n_lines}line.musicxml"
+        xml_path.write_text(_make_steps_xml(n_lines), encoding="utf-8")
+        out_png = tmp_path / f"center_{n_lines}line.png"
+        gt = renderer.render_score_handwritten(
+            score_path=xml_path,
+            style_name=clean_style,
+            out_png=out_png,
+            seed=100 + n_lines,
+            page_w=1200,
+            page_h=700,
+            clean_paper=True,
+        )
+        assert len(recorded_pts) == 3, f"expected 3 noteheads for {n_lines}-line, got {len(recorded_pts)}"
+        st_gt = gt["systems"][0]["staves"][0]
+        yc = float(st_gt["y_center"])
+        sp = float(st_gt["sp"])
+        center_step = n_lines - 1
+        # st_steps are [0 (E4), +1 (F4), -1 (D4)]
+        expected_offsets_sp = [-(st - center_step) * 0.5 for st in (0, 1, -1)]
+        actual_offsets_sp = [(cy - yc) / sp for _, cy in recorded_pts]
+        for act, exp in zip(actual_offsets_sp, expected_offsets_sp):
+            assert abs(act - exp) < 0.08, (
+                f"{n_lines}-line offset mismatch: actual={act:.3f} sp, expected={exp:.3f} sp"
+            )
+
+        if n_lines == 1:
+            # Verify actual rendered pixels on 1-line staff: F4 centroid above yc, D4 below yc, E4 centered on yc
+            arr = np.asarray(Image.open(out_png).convert("RGB"), dtype=np.float32) / 255.0
+            ink_mask = arr.mean(axis=2) < 0.70
+            centroids_sp = []
+            for m_i, (cx, _) in enumerate(recorded_pts):
+                x0 = max(0, int(cx - 0.8 * sp))
+                x1 = min(arr.shape[1], int(cx + 0.8 * sp))
+                y0 = max(0, int(yc - 1.4 * sp))
+                y1 = min(arr.shape[0], int(yc + 1.4 * sp))
+                band = ink_mask[y0:y1, x0:x1].copy()
+                # Mask out the horizontal single staff line band (|y - yc| <= 2 px)
+                yc_local = int(round(yc)) - y0
+                band[max(0, yc_local - 2):min(band.shape[0], yc_local + 3), :] = False
+                ys_idx, _ = np.where(band)
+                assert len(ys_idx) > 20, f"expected notehead ink in measure {m_i}"
+                centroids_sp.append((float(ys_idx.mean() + y0) - yc) / sp)
+            # E4 centered (~0), F4 above (< -0.25 sp), D4 below (> +0.25 sp)
+            assert abs(centroids_sp[0]) < 0.20, f"E4 pixel centroid off center: {centroids_sp[0]:.3f} sp"
+            assert centroids_sp[1] < -0.25, f"F4 pixel centroid not above line: {centroids_sp[1]:.3f} sp"
+            assert centroids_sp[2] > 0.25, f"D4 pixel centroid not below line: {centroids_sp[2]:.3f} sp"
