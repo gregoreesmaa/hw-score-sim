@@ -485,6 +485,7 @@ class PartData:
     staff_tunings: List[Tuple[int, str, int, int]] = field(default_factory=list)
     abbreviation: str = ""
     raw_part_name: Optional[str] = None
+    source_part_id: Optional[str] = None
 
 
 @dataclass
@@ -1189,7 +1190,7 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                     active_barline_grp = None
             elif child.tag == "score-part":
                 pid = child.attrib.get("id", "")
-                pname = (child.findtext("part-name") or pid or "Part").strip()
+                pname = (child.findtext("part-name") or "").strip() or pid.strip() or "Part"
                 pabbr = (child.findtext("part-abbreviation") or "").strip()
                 part_names[pid] = pname
                 part_abbrs[pid] = pabbr
@@ -2760,6 +2761,7 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                 staff_tunings=active_staff_tunings[s],
                 abbreviation=pabbr,
                 raw_part_name=pname,
+                source_part_id=(pid.strip() or None) if isinstance(pid, str) else None,
             )
             _resolve_part_ties_and_slurs(pd)
             parsed_parts.append(pd)
@@ -3080,10 +3082,11 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
         and (hide_empty_el.text or "").strip().lower() in ("1", "true", "yes")
     )
 
-    # Map staff id -> (part_name, short_name, default_clef, brace_group, staff_lines, drum_map)
-    staff_meta: Dict[str, Tuple[str, str, str, Optional[int], int, Dict[int, Tuple[int, Optional[str], Optional[int]]]]] = {}
+    # Map staff id -> (part_name, short_name, default_clef, brace_group, staff_lines, drum_map, source_part_id)
+    staff_meta: Dict[str, Tuple[str, str, str, Optional[int], int, Dict[int, Tuple[int, Optional[str], Optional[int]]], Optional[str]]] = {}
     brace_counter = 0
     for p_idx, part_el in enumerate(score_el.findall("Part")):
+        p_src_id = (part_el.attrib.get("id") or "").strip() or f"mscx_part_{p_idx}"
         track_name = (
             part_el.findtext("trackName")
             or part_el.findtext("Instrument/trackName")
@@ -3146,13 +3149,13 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                 def_clef = "F-4"
             else:
                 def_clef = "G-2"
-            staff_meta[sid] = (track_name, short_name, def_clef, bg, st_lines, part_drum_map)
+            staff_meta[sid] = (track_name, short_name, def_clef, bg, st_lines, part_drum_map, p_src_id)
 
     parsed_parts: List[PartData] = []
     for s_idx, staff_el in enumerate(score_el.findall("Staff")):
         sid = staff_el.attrib.get("id", str(s_idx + 1))
-        part_name, short_name, active_clef, brace_group, active_staff_lines, drum_map = staff_meta.get(
-            sid, (f"Staff {s_idx + 1}", "", "G-2", None, 5, {})
+        part_name, short_name, active_clef, brace_group, active_staff_lines, drum_map, source_part_id = staff_meta.get(
+            sid, (f"Staff {s_idx + 1}", "", "G-2", None, 5, {}, None)
         )
         active_key = 0
         active_ts = (4, 4)
@@ -3754,6 +3757,7 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
             staff_lines=active_staff_lines,
             abbreviation=short_name,
             raw_part_name=part_name,
+            source_part_id=source_part_id,
         )
         _resolve_part_ties_and_slurs(pd)
         parsed_parts.append(pd)
@@ -4274,26 +4278,30 @@ def export_score_to_musicxml(
     else:
         parts_to_export = score.parts[:max_parts] if max_parts is not None else list(score.parts)
 
-    # Re-merge contiguous same-brace_group PartData staves with identical raw_part_name
-    # (e.g. Piano RH/LH) back into a single multi-staff <part><staves>N</staves>.
+    # Re-merge contiguous same-brace_group PartData staves by (source_part_id, brace_group)
+    # (e.g. Piano RH/LH) back into a single multi-staff <part><staves>N</staves>,
+    # falling back to (brace_group, raw_part_name) only when source_part_id is None.
     exported_part_groups: List[List[PartData]] = []
     for part in parts_to_export:
         bg = getattr(part, "brace_group", None)
+        src_pid = getattr(part, "source_part_id", None)
         rname = getattr(part, "raw_part_name", None)
-        if (
-            exported_part_groups
-            and bg is not None
-            and rname is not None
-            and str(rname).strip() != ""
-        ):
+        if exported_part_groups and bg is not None:
             prev_grp = exported_part_groups[-1]
             prev_p = prev_grp[-1]
-            if (
-                getattr(prev_p, "brace_group", None) == bg
-                and getattr(prev_p, "raw_part_name", None) == rname
-            ):
-                prev_grp.append(part)
-                continue
+            if getattr(prev_p, "brace_group", None) == bg:
+                prev_src_pid = getattr(prev_p, "source_part_id", None)
+                if src_pid is not None or prev_src_pid is not None:
+                    if src_pid is not None and prev_src_pid is not None and src_pid == prev_src_pid:
+                        prev_grp.append(part)
+                        continue
+                elif (
+                    rname is not None
+                    and str(rname).strip() != ""
+                    and getattr(prev_p, "raw_part_name", None) == rname
+                ):
+                    prev_grp.append(part)
+                    continue
         exported_part_groups.append([part])
 
     rep_parts = [grp[0] for grp in exported_part_groups]
@@ -4415,6 +4423,16 @@ def export_score_to_musicxml(
                 meas_slices.append(ms)
 
         n_meas = len(meas_slices[0]) if meas_slices else 0
+        max_voice_in_part = max(
+            (
+                int(getattr(ev, "voice", 1) or 1)
+                for ms_s in meas_slices
+                for md in ms_s
+                for ev in md.events
+            ),
+            default=1,
+        )
+        voice_stride = max(4, max_voice_in_part)
 
         # Precompute per-staff direction and note-level spanner maps
         span_dirs_by_staff_rel_m: List[Dict[int, List[Tuple[int, int, str, Any, str]]]] = []
@@ -4954,6 +4972,28 @@ def export_score_to_musicxml(
                             _emit_direction_el(m_el, d_kind, d_payload, d_pl, staff_num=staff_attr)
                         dir_cursor += 1
 
+                def _flush_remaining_dirs_exact(cur_pos_div: int) -> None:
+                    if dir_cursor >= len(meas_dirs):
+                        return
+                    pos_div = cur_pos_div
+                    while dir_cursor < len(meas_dirs):
+                        target_div = max(0, meas_dirs[dir_cursor][0])
+                        if target_div < pos_div:
+                            bk_d = ET.SubElement(m_el, "backup")
+                            ET.SubElement(bk_d, "duration").text = str(pos_div - target_div)
+                            pos_div = target_div
+                        elif target_div > pos_div:
+                            fw_d = ET.SubElement(m_el, "forward")
+                            ET.SubElement(fw_d, "duration").text = str(target_div - pos_div)
+                            pos_div = target_div
+                        _flush_dirs_up_to(target_div)
+                    if pos_div < cur_pos_div:
+                        fw_rest = ET.SubElement(m_el, "forward")
+                        ET.SubElement(fw_rest, "duration").text = str(cur_pos_div - pos_div)
+                    elif pos_div > cur_pos_div:
+                        bk_rest = ET.SubElement(m_el, "backup")
+                        ET.SubElement(bk_rest, "duration").text = str(pos_div - cur_pos_div)
+
                 # Empty measures must still carry a full-measure rest so downstream converters
                 # preserve every barline 1:1 with the rendered system.
                 full_meas_div = max(1, int(round(meas.time_sig[0] * (4.0 / max(1, meas.time_sig[1])) * divisions)))
@@ -4963,17 +5003,17 @@ def export_score_to_musicxml(
                     r_el = ET.SubElement(n_el, "rest")
                     r_el.set("measure", "yes")
                     ET.SubElement(n_el, "duration").text = str(full_meas_div)
-                    ET.SubElement(n_el, "voice").text = str(1 + si * 4)
+                    ET.SubElement(n_el, "voice").text = str(1 + si * voice_stride)
                     if staff_attr is not None:
                         ET.SubElement(n_el, "staff").text = str(staff_attr)
-                    _flush_dirs_up_to(10**9)
+                    _flush_remaining_dirs_exact(full_meas_div)
                     prev_staff_end_div = full_meas_div
                 else:
                     # Group events by voice and track exact divisions cursor for clean <backup>/<forward>
                     voices = sorted({getattr(e, "voice", 1) for e in meas.events}) or [1]
                     prev_cursor_div = 0
                     for v_pos, v in enumerate(voices):
-                        v_out = v + si * 4
+                        v_out = v + si * voice_stride
                         v_evs = [
                             (ev_idx, e)
                             for ev_idx, e in enumerate(meas.events)
@@ -5197,7 +5237,7 @@ def export_score_to_musicxml(
                                 if not ev.is_grace:
                                     cursor_div += dur_div
                         if v_pos == 0:
-                            _flush_dirs_up_to(10**9)
+                            _flush_remaining_dirs_exact(cursor_div)
                         prev_cursor_div = cursor_div
                     prev_staff_end_div = prev_cursor_div
 

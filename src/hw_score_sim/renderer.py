@@ -431,13 +431,24 @@ def _part_has_active_content(part: Any, m_start: int, m_end: int) -> bool:
         pm = part.measures[m_i]
         if int(getattr(pm, "measure_repeat", 0) or 0) > 0:
             return True
+        if (
+            getattr(pm, "dynamics", None)
+            or getattr(pm, "rehearsals", None)
+            or getattr(pm, "tempos", None)
+            or getattr(pm, "harmonies", None)
+            or getattr(pm, "fermatas", None)
+        ):
+            return True
         if pm.multi_bar_rest > 1:
             continue
         for ev in pm.events:
             if isinstance(ev, NoteEvent):
                 return True
-            if isinstance(ev, RestEvent) and not ev.is_measure_rest and str(ev.duration_kind).lower() != "whole":
-                return True
+            if isinstance(ev, RestEvent):
+                if "fermata" in (getattr(ev, "articulations", ()) or ()):
+                    return True
+                if not ev.is_measure_rest and str(ev.duration_kind).lower() != "whole":
+                    return True
     return False
 
 
@@ -580,7 +591,20 @@ def layout_score_pages(
     style = style or {}
     rng = rng or random.Random(42)
 
-    parts = score.parts[:max_parts]
+    parts = list(score.parts[:max_parts])
+    if 0 < max_parts < len(score.parts) and parts:
+        cut_bg = getattr(score.parts[max_parts], "brace_group", None)
+        if cut_bg is not None and getattr(parts[-1], "brace_group", None) == cut_bg:
+            trimmed = list(parts)
+            while trimmed and getattr(trimmed[-1], "brace_group", None) == cut_bg:
+                trimmed.pop()
+            if trimmed:
+                parts = trimmed
+            else:
+                ext_idx = max_parts
+                while ext_idx < len(score.parts) and getattr(score.parts[ext_idx], "brace_group", None) == cut_bg:
+                    parts.append(score.parts[ext_idx])
+                    ext_idx += 1
     n_staves = max(1, len(parts))
     total_measures = score.num_measures
     hide_empty_staves = bool(getattr(score, "hide_empty_staves", False) or style.get("hide_empty_staves", False))
@@ -970,32 +994,74 @@ def layout_score_pages(
     if n_staves >= 25 and y_cursor + system_h - staff_h * 0.5 > page_h - margin_bottom - (hc_bottom_reserve if hc_placed_unused == 0 else 0.0) - extra_bottom_reserve:
         hc_bottom_reserve = 0.0
         extra_bottom_reserve = 0.0
-    while y_cursor + system_h - staff_h * 0.5 <= page_h - margin_bottom - (hc_bottom_reserve if hc_placed_unused == 0 else 0.0) - extra_bottom_reserve:
-        prog = sys_idx / float(max(1, est_systems - 1))
-        drift = skew_drift_px * (prog - 0.5)
-        indent = print_w * first_indent_frac if active_sys_count == 0 else 0.0
-        # Smooth AR(1) random-walk margin wander across all layout modes
-        left_walk = float(np.clip(0.62 * left_walk + rng.uniform(-0.65 * wander_amp_l, 0.65 * wander_amp_l), -wander_amp_l, wander_amp_l))
-        right_walk = float(np.clip(0.62 * right_walk + rng.uniform(-0.65 * wander_amp_r, 0.65 * wander_amp_r), -wander_amp_r, wander_amp_r))
-        right_pull = print_w * rng.uniform(0.0, rag_jitter_frac) if rag_jitter_frac > 0.0 else 0.0
-        x_left = float(np.clip(x_left_base + indent + drift + left_walk, safe_left_min, x_right_base - 180.0))
-        if active_sys_count == 0 and max_pn_len > 0 and not is_dense_archival and not is_dense_landscape:
-            req_pn_left = page_w * min(0.16, 0.058 + 0.0042 * min(24, max_pn_len))
-            x_left = max(x_left, min(req_pn_left, x_right_base - 180.0))
-        x_right = float(np.clip(x_right_base + drift - right_pull + right_walk, x_left + 160.0, safe_right_max))
-        if x_right <= x_left + 160.0:
-            x_left, x_right = x_left_base, x_right_base
+    while True:
+        bottom_lim = (
+            page_h
+            - margin_bottom
+            - (hc_bottom_reserve if hc_placed_unused == 0 else 0.0)
+            - extra_bottom_reserve
+        )
+        can_hide_empty = hide_empty_staves and active_sys_count >= 1 and len(parts) >= 2 and m_cursor < total_measures
+        if not can_hide_empty and y_cursor + system_h - staff_h * 0.5 > bottom_lim:
+            break
 
         if m_cursor < total_measures:
-            delta_choices = [-1, 0, 0, 1] if (total_measures - m_cursor > bars_per_sys_default + 1) else [0]
-            bars_this_sys = min(
-                total_measures - m_cursor,
-                bars_per_sys_default + rng.choice(delta_choices),
-            )
-            bars_this_sys = max(1, bars_this_sys)
-            m_start = m_cursor
-            m_end = m_cursor + bars_this_sys
-            m_cursor = m_end
+            if can_hide_empty:
+                delta_choices = [-1, 0, 0, 1] if (total_measures - m_cursor > bars_per_sys_default + 1) else [0]
+                bars_this_sys = min(
+                    total_measures - m_cursor,
+                    bars_per_sys_default + rng.choice(delta_choices),
+                )
+                bars_this_sys = max(1, bars_this_sys)
+                m_start = m_cursor
+                m_end = m_cursor + bars_this_sys
+                sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
+                active_brace_groups = {
+                    p.brace_group
+                    for _p_i, p in sys_part_pairs
+                    if p.brace_group is not None and _part_has_active_content(p, m_start, m_end)
+                }
+                active_pairs = [
+                    (p_i, p)
+                    for p_i, p in sys_part_pairs
+                    if _part_has_active_content(p, m_start, m_end)
+                    or (p.brace_group is not None and p.brace_group in active_brace_groups)
+                ]
+                if active_pairs:
+                    sys_part_pairs = active_pairs
+                sys_h_here = len(sys_part_pairs) * staff_h + max(0, len(sys_part_pairs) - 1) * intra_gap
+                if y_cursor + sys_h_here - staff_h * 0.5 > bottom_lim:
+                    break
+                m_cursor = m_end
+            else:
+                sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
+                sys_h_here = system_h
+
+            prog = sys_idx / float(max(1, est_systems - 1))
+            drift = skew_drift_px * (prog - 0.5)
+            indent = print_w * first_indent_frac if active_sys_count == 0 else 0.0
+            # Smooth AR(1) random-walk margin wander across all layout modes
+            left_walk = float(np.clip(0.62 * left_walk + rng.uniform(-0.65 * wander_amp_l, 0.65 * wander_amp_l), -wander_amp_l, wander_amp_l))
+            right_walk = float(np.clip(0.62 * right_walk + rng.uniform(-0.65 * wander_amp_r, 0.65 * wander_amp_r), -wander_amp_r, wander_amp_r))
+            right_pull = print_w * rng.uniform(0.0, rag_jitter_frac) if rag_jitter_frac > 0.0 else 0.0
+            x_left = float(np.clip(x_left_base + indent + drift + left_walk, safe_left_min, x_right_base - 180.0))
+            if active_sys_count == 0 and max_pn_len > 0 and not is_dense_archival and not is_dense_landscape:
+                req_pn_left = page_w * min(0.16, 0.058 + 0.0042 * min(24, max_pn_len))
+                x_left = max(x_left, min(req_pn_left, x_right_base - 180.0))
+            x_right = float(np.clip(x_right_base + drift - right_pull + right_walk, x_left + 160.0, safe_right_max))
+            if x_right <= x_left + 160.0:
+                x_left, x_right = x_left_base, x_right_base
+
+            if not can_hide_empty:
+                delta_choices = [-1, 0, 0, 1] if (total_measures - m_cursor > bars_per_sys_default + 1) else [0]
+                bars_this_sys = min(
+                    total_measures - m_cursor,
+                    bars_per_sys_default + rng.choice(delta_choices),
+                )
+                bars_this_sys = max(1, bars_this_sys)
+                m_start = m_cursor
+                m_end = m_cursor + bars_this_sys
+                m_cursor = m_end
 
             # Enable natural short final system across non-grid modes
             if m_end >= total_measures and bars_this_sys < bars_per_sys_default:
@@ -1006,14 +1072,15 @@ def layout_score_pages(
                     eff_short = float(np.clip(prop_final * rng.uniform(0.92, 1.18), 0.42, 0.92))
                     x_right = x_left + eff_short * (x_right - x_left)
 
+            sys_parts = [p for _p_i, p in sys_part_pairs]
             # Bounded cross-system extent check for active systems > 0:
             # allows stem-tip/beam/lyric near-collisions & kiss-overlaps up to (0.35 + vcol_relax_sp)*sp,
             # or deep piercing up to pierce_sp*sp (2.0-3.0 sp) on messy/autograph profiles,
             # while enforcing hard notehead legibility floor (center-to-center >= (4.0 + min_gap_sp)*sp).
             cur_top_ext_sp, cur_bot_ext_sp = _estimate_system_vertical_extents(
-                parts, m_start, m_end, stem_length_scale=stem_scale
+                sys_parts, m_start, m_end, stem_length_scale=stem_scale
             )
-            cur_top_head_sp, cur_bot_head_sp = _estimate_system_notehead_extents(parts, m_start, m_end)
+            cur_top_head_sp, cur_bot_head_sp = _estimate_system_notehead_extents(sys_parts, m_start, m_end)
             if active_sys_count == 0:
                 # Push system 0 down when headers/metadata or extreme high ledger lines would collide or clip
                 min_sys0_y = cur_top_ext_sp * sp + sp * 1.2
@@ -1023,7 +1090,7 @@ def layout_score_pages(
                     )
                     if hdr_bot_y > 0.0:
                         min_sys0_y = max(min_sys0_y, hdr_bot_y + (cur_top_ext_sp + 2.2) * sp)
-                max_sys0_y = max(y_cursor, page_h - margin_bottom - system_h + staff_h * 0.5)
+                max_sys0_y = max(y_cursor, page_h - margin_bottom - sys_h_here + staff_h * 0.5)
                 if y_cursor < min_sys0_y:
                     y_cursor = min(min_sys0_y, max_sys0_y)
             if active_sys_count > 0 and systems:
@@ -1044,7 +1111,7 @@ def layout_score_pages(
                         if overlap_px > max_kiss_px:
                             has_text_ext = (pierce_sp <= 1e-4) and (prev_bot_ext_sp > 4.45 or cur_top_ext_sp > 3.55)
                             nudge = (overlap_px - max_kiss_px) if has_text_ext else min(overlap_px - max_kiss_px, 0.85 * sp)
-                            if y_cursor + nudge + system_h - staff_h * 0.5 <= page_h - margin_bottom:
+                            if y_cursor + nudge + sys_h_here - staff_h * 0.5 <= page_h - margin_bottom:
                                 y_cursor += nudge
 
             # System-level right-margin measure cramming envelope (0.0-0.45)
@@ -1066,7 +1133,7 @@ def layout_score_pages(
                 has_time_sig = (m_i == 0)
                 has_left_barline = False
 
-                for p in parts:
+                for p in sys_parts:
                     if m_i < len(p.measures):
                         has_any_part = True
                         pm = p.measures[m_i]
@@ -1173,22 +1240,6 @@ def layout_score_pages(
             else:
                 bow_lim = float(np.clip(bow_cfg_abs * 0.55, 0.6, 3.2)) if bow_cfg_abs > 1e-4 else 0.0
                 sys_bow_px = float(np.clip(rng.uniform(-bow_lim, bow_lim), -3.2, 3.2)) if bow_lim > 1e-4 else 0.0
-
-            sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
-            if hide_empty_staves and active_sys_count >= 1 and len(parts) >= 2:
-                active_brace_groups = {
-                    p.brace_group
-                    for _p_i, p in sys_part_pairs
-                    if p.brace_group is not None and _part_has_active_content(p, m_start, m_end)
-                }
-                active_pairs = [
-                    (p_i, p)
-                    for p_i, p in sys_part_pairs
-                    if _part_has_active_content(p, m_start, m_end)
-                    or (p.brace_group is not None and p.brace_group in active_brace_groups)
-                ]
-                if active_pairs:
-                    sys_part_pairs = active_pairs
 
             staves: List[StaffLayout] = []
             sp_drift_per_sys = float(np.clip(style.get("sp_drift_per_system", 0.0) or 0.0, -0.08, 0.08))
