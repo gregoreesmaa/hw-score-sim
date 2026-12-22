@@ -2210,7 +2210,7 @@ def draw_volta_variant(
     if draw_left_hook:
         draw_calligraphic_polyline(canvas, np.array([[x0, y_top], [x0 - dx_hk + hk_jit, y_top + hh]], dtype=np.float64), color_rgb, w, style, kind="volta")
         text_fn(label, x0 + sp * 0.45, y_top + sp * 0.85 + lbl_dy, sp * 0.82)
-    if draw_right_hook or arch == "closed_box_both_hooks":
+    if draw_right_hook:
         draw_calligraphic_polyline(canvas, np.array([[x1, y_r], [x1 + dx_hk - hk_jit, y_r + hh]], dtype=np.float64), color_rgb, w, style, kind="volta")
 
 

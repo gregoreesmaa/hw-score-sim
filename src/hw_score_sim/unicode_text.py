@@ -50,7 +50,7 @@ def detect_script(ch: str) -> str:
         return "latin"
     # Musical chord/text symbols handled natively in Latin/chord runs (checked BEFORE
     # Greek 0x0370..0x03FF so U+0394 'Δ' in "CΔ7" is not dead code or fragmented).
-    if ch in ("Δ", "∆", "♭", "♯", "♮", "°", "ø", "©"):
+    if ch in ("Δ", "∆", "♭", "♯", "♮", "°", "ø", "Ø", "©"):
         return "latin"
     cp = ord(ch)
     if cp < 0x0250:
@@ -2083,7 +2083,7 @@ def _render_symbol_fallback_mask_hi(
         cx, cy = w * 0.45, baseline - cap_h * 0.72
         draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=255, width=max(1, sw - 1))
         adv = float(char_px_hi) * 0.40
-    elif ch == "ø":
+    elif ch in ("ø", "Ø"):
         rx, ry = cap_h * 0.24, cap_h * 0.26
         cx, cy = w * 0.48, baseline - ry
         draw.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], outline=255, width=sw)

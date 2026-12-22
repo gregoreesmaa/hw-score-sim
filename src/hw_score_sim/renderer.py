@@ -2545,9 +2545,17 @@ _STROKE_FONT: Dict[str, List[List[Tuple[float, float]]]] = {
           [(0.16, -0.66), (0.08, -0.56), (0.16, -0.46), (0.24, -0.56), (0.16, -0.66)],
           [(0.42, -0.20), (0.34, -0.10), (0.42, 0.00), (0.50, -0.10), (0.42, -0.20)]],
     "Δ": [[(0.06, 0.00), (0.30, -0.64), (0.54, 0.00), (0.06, 0.00)]],
+    "∆": [[(0.06, 0.00), (0.30, -0.64), (0.54, 0.00), (0.06, 0.00)]],
     "ø": [[(0.28, -0.48), (0.08, -0.28), (0.28, -0.06), (0.48, -0.28), (0.28, -0.48)],
           [(0.06, 0.02), (0.52, -0.56)]],
+    "Ø": [[(0.28, -0.56), (0.06, -0.28), (0.28, 0.00), (0.50, -0.28), (0.28, -0.56)],
+          [(0.04, 0.04), (0.52, -0.62)]],
     "°": [[(0.26, -0.66), (0.12, -0.52), (0.26, -0.38), (0.40, -0.52), (0.26, -0.66)]],
+    "♯": [[(0.16, -0.68), (0.14, 0.02)], [(0.42, -0.72), (0.40, -0.02)],
+          [(0.04, -0.46), (0.54, -0.52)], [(0.04, -0.22), (0.54, -0.28)]],
+    "♭": [[(0.16, -0.78), (0.14, 0.02)], [(0.15, -0.32), (0.44, -0.36), (0.48, -0.14), (0.30, 0.02), (0.14, -0.02)]],
+    "♮": [[(0.18, -0.76), (0.16, -0.16)], [(0.44, -0.50), (0.42, 0.14)],
+          [(0.16, -0.48), (0.44, -0.54)], [(0.16, -0.18), (0.44, -0.24)]],
 }
 
 # Combining diacritic mark strokes (Unicode Mn codepoints -> normalized glyph strokes)
@@ -3244,8 +3252,8 @@ def _draw_handwritten_text(
 
 
 _METRONOME_RE = re.compile(
-    r"(?:(?<!\w)([bwhqestx])(\.?)|([𝅜𝅝𝅗𝅥♩𝅘𝅥♪𝅘𝅥𝅮𝅘𝅥𝅯𝅘𝅥𝅰𝅘𝅥𝅱])(\.?))(?!\w)\s*=\s*"
-    r"(?:(\d+(?:\s*[-–]\s*\d+)?)|(?:(?<!\w)([bwhqestx])(\.?)|([𝅜𝅝𝅗𝅥♩𝅘𝅥♪𝅘𝅥𝅮𝅘𝅥𝅯𝅘𝅥𝅰𝅘𝅥𝅱])(\.?))(?!\w))"
+    r"(?:(?<!\w)([bwhqestx])(\.?)|(\U0001d157\U0001d165|\U0001d158\U0001d165\U0001d16e|\U0001d158\U0001d165\U0001d16f|\U0001d158\U0001d165|[𝅜𝅝𝅗𝅥♩𝅘𝅥♪𝅘𝅥𝅮𝅘𝅥𝅯𝅘𝅥𝅰𝅘𝅥𝅱])(\.?))(?!\w)\s*=\s*"
+    r"(?:((?:(?:ca\.?|c\.?|circa)\s*)?\d+(?:\s*[-–—]\s*\d+)?)|(?:(?<!\w)([bwhqestx])(\.?)|(\U0001d157\U0001d165|\U0001d158\U0001d165\U0001d16e|\U0001d158\U0001d165\U0001d16f|\U0001d158\U0001d165|[𝅜𝅝𝅗𝅥♩𝅘𝅥♪𝅘𝅥𝅮𝅘𝅥𝅯𝅘𝅥𝅰𝅘𝅥𝅱])(\.?))(?!\w))"
 )
 
 _METRONOME_SYM_SPEC: Dict[str, Tuple[str, bool, int]] = {
@@ -3255,14 +3263,18 @@ _METRONOME_SYM_SPEC: Dict[str, Tuple[str, bool, int]] = {
     "𝅝": ("whole", False, 0),
     "h": ("half", True, 0),
     "𝅗𝅥": ("half", True, 0),
+    "\U0001d157\U0001d165": ("half", True, 0),
     "q": ("filled", True, 0),
     "♩": ("filled", True, 0),
     "𝅘𝅥": ("filled", True, 0),
+    "\U0001d158\U0001d165": ("filled", True, 0),
     "e": ("filled", True, 1),
     "♪": ("filled", True, 1),
     "𝅘𝅥𝅮": ("filled", True, 1),
+    "\U0001d158\U0001d165\U0001d16e": ("filled", True, 1),
     "s": ("filled", True, 2),
     "𝅘𝅥𝅯": ("filled", True, 2),
+    "\U0001d158\U0001d165\U0001d16f": ("filled", True, 2),
     "t": ("filled", True, 3),
     "𝅘𝅥𝅰": ("filled", True, 3),
     "x": ("filled", True, 4),
@@ -3511,7 +3523,7 @@ def _split_chord_superscript(disp_text: str) -> Tuple[str, str, str]:
     main = disp_text[:slash_idx] if slash_idx >= 0 else disp_text
     bass = disp_text[slash_idx:] if slash_idx >= 0 else ""
     # Preserve `6/9` as part of main superscript if slash isn't a bass note
-    if bass and not re.match(r"^/[A-Ga-g][#b♯♭]?$", bass):
+    if bass and not re.match(r"^/[A-Ga-g][#b♯♭♮]{0,2}$", bass):
         main = disp_text
         bass = ""
     m = re.match(
@@ -6349,7 +6361,10 @@ def render_score_handwritten(
                     if (
                         m_idx == vb.end_measure
                         and not vb.closed_right
-                        and str(style.get("l3_script_style") or "").strip().lower() == "jazz_copyist"
+                        and (
+                            str(style.get("l3_script_style") or "").strip().lower() in ("jazz_copyist", "all_caps_copyist")
+                            or str(style.get("volta_archetype") or "").strip().lower() == "angled_hook_jazz"
+                        )
                     ):
                         # Real Book open-right volta roofs frequently end at 55-90% of bar width
                         vx1 = vx0 + max(sp * 4.0, (vx1 - vx0) * float(np_rng.uniform(0.55, 0.92)))

@@ -996,12 +996,17 @@ _METRONOME_UNIT_TO_SYM: Dict[str, str] = {
 }
 
 _TEMPO_WORDS_RE = re.compile(
-    r"^\s*(?:a\s+tempo|tempo(?:\s+(?:i+|primo|giusto|comodo|rubato|ordinario))?|"
+    r"^\s*(?:\(\s*)?(?:a\s+tempo|in\s+tempo|alla\s+breve|"
+    r"tempo(?:\s+(?:i+|primo|di\s+marcia|giusto|comodo|rubato|ordinario))?|"
     r"allegro|allegretto|andante|andantino|adagio|adagietto|largo|larghetto|lento|"
-    r"presto|prestissimo|vivace|moderato|grave|maestoso|agitato|animato|"
-    r"molto\s+(?:allegro|adagio|andante)|rit\.?|ritard\.?(?:ando)?|rall\.?(?:entando)?|"
-    r"accel\.?(?:erando)?|stringendo|allargando|slentando|meno\s+mosso|pi[uù]\s+mosso|"
-    r"ca\.\s*\d+|\d+\s*bpm)\b",
+    r"presto|prestissimo|vivace|vivo|moderato|grave|maestoso|agitato|animato|"
+    r"molto\s+(?:allegro|adagio|andante|tranquillo)|"
+    r"rit\.?|ritard\.?(?:ando)?|rall\.?(?:entando)?|accel\.?(?:erando)?|"
+    r"stringendo|allargando|slentando|meno\s+mosso|pi[uù]\s+mosso|rubato|"
+    r"med\.?\s*(?:jazz|swing)|medium\s+(?:swing|jazz)|(?:slow|fast|bright)\s+(?:jazz|swing|ballad|bossa)|"
+    r"swing|jazz|ballad|bossa|latin|waltz|funk|rock|shuffle|march|"
+    r"langsam|m[äa]ssig|m[äa]ßig|bewegt|ruhig|lent|"
+    r"ca\.?\s*\d+|\d+\s*bpm)\b",
     re.IGNORECASE,
 )
 
@@ -1847,7 +1852,7 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                         "none": "N.C.",
                     }
                     parsed_degrees: List[Tuple[str, int, str]] = []
-                    if k_name == "none" and not r_step:
+                    if k_name == "none" or k_text_attr.upper() in ("N.C.", "NC", "NO CHORD"):
                         chord_str = k_text_attr or "N.C."
                         b_step, b_alt = "", 0
                     else:
@@ -1866,11 +1871,18 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                                 parsed_degrees.append((d_val, d_alt, d_type))
                                 da = "#" * d_alt if d_alt > 0 else ("b" * abs(d_alt) if d_alt < 0 else "")
                                 if d_type == "subtract":
-                                    deg_parts.append(f"(no{d_val})")
+                                    deg_tok = f"(no{d_val})"
+                                    if f"no{d_val}" in kind_sym:
+                                        continue
                                 elif d_type == "add" and d_alt == 0:
-                                    deg_parts.append(f"add{d_val}")
+                                    deg_tok = f"add{d_val}"
+                                    if f"add{d_val}" in kind_sym or (d_val == "9" and "6/9" in kind_sym):
+                                        continue
                                 else:
-                                    deg_parts.append(f"{da}{d_val}")
+                                    deg_tok = f"{da}{d_val}"
+                                    if deg_tok in kind_sym or (k_text_attr and "alt" in kind_sym.lower()):
+                                        continue
+                                deg_parts.append(deg_tok)
                         b_el = child.find("bass")
                         b_step = (b_el.findtext("bass-step") or "").strip().upper() if b_el is not None else ""
                         b_alt_txt = (b_el.findtext("bass-alter") or "0").strip() if b_el is not None else "0"
@@ -3844,9 +3856,9 @@ _ARTICULATION_TO_MXML: Dict[str, str] = {
 }
 
 _METRONOME_EXPORT_RE = re.compile(
-    r"(?:(?<!\w)([bwhqestx])(\.{0,2})(?!\w)|([𝅜𝅝𝅗𝅥♩𝅘𝅥♪𝅘𝅥𝅮𝅘𝅥𝅯𝅘𝅥𝅰𝅘𝅥𝅱])(\.{0,2}))"
+    r"(?:(?<!\w)([bwhqestx])(\.{0,2})(?!\w)|(\U0001d157\U0001d165|\U0001d158\U0001d165\U0001d16e|\U0001d158\U0001d165\U0001d16f|\U0001d158\U0001d165|[𝅜𝅝𝅗𝅥♩𝅘𝅥♪𝅘𝅥𝅮𝅘𝅥𝅯𝅘𝅥𝅰𝅘𝅥𝅱])(\.{0,2}))"
     r"\s*=\s*"
-    r"(?:(\d+(?:\s*[-–]\s*\d+)?)|(?:(?<!\w)([bwhqestx])(\.{0,2})(?!\w)|([𝅜𝅝𝅗𝅥♩𝅘𝅥♪𝅘𝅥𝅮𝅘𝅥𝅯𝅘𝅥𝅰𝅘𝅥𝅱])(\.{0,2})))"
+    r"(?:((?:(?:ca\.?|c\.?|circa)\s*)?\d+(?:\s*[-–—]\s*\d+)?)|(?:(?<!\w)([bwhqestx])(\.{0,2})(?!\w)|(\U0001d157\U0001d165|\U0001d158\U0001d165\U0001d16e|\U0001d158\U0001d165\U0001d16f|\U0001d158\U0001d165|[𝅜𝅝𝅗𝅥♩𝅘𝅥♪𝅘𝅥𝅮𝅘𝅥𝅯𝅘𝅥𝅰𝅘𝅥𝅱])(\.{0,2})))"
 )
 
 _METRONOME_SYM_TO_UNIT: Dict[str, str] = {
@@ -3856,14 +3868,18 @@ _METRONOME_SYM_TO_UNIT: Dict[str, str] = {
     "𝅝": "whole",
     "h": "half",
     "𝅗𝅥": "half",
+    "\U0001d157\U0001d165": "half",
     "q": "quarter",
     "♩": "quarter",
     "𝅘𝅥": "quarter",
+    "\U0001d158\U0001d165": "quarter",
     "e": "eighth",
     "♪": "eighth",
     "𝅘𝅥𝅮": "eighth",
+    "\U0001d158\U0001d165\U0001d16e": "eighth",
     "s": "16th",
     "𝅘𝅥𝅯": "16th",
+    "\U0001d158\U0001d165\U0001d16f": "16th",
     "t": "32nd",
     "𝅘𝅥𝅰": "32nd",
     "x": "64th",
