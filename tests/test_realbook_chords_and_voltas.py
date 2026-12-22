@@ -222,3 +222,137 @@ def test_v5_chords_metronomes_tempos_and_voltas_across_fonts(tmp_path):
     # Right edge below roof (x near 180, y in [30, 34]) must remain pure white when draw_right_hook=False
     right_strip = c_open.buf[28:35, 176:185]
     assert float(right_strip.min()) > 0.98, "Open-ended volta drew a spurious right hook"
+
+
+
+def test_conductor_25_to_52_staff_min_sp_floor_6_5():
+    from hw_score_sim import musescore_compat
+
+    assert renderer.MIN_STAFF_SPACE_RAW_PX == 6.5
+
+    ms = [
+        musescore_compat.MeasureData(
+            number=1,
+            events=[musescore_compat.NoteEvent([4], [None], "whole", beat_offset=0.0, voice=1)],
+        )
+    ]
+    for n_parts in (25, 32, 52):
+        parts = [musescore_compat.PartData(name=f"P{i+1}", staff_index=i, measures=list(ms)) for i in range(n_parts)]
+        score = musescore_compat.ParsedScore(title=f"Orch{n_parts}", source_path="<mem>", parts=parts)
+        for style_kw in (
+            {},
+            {"dense_archival": True, "render_score_metadata": False},
+            {"dense_landscape": True, "render_score_metadata": False},
+        ):
+            systems = renderer.layout_score_pages(score, page_w=1650, page_h=2200, style=style_kw)
+            active = [s for s in systems if not s.is_blank_prerule]
+            assert active
+            for st in active[0].staves:
+                assert st.sp >= 6.5, f"n_parts={n_parts} style={style_kw} shrunk sp={st.sp} < 6.5"
+
+
+def test_min_staff_space_6_5_enforced_across_dense_archival_landscape_and_drift():
+    from hw_score_sim import musescore_compat
+
+    ms = [
+        musescore_compat.MeasureData(
+            number=m,
+            events=[musescore_compat.NoteEvent([4], [None], "whole", beat_offset=0.0, voice=1)],
+        )
+        for m in range(1, 25)
+    ]
+    for n_parts in (4, 12, 20):
+        parts = [musescore_compat.PartData(name=f"P{i+1}", staff_index=i, measures=list(ms)) for i in range(n_parts)]
+        score = musescore_compat.ParsedScore(title=f"Dense{n_parts}", source_path="<mem>", parts=parts)
+        for style_kw in (
+            {"dense_landscape": True, "target_staves_per_page": 24, "sp_drift_per_system": -0.08, "sp_jitter_frac": 0.12, "render_score_metadata": False},
+            {"dense_archival": True, "dense_archival_fill_page": True, "target_staves_per_page": 24, "sp_drift_per_system": -0.08, "sp_jitter_frac": 0.12, "render_score_metadata": False},
+        ):
+            systems = renderer.layout_score_pages(score, page_w=1024, page_h=1024, style=style_kw)
+            active = [s for s in systems if not s.is_blank_prerule]
+            assert active
+            for sys_lay in active:
+                for st in sys_lay.staves:
+                    assert st.sp >= 6.5, f"n_parts={n_parts} style={style_kw} shrunk sp={st.sp} < 6.5"
+
+
+def test_sp_floor_1024_preserved_for_le19_staves_and_6_5_for_20plus():
+    from hw_score_sim import musescore_compat
+
+    ms = [
+        musescore_compat.MeasureData(
+            number=m,
+            events=[musescore_compat.NoteEvent([4], [None], "whole", beat_offset=0.0, voice=1)],
+        )
+        for m in range(1, 9)
+    ]
+    # n_staves <= 19 on 2480x1754 preserves sp * (1024 / 2480) >= 4.5 (sp >= 10.898)
+    for n_parts in (4, 12, 19):
+        parts = [musescore_compat.PartData(name=f"P{i+1}", staff_index=i, measures=list(ms)) for i in range(n_parts)]
+        score = musescore_compat.ParsedScore(title=f"HighRes{n_parts}", source_path="<mem>", parts=parts)
+        for style_kw in (
+            {"dense_landscape": True, "target_staves_per_page": 24, "sp_drift_per_system": -0.08, "render_score_metadata": False},
+            {"dense_archival": True, "target_staves_per_page": 24, "sp_drift_per_system": -0.08, "render_score_metadata": False},
+        ):
+            systems = renderer.layout_score_pages(score, page_w=2480, page_h=1754, style=style_kw)
+            active = [s for s in systems if not s.is_blank_prerule]
+            assert active
+            for sys_lay in active:
+                for st in sys_lay.staves:
+                    sp_1024 = st.sp * (1024.0 / 2480.0)
+                    assert sp_1024 >= 4.5 - 1e-6, f"n_parts={n_parts} style={style_kw} sp@1024={sp_1024:.3f} < 4.5"
+
+    # n_staves >= 20 keeps >= 6.5 raw floor (Gear-2 high-res crop)
+    parts24 = [musescore_compat.PartData(name=f"P{i+1}", staff_index=i, measures=list(ms)) for i in range(24)]
+    score24 = musescore_compat.ParsedScore(title="Gear2_24", source_path="<mem>", parts=parts24)
+    sys24 = renderer.layout_score_pages(
+        score24,
+        page_w=2480,
+        page_h=1754,
+        style={"dense_landscape": True, "target_staves_per_page": 24, "render_score_metadata": False},
+    )
+    active24 = [s for s in sys24 if not s.is_blank_prerule]
+    assert active24
+    for st in active24[0].staves:
+        assert st.sp >= 6.5
+
+
+def test_round5_conductor_width_cap_2480_17plus_and_squeeze_floor():
+    from hw_score_sim import musescore_compat
+
+    assert renderer.MAX_WIDTH_PX == 2480
+
+    # 17..24 staves on short landscape canvas get scaled by resolve_conductor_page_size, capped <= 2480
+    w24, h24 = renderer.resolve_conductor_page_size(24, 1754, 1240)
+    assert h24 > 1240
+    assert w24 <= 2480
+
+    # 52 staves on 2480x1800 wide canvas stay <= 2480 width
+    w52, h52 = renderer.resolve_conductor_page_size(52, 2480, 1800)
+    assert w52 <= 2480
+    assert h52 >= 2900
+
+    # progressive_squeeze_panic respects sp_floor = 4.5 * max(w, h) / 1024 on wide landscape pages
+    ms = [
+        musescore_compat.MeasureData(
+            number=m,
+            events=[musescore_compat.NoteEvent([4], [None], "quarter", beat_offset=0.0, voice=1)],
+        )
+        for m in range(1, 25)
+    ]
+    score = musescore_compat.ParsedScore(
+        title="Squeeze1",
+        source_path="<mem>",
+        parts=[musescore_compat.PartData(name="P1", staff_index=0, measures=ms)],
+    )
+    systems = renderer.layout_score_pages(
+        score,
+        page_w=2480,
+        page_h=1400,
+        style={"vertical_rhythm_mode": "progressive_squeeze_panic", "render_score_metadata": False},
+    )
+    active = [s for s in systems if not s.is_blank_prerule]
+    assert active
+    exp_floor = 4.5 * 2480.0 / 1024.0
+    for st in active[0].staves:
+        assert st.sp >= exp_floor - 1e-6

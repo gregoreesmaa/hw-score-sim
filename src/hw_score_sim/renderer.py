@@ -567,6 +567,10 @@ def _extract_score_metadata(score: ParsedScore) -> Dict[str, Any]:
     }
 
 
+MIN_STAFF_SPACE_RAW_PX: float = 6.5
+MAX_WIDTH_PX: int = 2480
+
+
 def resolve_conductor_page_size(
     n_parts: int,
     page_w: int,
@@ -574,19 +578,20 @@ def resolve_conductor_page_size(
     *,
     min_sp: float = 6.8,
 ) -> Tuple[int, int]:
-    """Return safe conductor-score ``(page_w, page_h)`` so 25-52 part systems never overlap or clip."""
+    """Return safe conductor-score ``(page_w, page_h)`` so 17-52 part systems never overlap or clip."""
     n_p = max(1, int(n_parts))
     pw = max(64, int(page_w))
     ph = max(64, int(page_h))
-    if n_p <= 24:
+    if n_p <= 16:
         return pw, ph
-    eff_min_sp = max(4.0, float(min_sp))
+    pw = min(MAX_WIDTH_PX, pw)
+    eff_min_sp = max(MIN_STAFF_SPACE_RAW_PX, float(min_sp))
     req_sys_h = n_p * 4.0 * eff_min_sp + max(0, n_p - 1) * 2.7 * eff_min_sp
     req_page_h = int(math.ceil(req_sys_h / 0.80))
     if ph >= req_page_h:
         return pw, ph
     scale = float(req_page_h) / float(ph)
-    new_w = max(pw, min(3840, int(round(pw * scale))))
+    new_w = min(MAX_WIDTH_PX, max(pw, int(round(pw * scale))))
     return new_w, req_page_h
 
 
@@ -769,7 +774,7 @@ def layout_score_pages(
     elif vr_mode == "progressive_squeeze_panic":
         # Pack 7-12 systems/page smoothly with monotonic top-to-bottom squeeze
         if n_staves == 1 and total_measures >= 20:
-            sp = min(sp, max(8.0, float(page_h) / 145.0))
+            sp = min(sp, max(sp_floor, float(page_h) / 145.0))
             staff_h = 4.0 * sp
         squeeze_base = rng.uniform(4.2, 5.8) if n_staves == 1 else rng.uniform(4.4, 6.0)
         inter_system_gap = max(min_gap_sp * sp, squeeze_base * sp * min(1.10, inter_gap_mult))
@@ -800,6 +805,11 @@ def layout_score_pages(
 
     zero_inter_gap = bool(style.get("zero_inter_system_gap", False))
     avail_h = max(120.0, float(page_h) - margin_top - margin_bottom)
+    sp_floor_1024 = (
+        max(MIN_STAFF_SPACE_RAW_PX, 4.5 * float(max(page_w, page_h)) / 1024.0)
+        if n_staves <= 19
+        else float(MIN_STAFF_SPACE_RAW_PX)
+    )
 
     if is_dense_landscape or zero_inter_gap:
         # Uniform pre-ruled archival grid (e.g. 12 staves on landscape quartet sheet):
@@ -808,7 +818,8 @@ def layout_score_pages(
         target_staves = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), max(24, min(52, n_staves))))
         staff_step = avail_h / float(target_staves)
         sp_div_dl = 8.8 if n_staves >= 8 else 8.0
-        sp = float(np.clip(staff_step / sp_div_dl, 5.5, 18.0))
+        sp_dl_floor = sp_floor_1024
+        sp = float(np.clip(staff_step / sp_div_dl, sp_dl_floor, 18.0))
         staff_h = 4.0 * sp
         uniform_gap = max(min_gap_sp * sp, staff_step - staff_h)
         intra_gap = uniform_gap if n_staves > 1 else 0.0
@@ -822,7 +833,11 @@ def layout_score_pages(
         staff_step = avail_h / float(target_staves)
         sp_div = float(np.clip(style.get("dense_archival_sp_divisor", 9.6), 4.8, 12.5))
         scale_1024 = float(max(page_w, page_h)) / 1024.0
-        sp_floor = max(4.6, 4.6 * scale_1024) if bool(style.get("dense_archival_fill_page", False)) else max(5.0, 4.8 * scale_1024)
+        sp_floor = (
+            max(MIN_STAFF_SPACE_RAW_PX, 4.6 * scale_1024)
+            if bool(style.get("dense_archival_fill_page", False))
+            else max(MIN_STAFF_SPACE_RAW_PX, 4.8 * scale_1024)
+        )
         sp_ceil_1024 = float(np.clip(style.get("dense_archival_sp_ceil_1024", 13.5), 6.0, 16.0))
         sp_ceil = min(32.0, max(sp_ceil_1024, sp_ceil_1024 * scale_1024))
         sp = float(np.clip(staff_step / sp_div, sp_floor, sp_ceil))
@@ -844,18 +859,21 @@ def layout_score_pages(
         if system_h > avail_h * 0.94:
             shrink = (avail_h * 0.94) / max(1.0, system_h)
             if n_staves >= 25:
-                fit_sp = (avail_h * 0.94) / max(1.0, 4.0 * n_staves + 2.2 * max(0, n_staves - 1))
-                sp = max(min(5.2, fit_sp), sp * shrink)
+                sp = max(sp_floor_1024, sp * shrink)
                 staff_h = 4.0 * sp
-                gap_cap = max(2.2 * sp, (avail_h * 0.94 - n_staves * staff_h) / max(1, n_staves - 1))
+                gap_cap = max(0.8 * sp, (avail_h * 0.94 - n_staves * staff_h) / max(1, n_staves - 1))
                 intra_gap = min(gap_cap, max(2.2 * sp, intra_gap * shrink))
                 inter_system_gap = max(3.0 * sp, inter_system_gap * shrink)
             else:
-                sp = max(5.2 if n_staves >= 13 else 7.0, sp * shrink)
+                sp = max(sp_floor_1024 if n_staves >= 13 else max(7.0, sp_floor_1024), sp * shrink)
                 staff_h = 4.0 * sp
                 intra_gap = max(2.6 * sp if n_staves >= 13 else 3.6 * sp, intra_gap * shrink)
                 inter_system_gap = max(3.5 * sp if n_staves >= 13 else 4.5 * sp, inter_system_gap * shrink)
             system_h = n_staves * staff_h + (n_staves - 1) * intra_gap
+    if n_staves >= 13 and sp < sp_floor_1024:
+        sp = float(sp_floor_1024)
+        staff_h = 4.0 * sp
+        system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
 
     is_hist_clean = bool(style.get("historical_clean", False))
     if is_dense_landscape:
@@ -1240,7 +1258,7 @@ def layout_score_pages(
 
             staves: List[StaffLayout] = []
             sp_drift_per_sys = float(np.clip(style.get("sp_drift_per_system", 0.0) or 0.0, -0.08, 0.08))
-            sp_nyquist_floor = max(4.6, min(float(sp), 8.2))
+            sp_nyquist_floor = max(sp_floor_1024, min(float(sp), max(8.2, sp_floor_1024)))
             sp_sys = float(np.clip(sp * (1.0 + sp_drift_per_sys * active_sys_count), sp_nyquist_floor, 30.0))
             for local_s_i, (orig_p_i, p) in enumerate(sys_part_pairs):
                 yc = y_cursor + local_s_i * (staff_h + intra_gap)
