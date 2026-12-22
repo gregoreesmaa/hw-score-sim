@@ -5063,6 +5063,7 @@ def render_score_handwritten(
     real_paper_bank: Optional[Union[str, Path, Sequence[Any], bool]] = None,
     real_paper_prob: float = 1.0,
     inter_system_blank_prob: float = 0.0,
+    is_continuation_page: bool = False,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -5380,9 +5381,13 @@ def render_score_handwritten(
         or raw_style.get("omit_continuation_clefs_keys", False)
         or style.get("omit_continuation_clefs_keys", False)
     )
+    eff_is_continuation_page = bool(
+        is_continuation_page
+        or raw_style.get("is_continuation_page", False)
+        or style.get("is_continuation_page", False)
+    )
     if eff_omit_cont_clefs_keys:
         eff_omit_cont_prob = 1.0
-        omit_cont_header_active = True
     else:
         if omit_cont_header_prob is not None:
             eff_omit_cont_prob = float(np.clip(omit_cont_header_prob, 0.0, 1.0))
@@ -5390,10 +5395,7 @@ def render_score_handwritten(
             eff_omit_cont_prob = float(
                 np.clip(style.get("omit_cont_header_prob", 0.0), 0.0, 1.0)
             )
-        omit_cont_header_active = bool(
-            eff_omit_cont_prob > 0.0
-            and float(np.random.default_rng(int(seed) ^ 0x4F6D6974).random()) < eff_omit_cont_prob
-        )
+    any_cont_header_omitted: bool = bool(eff_omit_cont_clefs_keys or eff_is_continuation_page)
     sys0_part_header: Dict[int, Tuple[str, int]] = {}
     part_in_hyphen: Dict[int, Dict[int, bool]] = {}
     active_sys_idx = 0
@@ -5970,6 +5972,32 @@ def render_score_handwritten(
             else:
                 bar_styles_sys.append(style)
 
+        # Per-system stochastic continuation header omission (50% both, 25% clef-only, 25% key-only)
+        # Never omits on system 0 unless is_continuation_page=True (standalone Page 2+ benchmark mode).
+        if cur_active_sys_idx == 0:
+            sys_omit_clef = eff_is_continuation_page
+            sys_omit_key = eff_is_continuation_page
+            sys_omit_time = eff_is_continuation_page
+        elif eff_omit_cont_clefs_keys:
+            sys_omit_clef = True
+            sys_omit_key = True
+            sys_omit_time = False
+        elif eff_omit_cont_prob > 0.0:
+            _sys_omit_rng = np.random.default_rng([int(seed) & 0xFFFFFFFF, int(cur_active_sys_idx), 0x4F6D6974])
+            if float(_sys_omit_rng.random()) < eff_omit_cont_prob:
+                _u_omit_mode = float(_sys_omit_rng.random())
+                if _u_omit_mode < 0.50:
+                    sys_omit_clef, sys_omit_key = True, True
+                elif _u_omit_mode < 0.75:
+                    sys_omit_clef, sys_omit_key = True, False
+                else:
+                    sys_omit_clef, sys_omit_key = False, True
+            else:
+                sys_omit_clef, sys_omit_key = False, False
+            sys_omit_time = False
+        else:
+            sys_omit_clef, sys_omit_key, sys_omit_time = False, False, False
+
         # Correlated system-level beat grid across all staves in multi-staff systems
         system_beat_to_x_map: Dict[int, Callable[[float], float]] = {}
         if n_sys_staves >= 2:
@@ -5988,20 +6016,30 @@ def render_score_handwritten(
                     if mm.left_barline == "repeat_left":
                         hdr_w += 1.1 * sp_sys
                     sys0_h = sys0_part_header.get(st_lay_m.part_index)
-                    omit_h = (
-                        omit_cont_header_active
-                        and cur_active_sys_idx >= 1
-                        and rel_m == 0
-                        and not mm.clef_change
-                        and not mm.key_change
-                        and sys0_h is not None
-                        and (mm.clef, int(mm.key_fifths)) == sys0_h
-                    )
-                    if (rel_m == 0 or mm.clef_change) and not omit_h and str(getattr(mm, "start_clef", None) or mm.clef).strip().lower() not in ("none", "clef-none"):
+                    if rel_m == 0:
+                        if cur_active_sys_idx == 0:
+                            omit_clef_m = bool(sys_omit_clef and not mm.clef_change)
+                            omit_key_m = bool(sys_omit_key and not mm.key_change)
+                            omit_time_m = bool(sys_omit_time and not mm.time_change)
+                        else:
+                            _can_omit_m = (
+                                not mm.clef_change
+                                and not mm.key_change
+                                and sys0_h is not None
+                                and (mm.clef, int(mm.key_fifths)) == sys0_h
+                            )
+                            omit_clef_m = bool(sys_omit_clef and _can_omit_m)
+                            omit_key_m = bool(sys_omit_key and _can_omit_m)
+                            omit_time_m = False
+                    else:
+                        omit_clef_m = False
+                        omit_key_m = False
+                        omit_time_m = False
+                    if (rel_m == 0 or mm.clef_change) and not omit_clef_m and str(getattr(mm, "start_clef", None) or mm.clef).strip().lower() not in ("none", "clef-none"):
                         hdr_w += clef_adv_sp_base * sp_sys
-                    if (rel_m == 0 or mm.key_change) and mm.key_fifths != 0 and not omit_h:
+                    if (rel_m == 0 or mm.key_change) and mm.key_fifths != 0 and not omit_key_m:
                         hdr_w += (abs(int(mm.key_fifths)) * 0.85 + key_post_sp_base) * sp_sys
-                    if m_idx == 0 or mm.time_change:
+                    if (m_idx == 0 or mm.time_change) and not omit_time_m:
                         hdr_w += time_adv_sp_base * sp_sys
                     max_hdr_w = max(max_hdr_w, hdr_w)
                     if mm.multi_bar_rest <= 1:
@@ -6213,21 +6251,33 @@ def render_score_handwritten(
                 cursor_x = bx0 + sp * left_pad_sp
 
                 sys0_hdr = sys0_part_header.get(st_lay.part_index)
-                omit_cont_header_here = (
-                    omit_cont_header_active
-                    and cur_active_sys_idx >= 1
-                    and rel_m == 0
-                    and not meas.clef_change
-                    and not meas.key_change
-                    and sys0_hdr is not None
-                    and (meas.clef, int(meas.key_fifths)) == sys0_hdr
-                )
+                if rel_m == 0:
+                    if cur_active_sys_idx == 0:
+                        omit_clef_here = bool(sys_omit_clef and not meas.clef_change)
+                        omit_key_here = bool(sys_omit_key and not meas.key_change)
+                        omit_time_here = bool(sys_omit_time and not meas.time_change)
+                    else:
+                        _can_omit_cont_here = (
+                            not meas.clef_change
+                            and not meas.key_change
+                            and sys0_hdr is not None
+                            and (meas.clef, int(meas.key_fifths)) == sys0_hdr
+                        )
+                        omit_clef_here = bool(sys_omit_clef and _can_omit_cont_here)
+                        omit_key_here = bool(sys_omit_key and _can_omit_cont_here)
+                        omit_time_here = False
+                        if omit_clef_here or omit_key_here:
+                            any_cont_header_omitted = True
+                else:
+                    omit_clef_here = False
+                    omit_key_here = False
+                    omit_time_here = False
 
                 bar_clef_here = getattr(meas, "start_clef", None) or meas.clef
                 is_clef_none_here = str(bar_clef_here).strip().lower() in ("none", "clef-none")
                 drew_hdr_here = False
                 # Clef at start of system or on clef change
-                if (rel_m == 0 or meas.clef_change) and not omit_cont_header_here and not is_clef_none_here and not is_staff_hidden_m:
+                if (rel_m == 0 or meas.clef_change) and not omit_clef_here and not is_clef_none_here and not is_staff_hidden_m:
                     clef_x = cursor_x + sp * (clef_adv_sp * 0.36)
                     clef_style_ev = style
                     if (
@@ -6254,7 +6304,7 @@ def render_score_handwritten(
                     drew_hdr_here = True
 
                 # Key signature at start of system or on key change
-                if (rel_m == 0 or meas.key_change) and meas.key_fifths != 0 and not omit_cont_header_here and not is_staff_hidden_m:
+                if (rel_m == 0 or meas.key_change) and meas.key_fifths != 0 and not omit_key_here and not is_staff_hidden_m:
                     end_x = glyph_variants.draw_key_sig(
                         canvas=canvas,
                         x_start=cursor_x,
@@ -6270,7 +6320,7 @@ def render_score_handwritten(
                     drew_hdr_here = True
 
                 # Time signature on measure 0 or on time change
-                if (m_idx == 0 or meas.time_change) and not is_staff_hidden_m:
+                if (m_idx == 0 or meas.time_change) and not omit_time_here and not is_staff_hidden_m:
                     eff_ts_sym = expressive_glyphs.resolve_time_sig_symbol(
                         meas.time_sig[0],
                         meas.time_sig[1],
@@ -9702,8 +9752,9 @@ def render_score_handwritten(
         "n_blank_prerule_staves": sum(len(s.staves) for s in systems if s.is_blank_prerule),
         "verso_bleed_alpha": verso_bleed_val,
         "omit_cont_header_prob": float(eff_omit_cont_prob),
-        "omit_cont_header": bool(omit_cont_header_active),
+        "omit_cont_header": bool(any_cont_header_omitted),
         "omit_continuation_clefs_keys": bool(eff_omit_cont_clefs_keys),
+        "is_continuation_page": bool(eff_is_continuation_page),
         "l3_script_style": l3_script_style_val,
         "layer3_counts": layer3_counts,
         "style_metadata": style_metadata,

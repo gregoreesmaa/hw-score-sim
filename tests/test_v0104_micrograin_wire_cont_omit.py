@@ -157,3 +157,105 @@ def test_v0104_omit_continuation_clefs_keys_opt_in_and_invariant(tmp_path: Path)
     assert len(sample.musicxml_systems) >= 2
     assert "<fifths>2</fifths>" in sample.musicxml_systems[1]
     assert "<sign>G</sign>" in sample.musicxml_systems[1]
+
+
+def test_per_system_stochastic_omit_and_is_continuation_page(tmp_path: Path) -> None:
+    """omit_cont_header_prob draws per-system both/clef-only/key-only on sys>=1; is_continuation_page skips sys0 header."""
+    xml_path = tmp_path / "cont_mixed.musicxml"
+    xml_path.write_text(_make_multi_system_xml(24), encoding="utf-8")
+
+    # 1. Verify per-system stochastic omission (50% both, 25% clef-only, 25% key-only) across seeds on sys 1
+    out_base = tmp_path / "base.png"
+    gt_base = renderer.render_score_handwritten(
+        xml_path, "mozart_flowing_cursive", out_base, seed=700, clean_paper=True, omit_cont_header_prob=0.0
+    )
+    arr_base = np.asarray(Image.open(out_base).convert("RGB"))
+    active_base = [s for s in gt_base["systems"] if not s.get("is_blank_prerule", False)]
+    assert len(active_base) >= 3
+
+    sys1 = active_base[1]
+    st0 = sys1["staves"][0]
+    sp = float(st0["sp"])
+    y_c = float(st0["y_center"])
+    x_l = float(st0["x_left"])
+    y0 = max(0, int(round(y_c - 3.5 * sp)))
+    y1 = min(arr_base.shape[0], int(round(y_c + 3.5 * sp)))
+    cx0 = max(0, int(round(x_l + 0.3 * sp)))
+    cx1 = min(arr_base.shape[1], int(round(x_l + 2.2 * sp)))
+    kx0 = min(arr_base.shape[1] - 1, int(round(x_l + 2.7 * sp)))
+    kx1 = min(arr_base.shape[1], int(round(x_l + 4.8 * sp)))
+
+    base_clef_ink = int((arr_base[y0:y1, cx0:cx1].mean(axis=2) < 180).sum())
+
+    modes_seen = {"both": 0, "clef_only": 0, "key_only": 0}
+    for s_idx in range(20):
+        out_p = tmp_path / f"mix_{s_idx}.png"
+        renderer.render_score_handwritten(
+            xml_path,
+            "mozart_flowing_cursive",
+            out_p,
+            seed=700 + s_idx,
+            clean_paper=True,
+            omit_cont_header_prob=1.0,
+        )
+        # Compare against same-seed baseline
+        out_b = tmp_path / f"base_{s_idx}.png"
+        gt_b = renderer.render_score_handwritten(
+            xml_path,
+            "mozart_flowing_cursive",
+            out_b,
+            seed=700 + s_idx,
+            clean_paper=True,
+            omit_cont_header_prob=0.0,
+        )
+        arr_o = np.asarray(Image.open(out_p).convert("RGB"))
+        arr_b = np.asarray(Image.open(out_b).convert("RGB"))
+        st_b = [s for s in gt_b["systems"] if not s.get("is_blank_prerule", False)][1]["staves"][0]
+        sp_b = float(st_b["sp"])
+        yc_b = float(st_b["y_center"])
+        xl_b = float(st_b["x_left"])
+        yb0, yb1 = max(0, int(round(yc_b - 3.5 * sp_b))), min(arr_b.shape[0], int(round(yc_b + 3.5 * sp_b)))
+        c_o = int((arr_o[yb0:yb1, int(round(xl_b + 0.3 * sp_b)) : int(round(xl_b + 2.2 * sp_b))].mean(axis=2) < 180).sum())
+        c_b = int((arr_b[yb0:yb1, int(round(xl_b + 0.3 * sp_b)) : int(round(xl_b + 2.2 * sp_b))].mean(axis=2) < 180).sum())
+        k_o = int((arr_o[yb0:yb1, int(round(xl_b + 2.7 * sp_b)) : int(round(xl_b + 4.8 * sp_b))].mean(axis=2) < 180).sum())
+        k_b = int((arr_b[yb0:yb1, int(round(xl_b + 2.7 * sp_b)) : int(round(xl_b + 4.8 * sp_b))].mean(axis=2) < 180).sum())
+        clef_omitted = c_o < (c_b - 15)
+        # Note: when clef is omitted, key shifts left, so compare total clef+key region ink!
+        tot_o = int((arr_o[yb0:yb1, int(round(xl_b + 0.3 * sp_b)) : int(round(xl_b + 4.8 * sp_b))].mean(axis=2) < 180).sum())
+        tot_b = int((arr_b[yb0:yb1, int(round(xl_b + 0.3 * sp_b)) : int(round(xl_b + 4.8 * sp_b))].mean(axis=2) < 180).sum())
+        if clef_omitted:
+            if tot_o < (c_b * 0.5 + tot_b * 0.35):
+                modes_seen["both"] += 1
+            else:
+                modes_seen["clef_only"] += 1
+        elif k_o < (k_b - 10):
+            modes_seen["key_only"] += 1
+
+    assert modes_seen["both"] >= 4
+    assert modes_seen["clef_only"] >= 1
+    assert modes_seen["key_only"] >= 1
+    assert sum(modes_seen.values()) == 20
+
+    # 2. Verify is_continuation_page=True omits opening clef/key/time-sig on sys 0 while preserving GT
+    out_cont = tmp_path / "cont_page2.png"
+    gt_cont = renderer.render_score_handwritten(
+        xml_path,
+        "mozart_flowing_cursive",
+        out_cont,
+        seed=700,
+        clean_paper=True,
+        is_continuation_page=True,
+    )
+    assert gt_cont["is_continuation_page"] is True
+    assert gt_cont["omit_cont_header"] is True
+    arr_cont = np.asarray(Image.open(out_cont).convert("RGB"))
+    st0_sys0 = active_base[0]["staves"][0]
+    sp0 = float(st0_sys0["sp"])
+    yc0 = float(st0_sys0["y_center"])
+    xl0 = float(st0_sys0["x_left"])
+    y0_0 = max(0, int(round(yc0 - 3.5 * sp0)))
+    y1_0 = min(arr_base.shape[0], int(round(yc0 + 3.5 * sp0)))
+    hdr_ink_base = int((arr_base[y0_0:y1_0, int(round(xl0 + 0.3 * sp0)) : int(round(xl0 + 3.0 * sp0))].mean(axis=2) < 180).sum())
+    hdr_ink_cont = int((arr_cont[y0_0:y1_0, int(round(xl0 + 0.3 * sp0)) : int(round(xl0 + 3.0 * sp0))].mean(axis=2) < 180).sum())
+    assert hdr_ink_cont < hdr_ink_base - 40
+    assert base_clef_ink > 20
