@@ -2722,6 +2722,17 @@ def resolve_page_and_expressive_profile(
     lws_raw = st.get("ledger_weight_scale", resolved.get("ledger_weight_scale", 1.0))
     resolved["ledger_weight_scale"] = round(float(np.clip(float(lws_raw if lws_raw is not None else 1.0), 0.45, 2.60)), 4)
 
+    # Wire era-coherent simile_unmarked_tuplet_prob so historical 18c/19c manuscripts
+    # (e.g. Schubert D.810) actively render unmarked simile triplets when not explicitly set.
+    if st.get("simile_unmarked_tuplet_prob") is None and resolved.get("simile_unmarked_tuplet_prob") is None:
+        _era_tuplet = str(resolved.get("era") or classify_era(st) or "").lower()
+        if any(k in _era_tuplet for k in ("18c", "19c", "baroque", "classical", "romantic")):
+            resolved["simile_unmarked_tuplet_prob"] = 0.30
+        elif "20c" in _era_tuplet:
+            resolved["simile_unmarked_tuplet_prob"] = 0.15
+        else:
+            resolved["simile_unmarked_tuplet_prob"] = 0.05
+
     # Zero-label Sim2Real calibrated preset overlay (strictly preserving >= 25% raw broad-prior anchors)
     if st.get("_calibration_mode") in ("raw_broad_prior", "calibrated"):
         resolved["_calibration_mode"] = str(st["_calibration_mode"])

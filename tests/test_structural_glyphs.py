@@ -40,10 +40,10 @@ def _l1_diff(a: np.ndarray, b: np.ndarray) -> float:
 class TestStructuralGlyphs(unittest.TestCase):
     def test_registry_counts_and_uniqueness(self) -> None:
         self.assertEqual(len(sg.CLEF_ARCHETYPES), 21)
-        self.assertEqual(len(sg.KEYSIG_ARCHETYPES), 18)
+        self.assertEqual(len(sg.KEYSIG_ARCHETYPES), 20)
         self.assertEqual(len(sg.BARLINE_ARCHETYPES), 18)
         self.assertEqual(len(set(sg.CLEF_ARCHETYPES)), 21)
-        self.assertEqual(len(set(sg.KEYSIG_ARCHETYPES)), 18)
+        self.assertEqual(len(set(sg.KEYSIG_ARCHETYPES)), 20)
         self.assertEqual(len(set(sg.BARLINE_ARCHETYPES)), 18)
 
     def test_resolve_structural_archetypes_explicit_and_deterministic(self) -> None:
@@ -327,6 +327,44 @@ class TestStructuralGlyphs(unittest.TestCase):
         self.assertEqual(c4, "jazz_realbook_bold")
         self.assertEqual(k4, "jazz_heavy_marker_acc")
         self.assertEqual(b4, "heavy_thick_marker")
+
+class TestBalancedKeysigSampling(unittest.TestCase):
+    def test_fifths_weights_cover_range_and_boost_flats(self) -> None:
+        w = sg.keysig_fifths_weights()
+        self.assertEqual(sorted(w), list(range(-7, 8)))
+        self.assertAlmostEqual(sum(w.values()), 1.0, places=9)
+        base = w[0]
+        self.assertGreater(w[-1], base)
+        for f in (-5, -6, -7):
+            self.assertGreater(w[f], base)
+        for f in (-4, -3, -2, 1, 2, 3, 4, 5, 6, 7):
+            self.assertAlmostEqual(w[f], base)
+
+    def test_sample_key_fifths_balanced_and_deterministic(self) -> None:
+        rng = np.random.default_rng(123)
+        draws = [sg.sample_key_fifths(rng) for _ in range(6000)]
+        self.assertEqual(set(draws), set(range(-7, 8)))
+        w = sg.keysig_fifths_weights()
+        for f in range(-7, 8):
+            self.assertAlmostEqual(draws.count(f) / len(draws), w[f], delta=0.03)
+        rng2 = np.random.default_rng(123)
+        self.assertEqual(draws[:50], [sg.sample_key_fifths(rng2) for _ in range(50)])
+
+    def test_hard_negative_archetypes_registered_render_and_route(self) -> None:
+        for a in sg.KEYSIG_HARD_NEGATIVE_ARCHETYPES:
+            self.assertIn(a, sg.KEYSIG_ARCHETYPES)
+        rng = np.random.default_rng(5)
+        flats = [sg.sample_keysig_archetype_for_fifths(-5, rng, 1.0) for _ in range(5)]
+        sharps = [sg.sample_keysig_archetype_for_fifths(5, rng, 1.0) for _ in range(5)]
+        self.assertEqual(set(flats), {"flat_sharp_lookalike_hardneg"})
+        self.assertEqual(set(sharps), {"sharp_flat_lookalike_hardneg"})
+        self.assertNotIn(
+            sg.sample_keysig_archetype_for_fifths(0, rng, 1.0), sg.KEYSIG_HARD_NEGATIVE_ARCHETYPES
+        )
+        for _ in range(50):
+            self.assertNotIn(
+                sg.sample_keysig_archetype_for_fifths(3, rng, 0.0), sg.KEYSIG_HARD_NEGATIVE_ARCHETYPES
+            )
 
 
 if __name__ == "__main__":

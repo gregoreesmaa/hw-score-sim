@@ -77,6 +77,9 @@ KEYSIG_ARCHETYPES: Tuple[str, ...] = (
     "jazz_heavy_marker_acc",
     "hairline_needle_acc",
     "jagged_zigzag_acc",
+    # Flat/sharp hard-negative archetypes (confusable shapes for 1-flat / >=5-flat keys)
+    "flat_sharp_lookalike_hardneg",
+    "sharp_flat_lookalike_hardneg",
 )
 
 BARLINE_ARCHETYPES: Tuple[str, ...] = (
@@ -1523,6 +1526,12 @@ def _keysig_params(archetype: str, style: dict) -> Tuple[dict, dict]:
         local["stroke_opacity"] = min(float(local.get("stroke_opacity", 0.92)), 0.78)
     elif archetype == "jagged_zigzag_acc":
         cfg.update(sx=1.06, sy=1.04, slant=4.0, w_mult=1.06, spacing_sp=1.02, jagged=True)
+    elif archetype == "flat_sharp_lookalike_hardneg":
+        # Flats written narrow, steeply slanted and pointed so they read like sharps.
+        cfg.update(sx=0.74, sy=1.22, slant=16.0, w_mult=0.98, spacing_sp=0.70, pointed=True)
+    elif archetype == "sharp_flat_lookalike_hardneg":
+        # Sharps with tiny crossbars, upright and compact so they read like flats.
+        cfg.update(sx=0.80, sy=1.10, slant=-4.0, w_mult=1.12, spacing_sp=0.84, crossbar_mult=0.55, open_loop=True)
     return local, cfg
 
 
@@ -2490,3 +2499,44 @@ def draw_barline_variant(
         winged_p = float(np.clip(local_style.get("winged_repeat_prob", 0.0) or 0.0, 0.0, 1.0))
         if winged_p > 0.0 and float(rng.random()) < winged_p:
             _draw_repeat_barline_wings(canvas, x, y_top, y_bot, sp, thick_w, kind, ink, local_style, rng)
+
+
+# ---------------------------------------------------------------------------
+# Balanced key-signature sampling (fifths in -7..+7) with flat/sharp hard negatives
+# ---------------------------------------------------------------------------
+
+KEY_FIFTHS_RANGE: Tuple[int, ...] = tuple(range(-7, 8))
+KEYSIG_HARD_NEGATIVE_ARCHETYPES: Tuple[str, str] = (
+    "flat_sharp_lookalike_hardneg",
+    "sharp_flat_lookalike_hardneg",
+)
+
+
+def keysig_fifths_weights() -> Dict[int, float]:
+    """Sampling weights over fifths -7..+7: uniform base, boosted on 1 flat and >=5 flats
+    (the under-represented / most-confused keys), normalised to sum to 1."""
+    w = {f: 1.0 for f in KEY_FIFTHS_RANGE}
+    w[-1] = 3.0
+    for f in (-5, -6, -7):
+        w[f] = 2.5
+    total = sum(w.values())
+    return {f: v / total for f, v in w.items()}
+
+
+def sample_key_fifths(rng: np.random.Generator) -> int:
+    """Draw a key-signature `fifths` in -7..+7 from the balanced, flat-boosted distribution."""
+    weights = keysig_fifths_weights()
+    ks = list(weights)
+    return int(ks[int(rng.choice(len(ks), p=[weights[k] for k in ks]))])
+
+
+def sample_keysig_archetype_for_fifths(
+    fifths: int, rng: np.random.Generator, hard_negative_prob: float = 0.20
+) -> str:
+    """Pick a key-sig archetype; with `hard_negative_prob` use the opposite-looking
+    hard-negative archetype (flat keys -> flat that looks sharp, sharp keys -> sharp
+    that looks flat). The natural key (0) never gets a hard negative."""
+    if fifths != 0 and float(rng.random()) < float(hard_negative_prob):
+        return KEYSIG_HARD_NEGATIVE_ARCHETYPES[0 if fifths < 0 else 1]
+    plain = tuple(a for a in KEYSIG_ARCHETYPES if a not in KEYSIG_HARD_NEGATIVE_ARCHETYPES)
+    return plain[int(rng.integers(len(plain)))]
