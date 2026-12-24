@@ -450,7 +450,8 @@ def resolve_structural_archetypes(style: dict) -> Tuple[str, str, str]:
         elif "cram" in name or float(st.get("end_bar_cram", 0.0)) >= 0.5:
             keysig = "crammed_tight_cluster"
         elif name:
-            keysig = KEYSIG_ARCHETYPES[_stable_index(f"keysig:{name}:{era}", len(KEYSIG_ARCHETYPES))]
+            plain_keysig = tuple(a for a in KEYSIG_ARCHETYPES if a not in KEYSIG_HARD_NEGATIVE_ARCHETYPES)
+            keysig = plain_keysig[_stable_index(f"keysig:{name}:{era}", len(plain_keysig))]
         else:
             keysig = "classic_neat"
 

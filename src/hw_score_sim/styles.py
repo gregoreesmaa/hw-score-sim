@@ -26,7 +26,12 @@ from .structural_glyphs import (
     BARLINE_ARCHETYPES,
     CLEF_ARCHETYPES,
     KEYSIG_ARCHETYPES,
+    KEYSIG_HARD_NEGATIVE_ARCHETYPES,
     resolve_structural_archetypes,
+)
+
+_PLAIN_KEYSIG_ARCHETYPES: tuple[str, ...] = tuple(
+    a for a in KEYSIG_ARCHETYPES if a not in KEYSIG_HARD_NEGATIVE_ARCHETYPES
 )
 
 STYLE_PACKS_DIR: Path = Path(__file__).resolve().parent / "style_packs"
@@ -2251,7 +2256,9 @@ def sample_random_scribe(
         scribe["clef_archetype"] = default_clef
 
     if base_style is None or (j > 0.0 and rng.random() < 0.55):
-        scribe["keysig_archetype"] = str(KEYSIG_ARCHETYPES[int(rng.integers(0, len(KEYSIG_ARCHETYPES)))])
+        scribe["keysig_archetype"] = str(
+            _PLAIN_KEYSIG_ARCHETYPES[int(rng.integers(0, len(_PLAIN_KEYSIG_ARCHETYPES)))]
+        )
     elif "keysig_archetype" not in scribe:
         scribe["keysig_archetype"] = default_keysig
 

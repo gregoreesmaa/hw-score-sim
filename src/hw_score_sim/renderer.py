@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 from PIL import Image
 
-from . import _substrate_cal, catalog, expressive_glyphs, glyph_variants, layout_quirks, manuscript_marks, profile_resolver, stroke_engine, styles, text_layout
+from . import _substrate_cal, catalog, expressive_glyphs, glyph_variants, layout_quirks, manuscript_marks, profile_resolver, stroke_engine, structural_glyphs, styles, text_layout
 from .musescore_compat import (
     NoteEvent,
     ParsedScore,
@@ -5462,6 +5462,42 @@ def render_score_handwritten(
     _simile_tuplet_lead_count = int(_simile_rng.integers(1, 3)) if _simile_tuplet_active else 0
     _simile_tuplet_seen: Dict[Tuple[int, int], int] = {}
 
+    # Page-consistent, sign-matched hard-negative key-signature archetype resolver
+    _keysig_hn_prob = float(np.clip(style.get("keysig_hard_negative_prob", 0.0) or 0.0, 0.0, 1.0))
+    _keysig_page_style_cache: Dict[int, Dict[str, Any]] = {}
+
+    def _style_for_keysig(fifths_val: int) -> Dict[str, Any]:
+        f_int = int(fifths_val)
+        if f_int == 0:
+            return style
+        sign = -1 if f_int < 0 else 1
+        cached = _keysig_page_style_cache.get(sign)
+        if cached is not None:
+            return cached
+        cur_arch = style.get("keysig_archetype")
+        wrong_sign_hn = (
+            (sign < 0 and cur_arch == "sharp_flat_lookalike_hardneg")
+            or (sign > 0 and cur_arch == "flat_sharp_lookalike_hardneg")
+        )
+        if _keysig_hn_prob <= 0.0 and not wrong_sign_hn:
+            _keysig_page_style_cache[sign] = style
+            return style
+        _ks_rng = np.random.default_rng((int(seed) ^ (0x4B53484E if sign < 0 else 0x4B534850)) & 0x7FFFFFFF)
+        sampled_arch = structural_glyphs.sample_keysig_archetype_for_fifths(
+            f_int, _ks_rng, hard_negative_prob=_keysig_hn_prob
+        )
+        if (
+            sampled_arch in structural_glyphs.KEYSIG_HARD_NEGATIVE_ARCHETYPES
+            or (cur_arch is not None and cur_arch not in structural_glyphs.KEYSIG_ARCHETYPES)
+            or wrong_sign_hn
+        ):
+            eff_style = dict(style)
+            eff_style["keysig_archetype"] = sampled_arch
+        else:
+            eff_style = style
+        _keysig_page_style_cache[sign] = eff_style
+        return eff_style
+
     # Resolve B-spline freehand staff wander and BiomechanicalMotorSampler (opt-in / style-driven)
     if "use_bspline_staff" in raw_style and raw_style["use_bspline_staff"] is not None:
         eff_use_bspline = bool(raw_style["use_bspline_staff"])
@@ -6331,7 +6367,7 @@ def render_score_handwritten(
                         fifths=meas.key_fifths,
                         clef_kind=bar_clef_here,
                         color_rgb=ink_rgb,
-                        style=style,
+                        style=_style_for_keysig(meas.key_fifths),
                         rng=np_rng,
                     )
                     cursor_x = end_x + sp * key_post_sp
@@ -6643,7 +6679,7 @@ def render_score_handwritten(
                                 fifths=mc.value,
                                 clef_kind=meas.clef,
                                 color_rgb=ink_rgb,
-                                style=style,
+                                style=_style_for_keysig(mc.value),
                                 rng=np_rng,
                             )
                         elif mc.kind == "time" and isinstance(mc.value, tuple):

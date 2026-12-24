@@ -260,7 +260,7 @@ class TestStructuralGlyphs(unittest.TestCase):
             seen_k.add(sc["keysig_archetype"])
             seen_b.add(sc["barline_archetype"])
         self.assertEqual(seen_c, set(sg.CLEF_ARCHETYPES))
-        self.assertEqual(seen_k, set(sg.KEYSIG_ARCHETYPES))
+        self.assertEqual(seen_k, set(sg.KEYSIG_ARCHETYPES) - set(sg.KEYSIG_HARD_NEGATIVE_ARCHETYPES))
         self.assertEqual(seen_b, set(sg.BARLINE_ARCHETYPES))
 
         # All registered styles resolve deterministically to valid archetypes
@@ -365,6 +365,165 @@ class TestBalancedKeysigSampling(unittest.TestCase):
             self.assertNotIn(
                 sg.sample_keysig_archetype_for_fifths(3, rng, 0.0), sg.KEYSIG_HARD_NEGATIVE_ARCHETYPES
             )
+
+    def test_resolve_structural_archetypes_never_hashes_hardneg(self) -> None:
+        for i in range(200):
+            _, k, _ = sg.resolve_structural_archetypes({"name": f"custom_scribe_{i}", "era": "romantic"})
+            self.assertNotIn(k, sg.KEYSIG_HARD_NEGATIVE_ARCHETYPES)
+
+    def test_profile_resolver_sets_keysig_hard_negative_prob_default_and_override(self) -> None:
+        from hw_score_sim import profile_resolver as pr, styles as styles_mod
+
+        base_st = styles_mod.get_style("baroque_quill_neat")
+        default_res = pr.resolve_page_and_expressive_profile(dict(base_st), clean_paper=True)
+        self.assertAlmostEqual(default_res["keysig_hard_negative_prob"], 0.20, places=4)
+
+        disabled_res = pr.resolve_page_and_expressive_profile(
+            dict(base_st, keysig_hard_negative_prob=0.0), clean_paper=True
+        )
+        self.assertAlmostEqual(disabled_res["keysig_hard_negative_prob"], 0.0, places=4)
+
+        forced_res = pr.resolve_page_and_expressive_profile(
+            dict(base_st, keysig_hard_negative_prob=1.0), clean_paper=True
+        )
+        self.assertAlmostEqual(forced_res["keysig_hard_negative_prob"], 1.0, places=4)
+
+    def test_renderer_wires_sample_keysig_archetype_for_fifths_deterministically(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from hw_score_sim import glyph_variants as gv, renderer as hw_renderer, styles as styles_mod
+
+        def _make_xml(fifths: int) -> str:
+            return (
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<score-partwise version="3.1">\n'
+                '  <part-list><score-part id="P1"><part-name>Violin</part-name></score-part></part-list>\n'
+                '  <part id="P1">\n'
+                '    <measure number="1">\n'
+                '      <attributes>\n'
+                '        <divisions>4</divisions>\n'
+                f'        <key><fifths>{fifths}</fifths></key>\n'
+                '        <time><beats>4</beats><beat-type>4</beat-type></time>\n'
+                '        <clef><sign>G</sign><line>2</line></clef>\n'
+                '      </attributes>\n'
+                '      <note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>\n'
+                '      <note><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>\n'
+                '      <note><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>\n'
+                '      <note><pitch><step>F</step><octave>4</octave></pitch><duration>4</duration><type>quarter</type></note>\n'
+                '    </measure>\n'
+                '    <measure number="2">\n'
+                '      <note><pitch><step>G</step><octave>4</octave></pitch><duration>8</duration><type>half</type></note>\n'
+                '      <note><pitch><step>A</step><octave>4</octave></pitch><duration>8</duration><type>half</type></note>\n'
+                '    </measure>\n'
+                '  </part>\n'
+                '</score-partwise>\n'
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            xml_flat = td_p / "flat5.musicxml"
+            xml_sharp = td_p / "sharp4.musicxml"
+            xml_flat.write_text(_make_xml(-5), encoding="utf-8")
+            xml_sharp.write_text(_make_xml(4), encoding="utf-8")
+
+            # 1. Forced hard_negative_prob=1.0 invokes sample_keysig_archetype_for_fifths
+            #    and routes flat -> flat_sharp_lookalike_hardneg, sharp -> sharp_flat_lookalike_hardneg.
+            seen_arches_flat = []
+            orig_draw = gv.draw_key_sig
+            with (
+                mock.patch.object(
+                    sg,
+                    "sample_keysig_archetype_for_fifths",
+                    wraps=sg.sample_keysig_archetype_for_fifths,
+                ) as spy_sample,
+                mock.patch.object(
+                    gv,
+                    "draw_key_sig",
+                    side_effect=lambda *a, **kw: (
+                        seen_arches_flat.append(kw["style"].get("keysig_archetype")),
+                        orig_draw(*a, **kw),
+                    )[1],
+                ),
+            ):
+                st_force = dict(styles_mod.get_style("baroque_quill_neat"), keysig_hard_negative_prob=1.0)
+                hw_renderer.render_score_handwritten(
+                    xml_flat, st_force, td_p / "out_flat.png", seed=17, page_w=800, page_h=600, clean_paper=True
+                )
+                self.assertGreaterEqual(spy_sample.call_count, 1)
+                self.assertTrue(seen_arches_flat)
+                self.assertEqual(set(seen_arches_flat), {"flat_sharp_lookalike_hardneg"})
+
+            seen_arches_sharp = []
+            with mock.patch.object(
+                gv,
+                "draw_key_sig",
+                side_effect=lambda *a, **kw: (
+                    seen_arches_sharp.append(kw["style"].get("keysig_archetype")),
+                    orig_draw(*a, **kw),
+                )[1],
+            ):
+                st_force = dict(styles_mod.get_style("baroque_quill_neat"), keysig_hard_negative_prob=1.0)
+                hw_renderer.render_score_handwritten(
+                    xml_sharp, st_force, td_p / "out_sharp.png", seed=17, page_w=800, page_h=600, clean_paper=True
+                )
+                self.assertTrue(seen_arches_sharp)
+                self.assertEqual(set(seen_arches_sharp), {"sharp_flat_lookalike_hardneg"})
+
+            # 2. Disabled keysig_hard_negative_prob=0.0 preserves plain scribe archetype (backward compat).
+            seen_arches_off = []
+            with mock.patch.object(
+                gv,
+                "draw_key_sig",
+                side_effect=lambda *a, **kw: (
+                    seen_arches_off.append(kw["style"].get("keysig_archetype")),
+                    orig_draw(*a, **kw),
+                )[1],
+            ):
+                st_off = dict(styles_mod.get_style("baroque_quill_neat"), keysig_hard_negative_prob=0.0)
+                hw_renderer.render_score_handwritten(
+                    xml_flat, st_off, td_p / "out_off.png", seed=17, page_w=800, page_h=600, clean_paper=True
+                )
+                self.assertTrue(seen_arches_off)
+                for a in seen_arches_off:
+                    self.assertNotIn(a, sg.KEYSIG_HARD_NEGATIVE_ARCHETYPES)
+
+            # 3. Default (unset -> 0.20) is bit-deterministic under fixed seed.
+            out_a = td_p / "det_a.png"
+            out_b = td_p / "det_b.png"
+            hw_renderer.render_score_handwritten(
+                xml_flat, "baroque_quill_neat", out_a, seed=1234, page_w=800, page_h=600, clean_paper=True
+            )
+            hw_renderer.render_score_handwritten(
+                xml_flat, "baroque_quill_neat", out_b, seed=1234, page_w=800, page_h=600, clean_paper=True
+            )
+            self.assertEqual(out_a.read_bytes(), out_b.read_bytes())
+
+            # 4. When keysig_archetype is None and hard-negative does NOT trigger, style["keysig_archetype"]
+            #    must remain None so resolve_structural_archetypes preserves era/style coherence.
+            seen_none_arches = []
+            with (
+                mock.patch.object(
+                    sg,
+                    "sample_keysig_archetype_for_fifths",
+                    return_value="classic_neat",
+                ),
+                mock.patch.object(
+                    gv,
+                    "draw_key_sig",
+                    side_effect=lambda *a, **kw: (
+                        seen_none_arches.append(kw["style"].get("keysig_archetype")),
+                        orig_draw(*a, **kw),
+                    )[1],
+                ),
+            ):
+                st_unset = dict(styles_mod.get_style("baroque_quill_neat"), keysig_hard_negative_prob=0.20)
+                st_unset.pop("keysig_archetype", None)
+                hw_renderer.render_score_handwritten(
+                    xml_flat, st_unset, td_p / "out_preserve_none.png", seed=17, page_w=800, page_h=600, clean_paper=True
+                )
+                self.assertTrue(seen_none_arches)
+                self.assertEqual(set(seen_none_arches), {None})
 
 
 if __name__ == "__main__":

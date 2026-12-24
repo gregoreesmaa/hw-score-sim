@@ -2733,6 +2733,16 @@ def resolve_page_and_expressive_profile(
         else:
             resolved["simile_unmarked_tuplet_prob"] = 0.05
 
+    # Wire keysig_hard_negative_prob so renderer activates sign-matched flat/sharp
+    # lookalike hard-negative key-signature archetypes (default 0.20) when not explicitly set.
+    if st.get("keysig_hard_negative_prob") is None and resolved.get("keysig_hard_negative_prob") is None:
+        resolved["keysig_hard_negative_prob"] = 0.20
+    else:
+        _khn_raw = st.get("keysig_hard_negative_prob")
+        if _khn_raw is None:
+            _khn_raw = resolved.get("keysig_hard_negative_prob", 0.0)
+        resolved["keysig_hard_negative_prob"] = round(float(np.clip(float(_khn_raw), 0.0, 1.0)), 4)
+
     # Zero-label Sim2Real calibrated preset overlay (strictly preserving >= 25% raw broad-prior anchors)
     if st.get("_calibration_mode") in ("raw_broad_prior", "calibrated"):
         resolved["_calibration_mode"] = str(st["_calibration_mode"])
