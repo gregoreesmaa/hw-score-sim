@@ -1346,7 +1346,12 @@ def apply_scan_ink_profile(style: Dict[str, Any], *, bold: Optional[float] = Non
     return out
 
 
-HAIRLINE_INK_MODES: Tuple[str, ...] = ("faint_sepia", "pencil_hairline", "faint_sepia_bleed")
+HAIRLINE_INK_MODES: Tuple[str, ...] = (
+    "faint_sepia",
+    "pencil_hairline",
+    "faint_sepia_bleed",
+    "dark_staff_faint_pencil",
+)
 SCANNER_BORDER_MODES: Tuple[str, ...] = ("none", "subtle_edge", "asymmetric_dark", "parchment_mount")
 
 
@@ -1356,7 +1361,7 @@ def apply_hairline_ink_profile(
     mode: str = "faint_sepia",
     clean_paper: bool = False,
 ) -> Dict[str, Any]:
-    """Faint sepia & pencil hairline ink contrast profile (v0.9.1 / v0.9.2).
+    """Faint sepia & pencil hairline ink contrast profile (v0.9.1 / v0.9.2 / iter45).
 
     Targets real historical manuscripts with delicate, low-contrast ink strokes
     (interior ``p50-p5`` roughly ``35–100`` in 8-bit grayscale) while preserving
@@ -1368,6 +1373,9 @@ def apply_hairline_ink_profile(
       - ``"faint_sepia_bleed"``: v0.9.2 hairline iron-gall sepia (0.6–1.1 px strokes,
         interior ``p50-p5`` ~35–80) on warm parchment paper with horizontally mirrored,
         slightly blurred low-opacity (0.06–0.16) verso bleed-through.
+      - ``"dark_staff_faint_pencil"``: bidirectional contrast mode with darker
+        pre-printed manuscript paper staves (``rgb ~ 35..75/255``) and fainter
+        graphite pencil handwritten notes (``rgb ~ 115..165/255``).
 
     Returns a new style dict without mutating ``style``.
     """
@@ -1461,6 +1469,40 @@ def apply_hairline_ink_profile(
             out["bleed_through"] = 0.0
             out["verso_bleed_strength"] = 0.0
             out["verso_bleed_alpha"] = None
+    elif norm_mode == "dark_staff_faint_pencil":
+        # Bidirectional ink-vs-staff contrast: dark pre-printed manuscript paper staves
+        # (rgb ~ 35..75/255) paired with faint graphite pencil notes (rgb ~ 115..165/255).
+        u_staff = _u01("hl_dpstaff", name, era)
+        u_cool = _u01("hl_dpcool", name, era)
+        sg_val = float(0.14 + 0.14 * u_staff)
+        staff_r = float(np.clip(sg_val + 0.008 * (_u01("hl_dsr", name, era) - 0.5), 0.137, 0.294))
+        staff_g = float(np.clip(sg_val + 0.006 * (_u01("hl_dsg", name, era) - 0.5), 0.137, 0.294))
+        staff_b = float(np.clip(sg_val + 0.008 * (_u01("hl_dsb", name, era) - 0.5), 0.137, 0.294))
+        out["staff_ink_rgb"] = (round(staff_r, 4), round(staff_g, 4), round(staff_b, 4))
+        pg_val = float(0.46 + 0.17 * u_tone)
+        ink_r = float(np.clip(pg_val - 0.004 * u_cool, 0.451, 0.647))
+        ink_g = float(np.clip(pg_val, 0.451, 0.647))
+        ink_b = float(np.clip(pg_val + 0.012 * u_cool, 0.451, 0.647))
+        out["ink_rgb"] = (round(ink_r, 4), round(ink_g, 4), round(ink_b, 4))
+        out["stroke_scale"] = _lerp_u(0.80, 0.98, "hl_dpsw")
+        out["stroke_opacity"] = _lerp_u(0.58, 0.78, "hl_dpop")
+        out["opacity"] = out["stroke_opacity"]
+        out["grain_strength"] = _lerp_u(0.28, 0.48, "hl_dpgr")
+        out["staff_line_width_ratio"] = _lerp_u(0.105, 0.140, "hl_dpslw")
+        out["staff_line_weight_profile"] = "uniform"
+        out["notehead_scale"] = _lerp_u(0.86, 0.99, "hl_dpnhs")
+        out["notehead_fill_density"] = _lerp_u(0.84, 0.95, "hl_dpnhf")
+        out["ink_dropout"] = _lerp_u(0.04, 0.10, "hl_dpdrop")
+        out["ink_feather"] = _lerp_u(0.02, 0.06, "hl_dpfth")
+        out["ink_mass"] = _lerp_u(0.08, 0.22, "hl_dpmass")
+        out["edge_crispness"] = _lerp_u(0.28, 0.52, "hl_dpcrisp")
+        out["nib_min_ratio"] = _lerp_u(0.55, 0.82, "hl_dpnib")
+        if not clean_paper:
+            r_p = float(0.89 + 0.06 * u_pap)
+            c_rb = float(0.030 + 0.050 * _u01("hl_dppb", name, era))
+            b_p = max(0.80, r_p - c_rb)
+            g_p = float(b_p + 0.55 * (r_p - b_p))
+            out["paper_rgb"] = (round(r_p, 4), round(g_p, 4), round(b_p, 4))
     else:
         g_val = float(0.21 + 0.08 * u_tone)
         out["ink_rgb"] = (round(g_val, 4), round(min(0.32, g_val + 0.008), 4), round(min(0.33, g_val + 0.015), 4))
@@ -1501,7 +1543,7 @@ def apply_hairline_ink_profile(
     out["hairline_ink_mode"] = norm_mode
     if str(out.get("paper_binding_mode") or "none").strip().lower() in ("three_hole_punch", "wire_spiral_left", "wire_spiral_top", "two_hole_euro"):
         out["paper_binding_mode"] = "none"
-    if not clean_paper:
+    if not clean_paper and norm_mode != "dark_staff_faint_pencil":
         out["iron_gall_corrosion_prob"] = min(0.08, max(float(out.get("iron_gall_corrosion_prob", 0.0)), 0.05))
     out.setdefault("l3_script_style", "cursive_kurrent")
     return out
@@ -2366,7 +2408,11 @@ def resolve_page_and_expressive_profile(
         str(resolved.get("paper_background_grid") or st.get("paper_background_grid") or "").strip().lower() == "digital_tablet"
     )
     _icm = str(resolved.get("ink_contrast_mode") or st.get("ink_contrast_mode") or "").strip().lower()
-    _is_faint_req = _icm.startswith(("faint", "hairline")) or bool(st.get("hairline_ink_mode"))
+    _is_faint_req = (
+        _icm.startswith(("faint", "hairline"))
+        or _icm in HAIRLINE_INK_MODES
+        or bool(st.get("hairline_ink_mode"))
+    )
     _is_modern_preset = name.startswith("modern_") or bool(st.get("modern_preset") or resolved.get("modern_preset"))
     _is_historical_era = era in ("renaissance", "baroque", "classical", "romantic", "impressionist")
     _name_l = name.lower()
