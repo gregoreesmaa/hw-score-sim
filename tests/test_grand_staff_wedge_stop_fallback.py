@@ -235,3 +235,189 @@ def test_exact_staff_match_takes_priority_over_cross_staff_fallback(tmp_path: Pa
     assert score.parts[1].hairpins[0].kind == "diminuendo"
     assert score.parts[1].hairpins[0].end_measure == 1
     assert score.parts[1].hairpins[0].end_beat == 2.0
+
+
+def _grand_staff_piano_ottava_xml(
+    *,
+    oct_type: str = "up",
+    oct_size: int = 8,
+    oct_num: str | None = None,
+) -> str:
+    num_attr = f' number="{oct_num}"' if oct_num is not None else ""
+    placement = "above" if oct_type == "down" else "below"
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list>
+    <score-part id="P1">
+      <part-name>Piano</part-name>
+    </score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+        <key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <note>
+        <pitch><step>C</step><octave>5</octave></pitch>
+        <duration>4</duration>
+        <voice>1</voice>
+        <type>whole</type>
+        <staff>1</staff>
+      </note>
+      <backup><duration>4</duration></backup>
+      <direction placement="{placement}">
+        <direction-type>
+          <octave-shift type="{oct_type}" size="{oct_size}"{num_attr}/>
+        </direction-type>
+        <staff>2</staff>
+      </direction>
+      <note>
+        <pitch><step>C</step><octave>3</octave></pitch>
+        <duration>4</duration>
+        <voice>5</voice>
+        <type>whole</type>
+        <staff>2</staff>
+      </note>
+    </measure>
+    <measure number="2">
+      <note>
+        <pitch><step>E</step><octave>5</octave></pitch>
+        <duration>4</duration>
+        <voice>1</voice>
+        <type>whole</type>
+        <staff>1</staff>
+      </note>
+      <backup><duration>4</duration></backup>
+      <note>
+        <pitch><step>E</step><octave>3</octave></pitch>
+        <duration>2</duration>
+        <voice>5</voice>
+        <type>half</type>
+        <staff>2</staff>
+      </note>
+      <direction placement="{placement}">
+        <direction-type>
+          <octave-shift type="stop" size="{oct_size}"{num_attr}/>
+        </direction-type>
+      </direction>
+      <note>
+        <pitch><step>C</step><octave>3</octave></pitch>
+        <duration>2</duration>
+        <voice>5</voice>
+        <type>half</type>
+        <staff>2</staff>
+      </note>
+    </measure>
+  </part>
+</score-partwise>
+"""
+
+
+def test_staff2_ottava_closed_by_staff_omitted_stop_fallback(tmp_path: Path) -> None:
+    xml_path = tmp_path / "piano_ottava.musicxml"
+    xml_path.write_text(_grand_staff_piano_ottava_xml(oct_type="up", oct_size=8), encoding="utf-8")
+
+    score = parse_score(xml_path)
+    assert len(score.parts) == 2
+    assert len(score.parts[0].ottavas) == 0
+    assert len(score.parts[1].ottavas) == 1
+    ott = score.parts[1].ottavas[0]
+    assert ott.kind == "up"
+    assert ott.size == 8
+    assert ott.start_measure == 0
+    assert ott.start_beat == 0.0
+    assert ott.end_measure == 1
+    assert ott.end_beat == 2.0
+
+
+def test_staff2_numbered_ottava_stop_fallback(tmp_path: Path) -> None:
+    xml_path = tmp_path / "piano_ottava_num2.musicxml"
+    xml_path.write_text(
+        _grand_staff_piano_ottava_xml(oct_type="down", oct_size=15, oct_num="2"),
+        encoding="utf-8",
+    )
+    score = parse_score(xml_path)
+    assert len(score.parts[0].ottavas) == 0
+    assert len(score.parts[1].ottavas) == 1
+    assert score.parts[1].ottavas[0].kind == "down"
+    assert score.parts[1].ottavas[0].size == 15
+
+
+def test_exact_staff_match_takes_priority_for_ottava_stop(tmp_path: Path) -> None:
+    xml_text = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list>
+    <score-part id="P1"><part-name>Piano</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+        <staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <direction placement="above">
+        <direction-type><octave-shift type="down" size="8" number="1"/></direction-type>
+        <staff>1</staff>
+      </direction>
+      <note>
+        <pitch><step>C</step><octave>5</octave></pitch>
+        <duration>2</duration><voice>1</voice><type>half</type><staff>1</staff>
+      </note>
+      <direction placement="above">
+        <direction-type><octave-shift type="stop" size="8" number="1"/></direction-type>
+        <staff>1</staff>
+      </direction>
+      <note>
+        <pitch><step>D</step><octave>5</octave></pitch>
+        <duration>2</duration><voice>1</voice><type>half</type><staff>1</staff>
+      </note>
+      <backup><duration>4</duration></backup>
+      <direction placement="below">
+        <direction-type><octave-shift type="up" size="8" number="1"/></direction-type>
+        <staff>2</staff>
+      </direction>
+      <note>
+        <pitch><step>C</step><octave>3</octave></pitch>
+        <duration>4</duration><voice>5</voice><type>whole</type><staff>2</staff>
+      </note>
+    </measure>
+    <measure number="2">
+      <note>
+        <pitch><step>E</step><octave>5</octave></pitch>
+        <duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff>
+      </note>
+      <backup><duration>4</duration></backup>
+      <note>
+        <pitch><step>G</step><octave>2</octave></pitch>
+        <duration>2</duration><voice>5</voice><type>half</type><staff>2</staff>
+      </note>
+      <direction placement="below">
+        <direction-type><octave-shift type="stop" size="8" number="1"/></direction-type>
+      </direction>
+      <note>
+        <pitch><step>C</step><octave>3</octave></pitch>
+        <duration>2</duration><voice>5</voice><type>half</type><staff>2</staff>
+      </note>
+    </measure>
+  </part>
+</score-partwise>
+"""
+    xml_path = tmp_path / "piano_both_staves_ottava.musicxml"
+    xml_path.write_text(xml_text, encoding="utf-8")
+    score = parse_score(xml_path)
+    assert len(score.parts[0].ottavas) == 1
+    assert score.parts[0].ottavas[0].kind == "down"
+    assert score.parts[0].ottavas[0].end_measure == 0
+    assert score.parts[0].ottavas[0].end_beat == 2.0
+
+    assert len(score.parts[1].ottavas) == 1
+    assert score.parts[1].ottavas[0].kind == "up"
+    assert score.parts[1].ottavas[0].end_measure == 1
+    assert score.parts[1].ottavas[0].end_beat == 2.0

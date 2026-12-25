@@ -1594,19 +1594,27 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                                 default_pl = "above" if otype == "down" else "below"
                                 opl = child.attrib.get("placement", default_pl)
                                 open_ottavas[(d_staff, onum)] = (otype, osize, m_idx, dir_beat, opl)
-                            elif otype == "stop" and (d_staff, onum) in open_ottavas:
-                                okind, osize_open, sm, sb, opl = open_ottavas.pop((d_staff, onum))
-                                staff_ottavas[d_staff].append(
-                                    OttavaSpan(
-                                        kind=okind,
-                                        size=osize_open,
-                                        start_measure=sm,
-                                        start_beat=sb,
-                                        end_measure=m_idx,
-                                        end_beat=dir_beat,
-                                        placement=opl,
+                            elif otype == "stop":
+                                o_key = (d_staff, onum)
+                                if o_key not in open_ottavas:
+                                    # Fallback match any staff of the same part with same octave-shift number
+                                    # (e.g. grand-staff piano where <octave-shift type="stop"> omits <staff>
+                                    # and defaults to staff 1 after a staff-2 8va/8vb/15ma/15mb).
+                                    match = next((k for k in open_ottavas if k[1] == onum), None)
+                                    o_key = match if match is not None else o_key
+                                if o_key in open_ottavas:
+                                    okind, osize_open, sm, sb, opl = open_ottavas.pop(o_key)
+                                    staff_ottavas[o_key[0]].append(
+                                        OttavaSpan(
+                                            kind=okind,
+                                            size=osize_open,
+                                            start_measure=sm,
+                                            start_beat=sb,
+                                            end_measure=m_idx,
+                                            end_beat=dir_beat,
+                                            placement=opl,
+                                        )
                                     )
-                                )
                         # Pedal (<pedal>)
                         ped_el = dt.find("pedal")
                         if ped_el is not None:
