@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -972,7 +972,9 @@ def _draw_blob_with_fill_density(
                 )
             return
 
-    draw_filled_blob(canvas, nx, ny, rx, ry, angle_deg, color_rgb, local_style, hollow=False)
+    if style.get("_motor_physics_active"):
+        local_style["_motor_fill_density"] = fd
+    draw_filled_blob(canvas, nx, ny, rx, ry, angle_deg, color_rgb, local_style, hollow=False, sp=sp, arch=arch)
 
     nib_aniso = float(np.clip(style.get("nib_anisotropy", 0.0), 0.0, 1.0))
     if nib_aniso >= 0.25 and fd >= 0.72:
@@ -1127,6 +1129,7 @@ def draw_notehead(
     style: dict,
     rng: np.random.Generator,
     notehead_shape: Optional[str] = None,
+    scorestroke_override: Optional[bool] = None,
 ) -> None:
     """Draw a handwritten notehead ('filled', 'half', or 'whole', plus 'x'/'circle-x' percussion heads).
 
@@ -1818,7 +1821,7 @@ def draw_notehead(
             "open_loop",
             "zigzag_fill",
         )
-        and rng.random() < _ss_nh_blend
+        and (bool(scorestroke_override) if scorestroke_override is not None else (rng.random() < _ss_nh_blend))
     ):
         _ss_nh_strokes = _ss_nh_bank.sample_glyph_strokes("notehead", "filled", nx, ny, sp, rng, style=style)
         if _ss_nh_strokes:
@@ -2340,6 +2343,78 @@ def _sample_point_along_stem(stem_pts: np.ndarray, frac_from_tip: float) -> np.n
     return (1.0 - a) * stem_pts[i0] + a * stem_pts[i1]
 
 
+def _draw_motor_aware_polyline(
+    canvas: StrokeCanvas,
+    pts: np.ndarray,
+    color_rgb: RGBLike,
+    base_width: float,
+    style: dict,
+    kind: str = "generic",
+    junction_ts: Optional[Sequence[float]] = None,
+    width_profile: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    *,
+    sp: float = 10.0,
+    allow_motor: bool = True,
+    max_bow_px: Optional[float] = None,
+    sub_tag: str = "",
+) -> None:
+    """Emit ``draw_calligraphic_polyline``, routing through Sigma-Lognormal + ZOH when active."""
+    if (
+        allow_motor
+        and bool(style.get("_motor_physics_active", False))
+        and str(style.get("_motor_physics_mode", "stem_beam")) in ("stem_beam", "full_kinematics")
+        and len(pts) >= 2
+    ):
+        from .motor_kinematics import make_motor_rng, synthesize_open_stroke
+
+        m_seed = int(style.get("_motor_seed", 0))
+        m_sys = int(style.get("_motor_sys_idx", 0))
+        m_ev = int(style.get("_motor_ev_idx", 0))
+        p0x = int(round(float(pts[0, 0]) * 8.0))
+        p0y = int(round(float(pts[0, 1]) * 8.0))
+        m_rng = make_motor_rng(m_seed, m_sys, m_ev, f"{kind}_{sub_tag}_{p0x}_{p0y}")
+        eff_bow = (min(1.4, 0.08 * sp) if kind == "stem" else (min(1.6, 0.10 * sp) if kind == "beam" else min(1.5, 0.12 * sp)))
+        if max_bow_px is not None:
+            eff_bow = max_bow_px
+        m_pts, m_wp = synthesize_open_stroke(
+            pts,
+            style.get("_motor_physics_cfg"),
+            m_rng,
+            pin_endpoints=True,
+            max_bow_px=eff_bow,
+        )
+        eff_wp: Callable[[np.ndarray], np.ndarray] = m_wp
+        if width_profile is not None:
+            base_wp = width_profile
+            eff_wp = lambda u_arr, b_fn=base_wp, mw_fn=m_wp: np.clip(
+                np.asarray(b_fn(u_arr), dtype=np.float64) * np.asarray(mw_fn(u_arr), dtype=np.float64),
+                0.35,
+                3.50,
+            )
+        draw_calligraphic_polyline(
+            canvas,
+            m_pts,
+            color_rgb,
+            base_width,
+            style,
+            kind=kind,
+            junction_ts=junction_ts,
+            width_profile=eff_wp,
+            motor_synthesized=True,
+        )
+        return
+    draw_calligraphic_polyline(
+        canvas,
+        pts,
+        color_rgb,
+        base_width,
+        style,
+        kind=kind,
+        junction_ts=junction_ts,
+        width_profile=width_profile,
+    )
+
+
 def _draw_single_flag_archetype(
     canvas: StrokeCanvas,
     arch: str,
@@ -2396,10 +2471,24 @@ def _draw_single_flag_archetype(
         ry = lx * s_ft + ly * c_ft
         return np.array([fx + rx + j(_f_pt_j), fy + ry + j(_f_pt_j)], dtype=np.float64)
 
+    def _dcp_flag(
+        _c: StrokeCanvas,
+        _pts: np.ndarray,
+        _col: RGBLike,
+        _w: float,
+        _st: dict,
+        kind: str = "flag",
+        junction_ts: Optional[Sequence[float]] = None,
+        width_profile: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    ) -> None:
+        _draw_motor_aware_polyline(
+            _c, _pts, _col, _w, _st, kind=kind, junction_ts=junction_ts, width_profile=width_profile, sp=sp, sub_tag=arch
+        )
+
     if arch == "classic_droop":
         # Traditional graceful S-curve droop tapering gently inward.
         fpts = _eval_cubic(_p(0.0, 0.0), _p(0.82, 0.30), _p(1.12, 0.85), _p(0.36, 1.48), n=16)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w, style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w, style, kind="flag")
 
     elif arch == "baroque_curl":
         # Ornate 18th-century coiled scroll curling back inward at the tail.
@@ -2412,7 +2501,7 @@ def _draw_single_flag_archetype(
             _p(0.46, 0.78),
         ])
         fpts = _eval_catmull_rom(ctrl, samples_per_seg=7)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 1.05, style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 1.05, style, kind="flag")
 
     elif arch == "sharp_angular_7":
         # Crisp straight horizontal bar with sharp 7-corner bend dropping diagonally.
@@ -2423,19 +2512,19 @@ def _draw_single_flag_archetype(
         ])
         local_style = dict(style)
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.45)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 1.05, local_style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 1.05, local_style, kind="flag")
 
     elif arch == "hurried_slash":
         # Fast sweeping diagonal pen slash shooting boldly out-and-down.
         fpts = _eval_quad(_p(0.0, 0.0), _p(0.84, 0.56), _p(1.56, 1.50), n=14)
         local_style = dict(style)
         local_style["taper_end"] = 0.28
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 1.12, local_style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 1.12, local_style, kind="flag")
 
     elif arch == "tiny_flick":
         # Minimalist short stubby flick.
         fpts = _eval_quad(_p(0.0, 0.0), _p(0.28, 0.14), _p(0.46, 0.44), n=9)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, max(0.80, flag_w * 0.74), style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, max(0.80, flag_w * 0.74), style, kind="flag")
 
     elif arch == "long_dramatic_s":
         # Tall sweeping flamboyant S-curve descending far down the stem.
@@ -2447,7 +2536,7 @@ def _draw_single_flag_archetype(
             _p(0.92, 2.20),
         ])
         fpts = _eval_catmull_rom(ctrl, samples_per_seg=8)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 1.05, style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 1.05, style, kind="flag")
 
     elif arch == "closed_loop_flourish":
         # Pen loops completely around forming a visible closed eyelet before flicking out.
@@ -2461,7 +2550,7 @@ def _draw_single_flag_archetype(
             _p(1.10, 0.96),
         ])
         fpts = _eval_catmull_rom(ctrl, samples_per_seg=7)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 0.92, style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 0.92, style, kind="flag")
 
     elif arch == "broad_nib_pennant":
         # Bold triangular pennant-shaped calligraphic flag (thick upper + angled lower fill).
@@ -2471,23 +2560,23 @@ def _draw_single_flag_archetype(
         local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.72)
         upper = _eval_quad(_p(0.0, 0.0), _p(0.62, 0.22), _p(1.22, 0.92), n=12)
         lower = _eval_quad(_p(0.0, 0.42), _p(0.55, 0.46), _p(1.18, 0.92), n=12)
-        draw_calligraphic_polyline(canvas, upper, color_rgb, flag_w * 1.72, local_style, kind="flag")
-        draw_calligraphic_polyline(canvas, lower, color_rgb, flag_w * 1.35, local_style, kind="flag")
+        _dcp_flag(canvas, upper, color_rgb, flag_w * 1.72, local_style, kind="flag")
+        _dcp_flag(canvas, lower, color_rgb, flag_w * 1.35, local_style, kind="flag")
 
     elif arch == "detached_tick":
         # Floating tick mark visibly separated from the stem by a clear gap.
         fpts = _eval_quad(_p(0.30, 0.06), _p(0.76, 0.34), _p(1.16, 0.96), n=11)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 1.02, style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 1.02, style, kind="flag")
 
     elif arch == "wide_horizontal_wing":
         # Long, nearly horizontal wing stretching far right with gentle camber.
         fpts = _eval_cubic(_p(0.0, 0.0), _p(0.65, -0.14), _p(1.30, 0.16), _p(1.82, 0.46), n=16)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 1.08, style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 1.08, style, kind="flag")
 
     elif arch == "steep_vertical_drop":
         # Hugs tightly close to the stem and plunges almost vertically downward.
         fpts = _eval_cubic(_p(0.0, 0.0), _p(0.50, 0.18), _p(0.48, 1.10), _p(0.28, 1.85), n=16)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 0.95, style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 0.95, style, kind="flag")
 
     elif arch == "zigzag_frantic":
         # Nervous 3-corner zigzag lightning-bolt flag.
@@ -2497,7 +2586,7 @@ def _draw_single_flag_archetype(
             _p(0.32, 0.72),
             _p(1.18, 1.18),
         ])
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 0.96, style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 0.96, style, kind="flag")
 
     elif arch == "hooked_j_tail":
         # Sweeps down-right then hooks sharply back UPWARD at the outer tip like a fishhook/J.
@@ -2509,7 +2598,7 @@ def _draw_single_flag_archetype(
             _p(1.32, 0.58),
         ])
         fpts = _eval_catmull_rom(ctrl, samples_per_seg=7)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 0.98, style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 0.98, style, kind="flag")
 
     elif arch == "calligraphic_ribbon":
         # High-contrast italic ribbon: thin hairline entry, ultra-thick diagonal body, fine exit.
@@ -2519,9 +2608,9 @@ def _draw_single_flag_archetype(
         local_style = dict(style)
         local_style["nib_angle_deg"] = 46.0
         local_style["nib_min_ratio"] = 0.20
-        draw_calligraphic_polyline(canvas, entry, color_rgb, max(0.75, flag_w * 0.58), local_style, kind="flag")
-        draw_calligraphic_polyline(canvas, body, color_rgb, flag_w * 1.90, local_style, kind="flag")
-        draw_calligraphic_polyline(canvas, exit_tail, color_rgb, max(0.75, flag_w * 0.55), local_style, kind="flag")
+        _dcp_flag(canvas, entry, color_rgb, max(0.75, flag_w * 0.58), local_style, kind="flag")
+        _dcp_flag(canvas, body, color_rgb, flag_w * 1.90, local_style, kind="flag")
+        _dcp_flag(canvas, exit_tail, color_rgb, max(0.75, flag_w * 0.55), local_style, kind="flag")
 
     elif arch == "stubby_wedge":
         # Short, very thick blunt chisel wedge block.
@@ -2530,7 +2619,7 @@ def _draw_single_flag_archetype(
         local_style["taper_start"] = 0.02
         local_style["taper_end"] = 0.02
         local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.86)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 1.88, local_style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 1.88, local_style, kind="flag")
 
     elif arch == "double_back_loop":
         # Figure-8 / double-reverse loop sweeping out, back toward stem, then out again.
@@ -2542,16 +2631,16 @@ def _draw_single_flag_archetype(
             _p(0.58, 1.52),
         ])
         fpts = _eval_catmull_rom(ctrl, samples_per_seg=7)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 0.94, style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 0.94, style, kind="flag")
 
     elif arch == "feathered_sweep":
         # Multi-strand sketchy feathered tail: main sweep plus 2 splayed feather wisps.
         main_c = _eval_cubic(_p(0.0, 0.0), _p(0.75, 0.25), _p(1.12, 0.72), _p(0.88, 1.38), n=14)
         wisp1 = _eval_quad(_p(0.12, 0.12), _p(0.88, 0.34), _p(1.36, 0.96), n=10)
         wisp2 = _eval_quad(_p(0.06, 0.24), _p(0.64, 0.66), _p(0.56, 1.54), n=10)
-        draw_calligraphic_polyline(canvas, main_c, color_rgb, flag_w * 1.02, style, kind="flag")
-        draw_calligraphic_polyline(canvas, wisp1, color_rgb, max(0.7, flag_w * 0.48), style, kind="flag")
-        draw_calligraphic_polyline(canvas, wisp2, color_rgb, max(0.7, flag_w * 0.48), style, kind="flag")
+        _dcp_flag(canvas, main_c, color_rgb, flag_w * 1.02, style, kind="flag")
+        _dcp_flag(canvas, wisp1, color_rgb, max(0.7, flag_w * 0.48), style, kind="flag")
+        _dcp_flag(canvas, wisp2, color_rgb, max(0.7, flag_w * 0.48), style, kind="flag")
 
     elif arch == "flat_bar_flag":
         # Dead-flat horizontal mini-beam stub.
@@ -2560,7 +2649,7 @@ def _draw_single_flag_archetype(
         local_style["taper_start"] = 0.03
         local_style["taper_end"] = 0.04
         local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.80)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 1.58, local_style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 1.58, local_style, kind="flag")
 
     elif arch == "reverse_kick":
         # Shoots upward/away from notehead first, then kicks sharply back down-right.
@@ -2571,13 +2660,13 @@ def _draw_single_flag_archetype(
             _p(1.14, 1.08),
         ])
         fpts = _eval_catmull_rom(ctrl, samples_per_seg=7)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, flag_w * 1.04, style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, flag_w * 1.04, style, kind="flag")
 
     else:  # "minimal_dot_tail"
         # Delicate hairline curve terminating in a bold filled ink bead/dot at the tip.
         end_pt = _p(0.94, 0.88)
         fpts = _eval_quad(_p(0.0, 0.0), _p(0.68, 0.14), end_pt, n=12)
-        draw_calligraphic_polyline(canvas, fpts, color_rgb, max(0.65, flag_w * 0.56), style, kind="flag")
+        _dcp_flag(canvas, fpts, color_rgb, max(0.65, flag_w * 0.56), style, kind="flag")
         dot_r = max(1.5, sp * 0.25)
         draw_filled_blob(
             canvas,
@@ -2722,11 +2811,24 @@ def draw_stem_and_flag(
     # ------------------------------------------------------------------
     # 18 Stem Archetypes
     # ------------------------------------------------------------------
+    def _dcp_stem(
+        _c: StrokeCanvas,
+        _pts: np.ndarray,
+        _col: RGBLike,
+        _w: float,
+        _st: dict,
+        kind: str = "stem",
+        width_profile: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    ) -> None:
+        _draw_motor_aware_polyline(
+            _c, _pts, _col, _w, _st, kind=kind, width_profile=width_profile, sp=sp, sub_tag=stem_arch
+        )
+
     if stem_arch == "straight_classic":
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.65)
         mid = np.array([0.5 * (ax + tip_x) + float(rng.normal(0.0, 0.035 * sp)), 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay]), mid, np.array([tip_x, tip_y]), n=12)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
 
     elif stem_arch == "hairline_needle":
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.35)
@@ -2734,7 +2836,7 @@ def draw_stem_and_flag(
         stem_w = max(0.55, base_w * 0.42)
         mid = np.array([0.5 * (ax + tip_x), 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay]), mid, np.array([tip_x, tip_y]), n=12)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
 
     elif stem_arch == "heavy_thick":
         local_style["taper_start"] = 0.02
@@ -2743,7 +2845,7 @@ def draw_stem_and_flag(
         stem_w = max(1.6, base_w * 2.05)
         mid = np.array([0.5 * (ax + tip_x) + float(rng.normal(0.0, 0.04 * sp)), 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay]), mid, np.array([tip_x, tip_y]), n=12)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
 
     elif stem_arch == "tapered_quill":
         # Thick at notehead base, tapering smoothly in a single pass to a needle-sharp tip.
@@ -2752,7 +2854,7 @@ def draw_stem_and_flag(
         s_taper = dict(local_style)
         s_taper["taper_start"] = 0.04
         s_taper["taper_end"] = 0.28
-        draw_calligraphic_polyline(
+        _dcp_stem(
             canvas,
             stem_pts,
             color_rgb,
@@ -2765,12 +2867,12 @@ def draw_stem_and_flag(
     elif stem_arch == "bowed_right":
         mid = np.array([0.5 * (ax + tip_x) + 0.50 * sp, 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay]), mid, np.array([tip_x, tip_y]), n=16)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w * 1.05, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w * 1.05, local_style, kind="stem")
 
     elif stem_arch == "bowed_left":
         mid = np.array([0.5 * (ax + tip_x) - 0.50 * sp, 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay]), mid, np.array([tip_x, tip_y]), n=16)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w * 1.05, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w * 1.05, local_style, kind="stem")
 
     elif stem_arch == "s_curve_flex":
         p0 = np.array([ax, ay])
@@ -2778,7 +2880,7 @@ def draw_stem_and_flag(
         p1 = np.array([ax + 0.44 * sp, ay + 0.33 * (tip_y - ay)])
         p2 = np.array([tip_x - 0.44 * sp, ay + 0.67 * (tip_y - ay)])
         stem_pts = _eval_cubic(p0, p1, p2, p3, n=18)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w * 1.02, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w * 1.02, local_style, kind="stem")
 
     elif stem_arch == "short_stubby":
         local_style["taper_start"] = 0.04
@@ -2786,14 +2888,14 @@ def draw_stem_and_flag(
         stem_w = base_w * 1.32
         mid = np.array([0.5 * (ax + tip_x), 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay]), mid, np.array([tip_x, tip_y]), n=12)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
 
     elif stem_arch == "tall_spindly":
         stem_w = max(0.65, base_w * 0.72)
         sway = float(rng.uniform(-0.14, 0.14)) * sp
         mid = np.array([0.5 * (ax + tip_x) + sway, 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay]), mid, np.array([tip_x, tip_y]), n=16)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
 
     elif stem_arch == "steep_forward_slant":
         # Strong forward italic lean (top right, bottom left).
@@ -2806,7 +2908,7 @@ def draw_stem_and_flag(
             tip_x_s = ax + shift
         mid = np.array([0.5 * (ax_s + tip_x_s), 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax_s, ay]), mid, np.array([tip_x_s, tip_y]), n=14)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
 
     elif stem_arch == "back_slant_lefty":
         # Strong backward left-handed lean (top left, bottom right).
@@ -2819,14 +2921,14 @@ def draw_stem_and_flag(
             tip_x_s = ax + shift
         mid = np.array([0.5 * (ax_s + tip_x_s), 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax_s, ay]), mid, np.array([tip_x_s, tip_y]), n=14)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
 
     elif stem_arch == "detached_gap":
         # Visible pen-lift gap between notehead and stem base.
         ay_gap = ay + tip_dir * (0.64 * sp)
         mid = np.array([0.5 * (ax + tip_x), 0.5 * (ay_gap + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay_gap]), mid, np.array([tip_x, tip_y]), n=12)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
 
     elif stem_arch == "center_piercing":
         # Stem shifted horizontally into the center of the notehead, piercing through it.
@@ -2836,14 +2938,14 @@ def draw_stem_and_flag(
         ay_c = ay + head_dir * (0.24 * sp)
         mid = np.array([0.5 * (ax_c + tip_x_c), 0.5 * (ay_c + tip_y)])
         stem_pts = _eval_quad(np.array([ax_c, ay_c]), mid, np.array([tip_x_c, tip_y]), n=12)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w * 1.05, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w * 1.05, local_style, kind="stem")
 
     elif stem_arch == "overshoot_notehead":
         # Stem hastily overshoots past the notehead by ~0.82 sp.
         ay_over = ay + head_dir * (0.82 * sp)
         mid = np.array([0.5 * (ax + tip_x), 0.5 * (ay_over + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay_over]), mid, np.array([tip_x, tip_y]), n=14)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w, local_style, kind="stem")
 
     elif stem_arch == "tremor_shaky":
         # High-frequency jagged/wavering hand tremor along the entire stem.
@@ -2858,7 +2960,7 @@ def draw_stem_and_flag(
         jitter_x[0] *= 0.25
         jitter_x[-1] *= 0.25 if beamed else 0.65
         stem_pts = np.column_stack((xs + jitter_x, ys))
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w * 0.96, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w * 0.96, local_style, kind="stem")
 
     elif stem_arch == "double_stroke_sketch":
         # Sketchy composer double-pass stem: two slightly offset, lightly diverging strokes.
@@ -2873,21 +2975,21 @@ def draw_stem_and_flag(
             n=12,
         )
         stem_pts = pts1
-        draw_calligraphic_polyline(canvas, pts1, color_rgb, max(0.7, stem_w * 0.80), local_style, kind="stem")
-        draw_calligraphic_polyline(canvas, pts2, color_rgb, max(0.7, stem_w * 0.74), local_style, kind="stem")
+        _dcp_stem(canvas, pts1, color_rgb, max(0.7, stem_w * 0.80), local_style, kind="stem")
+        _dcp_stem(canvas, pts2, color_rgb, max(0.7, stem_w * 0.74), local_style, kind="stem")
 
     elif stem_arch == "flared_base":
         # Stem widens into a distinct flared triangular foot / serif at the notehead attachment.
         mid = np.array([0.5 * (ax + tip_x), 0.5 * (ay + tip_y)])
         stem_pts = _eval_quad(np.array([ax, ay]), mid, np.array([tip_x, tip_y]), n=14)
-        draw_calligraphic_polyline(canvas, stem_pts, color_rgb, stem_w * 0.95, local_style, kind="stem")
+        _dcp_stem(canvas, stem_pts, color_rgb, stem_w * 0.95, local_style, kind="stem")
         foot_y = ay + tip_dir * (0.78 * sp)
         left_flare = np.array([[ax - 0.28 * sp, ay], [ax, foot_y]], dtype=np.float64)
         right_flare = np.array([[ax + 0.28 * sp, ay], [ax, foot_y]], dtype=np.float64)
         base_bar = np.array([[ax - 0.26 * sp, ay], [ax + 0.26 * sp, ay]], dtype=np.float64)
-        draw_calligraphic_polyline(canvas, left_flare, color_rgb, stem_w * 1.25, local_style, kind="stem")
-        draw_calligraphic_polyline(canvas, right_flare, color_rgb, stem_w * 1.25, local_style, kind="stem")
-        draw_calligraphic_polyline(canvas, base_bar, color_rgb, stem_w * 1.15, local_style, kind="stem")
+        _dcp_stem(canvas, left_flare, color_rgb, stem_w * 1.25, local_style, kind="stem")
+        _dcp_stem(canvas, right_flare, color_rgb, stem_w * 1.25, local_style, kind="stem")
+        _dcp_stem(canvas, base_bar, color_rgb, stem_w * 1.15, local_style, kind="stem")
 
     else:  # "whip_taper"
         # Firm lower stem that whips outward at the tip with a single-pass razor taper.
@@ -2900,7 +3002,7 @@ def draw_stem_and_flag(
         s_tip = dict(local_style)
         s_tip["taper_start"] = 0.05
         s_tip["taper_end"] = 0.32
-        draw_calligraphic_polyline(
+        _dcp_stem(
             canvas,
             stem_pts,
             color_rgb,
@@ -2973,7 +3075,7 @@ def draw_stem_and_flag(
         conn_path = _eval_catmull_rom(arr_ctrl, samples_per_seg=7) if use_looped else arr_ctrl
         conn_style = dict(style)
         conn_style["taper_end"] = max(float(style.get("taper_end", 0.12)), 0.22)
-        draw_calligraphic_polyline(canvas, conn_path, color_rgb, flag_w * 0.96, conn_style, kind="flag")
+        _draw_motor_aware_polyline(canvas, conn_path, color_rgb, flag_w * 0.96, conn_style, kind="flag", sp=sp, sub_tag="conn_flag")
         return
 
     for i in range(n_flags):
@@ -2995,6 +3097,100 @@ def draw_stem_and_flag(
             rng=rng,
             flag_x_dir=flag_x_dir,
         )
+
+
+def draw_fused_cursive_notehead_stem(
+    canvas: StrokeCanvas,
+    cx: float,
+    cy: float,
+    sp: float,
+    stem_dir: int,
+    stem_len: float,
+    n_flags: int,
+    color_rgb: RGBLike,
+    style: dict,
+    motor_rng: np.random.Generator,
+    *,
+    attach_frac: float = 0.52,
+    stem_slant_dx: float = 0.0,
+    motor_cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Draw a continuous single-stroke ``"9"``/``"d"`` ballistic notehead+stem gesture.
+
+    Re-centers ONLY the notehead subarc centroid within ``+-0.024 * sp`` of ``(cx, cy)``.
+    If ``n_flags >= 1``, anchors flags onto the actual synthesized stem tip.
+    """
+    from .motor_kinematics import synthesize_cursive_notehead_stem_loop
+
+    sdir = 1 if int(stem_dir) >= 0 else -1
+    head_dir = 1.0 if sdir == 1 else -1.0
+    stem_w = max(0.85, sp * float(style.get("stem_width_ratio", 0.135)))
+    size_scale = float(style.get("notehead_scale", 1.0))
+    aspect = float(np.clip(float(style.get("notehead_aspect", 1.0)), 0.55, 1.85))
+    angle_deg = float(style.get("notehead_angle_deg", -24.0))
+    cfg = motor_cfg if motor_cfg is not None else style.get("_motor_physics_cfg")
+
+    loop = synthesize_cursive_notehead_stem_loop(
+        hx=float(cx),
+        ny=float(cy),
+        sp=float(sp),
+        stem_dir=sdir,
+        stem_len=float(stem_len),
+        cfg=cfg,
+        rng=motor_rng,
+        attach_frac=float(attach_frac),
+        stem_slant_dx=float(stem_slant_dx),
+        size_scale=size_scale,
+        aspect=aspect,
+        angle_deg=angle_deg,
+    )
+    local_style = dict(style)
+    local_style["taper_start"] = 0.01
+    local_style["taper_end"] = float(motor_rng.uniform(0.05, 0.11))
+    # Prevent narrow nib modulation from leaving hollow pinholes inside the filled head loop
+    local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.78)
+    draw_calligraphic_polyline(
+        canvas,
+        loop["pts"],
+        color_rgb,
+        stem_w,
+        local_style,
+        kind="notehead",
+        width_profile=loop["width_profile"],
+        motor_synthesized=True,
+    )
+
+    flags_n = max(0, int(n_flags))
+    if flags_n >= 1:
+        flag_arch = resolve_flag_archetype(style)
+        flag_w = max(1.0, sp * float(style.get("flag_width_ratio", 0.22)))
+        stem_pts = loop["pts"][int(loop["stem_start"]) :]
+        l_stem = max(sp * 0.8, abs(float(loop["tip_y"]) - float(loop["head_cy"])))
+        flag_spacing = sp * float(motor_rng.uniform(0.60, 0.72))
+        if flags_n >= 4:
+            flag_spacing = min(flag_spacing, max(sp * 0.36, (l_stem * 0.82) / max(1, flags_n)))
+        flag_left_p = float(np.clip(style.get("flag_left_on_downstem_prob", 0.0) or 0.0, 0.0, 1.0))
+        flag_x_dir = -1.0 if (sdir == -1 and flag_left_p > 0.0 and float(motor_rng.random()) < flag_left_p) else 1.0
+        for i in range(flags_n):
+            frac = min(0.86 if flags_n >= 4 else 0.75, (i * flag_spacing) / max(sp * 1.2, l_stem))
+            anchor = _sample_point_along_stem(stem_pts, frac)
+            fx = float(anchor[0])
+            fy = float(anchor[1])
+            _draw_single_flag_archetype(
+                canvas=canvas,
+                arch=flag_arch,
+                fx=fx,
+                fy=fy,
+                sp=sp,
+                toward_head=head_dir,
+                flag_w=flag_w,
+                color_rgb=color_rgb,
+                style=style,
+                rng=motor_rng,
+                flag_x_dir=flag_x_dir,
+            )
+
+    return loop
 
 
 def compute_beam_geometry(
@@ -3220,6 +3416,30 @@ def draw_beam(
         out_p[:, 1] += 4.0 * ts * (1.0 - ts) * float(extra_sag_px)
         return out_p
 
+    def _dcp_beam(
+        _c: StrokeCanvas,
+        _pts: np.ndarray,
+        _col: RGBLike,
+        _w: float,
+        _st: dict,
+        kind: str = "beam",
+        junction_ts: Optional[Sequence[float]] = None,
+        width_profile: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    ) -> None:
+        _draw_motor_aware_polyline(
+            _c,
+            _pts,
+            _col,
+            _w,
+            _st,
+            kind=kind,
+            junction_ts=junction_ts,
+            width_profile=width_profile,
+            sp=sp,
+            allow_motor=(eff_beam_level == 0),
+            sub_tag=arch,
+        )
+
     if arch == "straight_classic":
         over = 0.06 * sp
         p0 = np.array([x0 - ux * over, y0 - uy * over])
@@ -3227,7 +3447,7 @@ def draw_beam(
         bow = float(rng.normal(0.0, 0.03 * sp))
         p1 = 0.5 * (p0 + p2) + np.array([nx * bow, ny * bow]) + sag_ctrl
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.45)
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w, local_style, kind="beam", junction_ts=junction_ts)
+        _dcp_beam(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "thick_marker":
         over = 0.08 * sp
@@ -3238,7 +3458,7 @@ def draw_beam(
         local_style["taper_end"] = 0.01
         local_style["nib_min_ratio"] = max(_get_style_min_ratio(style), 0.88)
         tm_w = min(base_w * 1.15, max(1.1, sp * 0.36)) if is_multi_beam else base_w * 1.95
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, tm_w, local_style, kind="beam", junction_ts=junction_ts)
+        _dcp_beam(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, tm_w, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "hairline_thin":
         over = 0.04 * sp
@@ -3246,7 +3466,7 @@ def draw_beam(
         p2 = np.array([x1 + ux * over, y1 + uy * over])
         p1 = 0.5 * (p0 + p2) + sag_ctrl
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.35)
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, max(0.85, base_w * 0.34), local_style, kind="beam", junction_ts=junction_ts)
+        _dcp_beam(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, max(0.85, base_w * 0.34), local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "arched_convex":
         # Pronounced upward rainbow arch (-y normal direction).
@@ -3255,7 +3475,7 @@ def draw_beam(
         p2 = np.array([x1 + ux * over, y1 + uy * over])
         arch_h = max(0.46 * sp, min(0.85 * sp, length * 0.14))
         p1 = 0.5 * (p0 + p2) - np.array([nx * arch_h, ny * arch_h]) + sag_ctrl
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.02, local_style, kind="beam", junction_ts=junction_ts)
+        _dcp_beam(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.02, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "sagged_concave":
         # Pronounced downward hammock sag (+y normal direction).
@@ -3264,7 +3484,7 @@ def draw_beam(
         p2 = np.array([x1 + ux * over, y1 + uy * over])
         sag_h = max(0.46 * sp, min(0.85 * sp, length * 0.14))
         p1 = 0.5 * (p0 + p2) + np.array([nx * sag_h, ny * sag_h]) + sag_ctrl
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.02, local_style, kind="beam", junction_ts=junction_ts)
+        _dcp_beam(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.02, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "tapered_wedge":
         # Single-pass smooth tapered wedge: thick at left end, progressively tapering to a fine tip at right.
@@ -3273,7 +3493,7 @@ def draw_beam(
         p1 = 0.5 * (p0 + p2) + sag_ctrl
         local_style["taper_start"] = 0.02
         local_style["taper_end"] = 0.08
-        draw_calligraphic_polyline(
+        _dcp_beam(
             canvas,
             _eval_quad(p0, p1, p2, n=max(16, n_pts)),
             color_rgb,
@@ -3293,7 +3513,7 @@ def draw_beam(
         p1 = 0.5 * (p0 + p2) + np.array([nx * float(rng.normal(0.0, 0.06 * sp)), ny * float(rng.normal(0.0, 0.06 * sp))]) + sag_ctrl
         local_style["taper_start"] = 0.24
         local_style["taper_end"] = 0.24
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.05, local_style, kind="beam", junction_ts=junction_ts)
+        _dcp_beam(canvas, _eval_quad(p0, p1, p2, n=max(16, n_pts)), color_rgb, base_w * 1.05, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "short_clipped":
         # Clipped/recessed beam stopping slightly short of outer stem edges.
@@ -3304,9 +3524,9 @@ def draw_beam(
         local_style["taper_end"] = 0.01
         if abs(extra_sag_px) > 1e-3:
             p1 = 0.5 * (p0 + p2) + sag_ctrl
-            draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w * 0.92, local_style, kind="beam", junction_ts=junction_ts)
+            _dcp_beam(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w * 0.92, local_style, kind="beam", junction_ts=junction_ts)
         else:
-            draw_calligraphic_polyline(canvas, np.vstack((p0, p2)), color_rgb, base_w * 0.92, local_style, kind="beam", junction_ts=junction_ts)
+            _dcp_beam(canvas, np.vstack((p0, p2)), color_rgb, base_w * 0.92, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "scribble_double_pass":
         # Hurried composer double-stroke beam: two slightly diverging/crossing passes.
@@ -3319,8 +3539,8 @@ def draw_beam(
         p2b = np.array([x1 + ux * 0.10 * sp - nx * sep * 0.8, y1 + uy * 0.10 * sp - ny * sep * 0.8])
         p1b = 0.5 * (p0b + p2b) + np.array([nx * 0.12 * sp, ny * 0.12 * sp]) + sag_ctrl
 
-        draw_calligraphic_polyline(canvas, _eval_quad(p0a, p1a, p2a, n=n_pts), color_rgb, max(1.0, base_w * 0.62), local_style, kind="beam", junction_ts=junction_ts)
-        draw_calligraphic_polyline(canvas, _eval_quad(p0b, p1b, p2b, n=n_pts), color_rgb, max(1.0, base_w * 0.58), local_style, kind="beam", junction_ts=junction_ts)
+        _dcp_beam(canvas, _eval_quad(p0a, p1a, p2a, n=n_pts), color_rgb, max(1.0, base_w * 0.62), local_style, kind="beam", junction_ts=junction_ts)
+        _dcp_beam(canvas, _eval_quad(p0b, p1b, p2b, n=n_pts), color_rgb, max(1.0, base_w * 0.58), local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "calligraphic_ribbon":
         # S-curved calligraphic ribbon beam with single-pass smooth central swell and nib contrast.
@@ -3334,7 +3554,7 @@ def draw_beam(
         local_style["nib_min_ratio"] = 0.20
         local_style["taper_start"] = 0.18
         local_style["taper_end"] = 0.18
-        draw_calligraphic_polyline(
+        _dcp_beam(
             canvas,
             curve,
             color_rgb,
@@ -3356,7 +3576,7 @@ def draw_beam(
         steps[-1] *= 0.2
         pts = _apply_sag_pts(np.column_stack((xs + nx * steps, ys + ny * steps)))
         local_style["wobble_px"] = max(2.2, float(style.get("wobble_px", 0.7)))
-        draw_calligraphic_polyline(canvas, pts, color_rgb, base_w * 0.96, local_style, kind="beam", junction_ts=junction_ts)
+        _dcp_beam(canvas, pts, color_rgb, base_w * 0.96, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "gapped_broken":
         # Pen-skip broken beam with 1-2 crisp ink-lift gaps on long beams only (no short-beam confetti).
@@ -3377,9 +3597,9 @@ def draw_beam(
                     if junction_ts
                     else None
                 )
-                draw_calligraphic_polyline(canvas, _apply_sag_pts(np.vstack((pa, pm, pb))), color_rgb, base_w, local_style, kind="beam", junction_ts=span_jts)
+                _dcp_beam(canvas, _apply_sag_pts(np.vstack((pa, pm, pb))), color_rgb, base_w, local_style, kind="beam", junction_ts=span_jts)
         else:
-            draw_calligraphic_polyline(canvas, _apply_sag_pts(np.vstack((p0, 0.5 * (p0 + p2), p2))), color_rgb, base_w, local_style, kind="beam", junction_ts=junction_ts)
+            _dcp_beam(canvas, _apply_sag_pts(np.vstack((p0, 0.5 * (p0 + p2), p2))), color_rgb, base_w, local_style, kind="beam", junction_ts=junction_ts)
 
     elif arch == "wide_spaced_bars":
         # Lean crisp beam bar (paired with 0.92*sp wide inter-beam spacing in multi-beam groups).
@@ -3388,7 +3608,7 @@ def draw_beam(
         p2 = np.array([x1 + ux * over, y1 + uy * over])
         p1 = 0.5 * (p0 + p2) + sag_ctrl
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), 0.50)
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, max(1.0, base_w * 0.76), local_style, kind="beam", junction_ts=junction_ts)
+        _dcp_beam(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, max(1.0, base_w * 0.76), local_style, kind="beam", junction_ts=junction_ts)
 
     else:  # "tight_crammed_bars"
         # Compact dense bar (paired with 0.42*sp tight inter-beam spacing in multi-beam groups).
@@ -3398,7 +3618,7 @@ def draw_beam(
         p1 = 0.5 * (p0 + p2) + np.array([nx * float(rng.normal(0.0, 0.04 * sp)), ny * float(rng.normal(0.0, 0.04 * sp))]) + sag_ctrl
         local_style["taper_start"] = 0.02
         local_style["taper_end"] = 0.02
-        draw_calligraphic_polyline(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w * 1.12, local_style, kind="beam", junction_ts=junction_ts)
+        _dcp_beam(canvas, _eval_quad(p0, p1, p2, n=n_pts), color_rgb, base_w * 1.12, local_style, kind="beam", junction_ts=junction_ts)
 
 
 def draw_ledger_line(

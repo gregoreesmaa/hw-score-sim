@@ -984,6 +984,7 @@ def draw_calligraphic_polyline(
     kind: str = "generic",
     junction_ts: Optional[Sequence[float]] = None,
     width_profile: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    motor_synthesized: bool = False,
 ) -> None:
     """Render a variable-width, unique-per-stroke calligraphic/handwritten path.
 
@@ -1012,7 +1013,19 @@ def draw_calligraphic_polyline(
         return
 
     step_px = max(0.45, min(1.15, bw * 0.35))
-    res_pts, t, total_len = _resample_polyline(pts_arr, step_px)
+    used_motor_fast_path = False
+    if motor_synthesized and 2 <= len(pts_arr) <= MAX_POLYLINE_PTS and bool(np.all(np.isfinite(pts_arr))):
+        diffs_m = np.diff(pts_arr, axis=0)
+        seg_lens_m = np.hypot(diffs_m[:, 0], diffs_m[:, 1])
+        total_len = float(np.sum(seg_lens_m))
+        max_seg_m = float(np.max(seg_lens_m)) if len(seg_lens_m) > 0 else 0.0
+        if total_len >= 1e-4 and math.isfinite(total_len) and max_seg_m <= step_px:
+            res_pts = pts_arr
+            t = np.concatenate(([0.0], np.cumsum(seg_lens_m))) / total_len
+            t[-1] = 1.0
+            used_motor_fast_path = True
+    if not used_motor_fast_path:
+        res_pts, t, total_len = _resample_polyline(pts_arr, step_px)
     if total_len < 1e-4 or len(res_pts) < 2:
         r = np.array([max(0.5, bw * 0.5)], dtype=np.float64)
         a = np.array([1.0], dtype=np.float64)
@@ -1031,6 +1044,8 @@ def draw_calligraphic_polyline(
     ny = tx
 
     # 1. Per-stroke smooth quadratic/cubic bow + micro-tremor.
+    # Always draw from rng with the base style parameters so motor_synthesized=True
+    # does not desync canvas.rng for subsequent glyphs on the page.
     wobble_px = float(style.get("wobble_px", 0.7))
     tremor_px = float(style.get("tremor_px", 0.25))
     if kind == "beam":
@@ -1044,17 +1059,19 @@ def draw_calligraphic_polyline(
     if wobble_px > 0.0:
         b1 = float(rng.normal(0.0, wobble_px * 0.55 * len_scale))
         b2 = float(rng.normal(0.0, wobble_px * 0.45 * len_scale))
-        bow = b1 * (4.0 * t * (1.0 - t)) + b2 * (4.0 * t * (1.0 - t) * (2.0 * t - 1.0))
-        res_pts[:, 0] += nx * bow
-        res_pts[:, 1] += ny * bow
+        if not motor_synthesized:
+            bow = b1 * (4.0 * t * (1.0 - t)) + b2 * (4.0 * t * (1.0 - t) * (2.0 * t - 1.0))
+            res_pts[:, 0] += nx * bow
+            res_pts[:, 1] += ny * bow
 
     if tremor_px > 0.0:
         n_knots = max(3, int(total_len / 6.0) + 2)
         tn_raw, tt_raw = _smooth_1d_noise_pair(rng, len(res_pts), n_knots)
-        trem_n = tn_raw * (tremor_px * len_scale)
-        trem_t = tt_raw * (tremor_px * 0.35 * len_scale)
-        res_pts[:, 0] += nx * trem_n + tx * trem_t
-        res_pts[:, 1] += ny * trem_n + ty * trem_t
+        if not motor_synthesized:
+            trem_n = tn_raw * (tremor_px * len_scale)
+            trem_t = tt_raw * (tremor_px * 0.35 * len_scale)
+            res_pts[:, 0] += nx * trem_n + tx * trem_t
+            res_pts[:, 1] += ny * trem_n + ty * trem_t
 
     # Recompute tangents after perturbation for accurate nib angle.
     grad2 = _polyline_grad(res_pts)
@@ -1161,15 +1178,18 @@ def draw_calligraphic_polyline(
     alphas = np.ones_like(t)
 
     # Optional ink-pool swell at endpoints (fountain pen / quill landing & lift).
-    ink_pool = float(style.get("ink_pooling", style.get("ink_pool", 0.25)))
-    if ink_pool > 0.0 and total_len > 3.0:
-        if rng.random() < min(0.85, 0.35 + ink_pool):
+    raw_ink_pool = float(style.get("ink_pooling", style.get("ink_pool", 0.25)))
+    # Cap redundant endpoint surges when inverse-speed width modulation is active,
+    # while keeping rng branch thresholds aligned with raw_ink_pool to preserve canvas.rng sync.
+    ink_pool = min(raw_ink_pool, 0.12) if motor_synthesized else raw_ink_pool
+    if raw_ink_pool > 0.0 and total_len > 3.0:
+        if rng.random() < min(0.85, 0.35 + raw_ink_pool):
             pool_s = float(rng.uniform(0.10, 0.35)) * ink_pool
             sigma_s = max(0.03, min(0.10, 2.5 / max(total_len, 1.0)))
             g_start = np.exp(-0.5 * (t / sigma_s) ** 2)
             widths += bw * pool_s * g_start
             alphas = np.minimum(1.0, alphas + 0.2 * g_start)
-        if rng.random() < min(0.75, 0.25 + ink_pool * 0.8):
+        if rng.random() < min(0.75, 0.25 + raw_ink_pool * 0.8):
             pool_e = float(rng.uniform(0.08, 0.30)) * ink_pool
             sigma_e = max(0.03, min(0.10, 2.5 / max(total_len, 1.0)))
             g_end = np.exp(-0.5 * ((1.0 - t) / sigma_e) ** 2)
@@ -1670,6 +1690,8 @@ def draw_filled_blob(
     style: dict,
     hollow: bool = False,
     open_gap: float = 0.0,
+    sp: Optional[float] = None,
+    arch: Optional[str] = None,
 ) -> None:
     """Render an organic handwritten notehead (filled blob or hollow calligraphic loop).
 
@@ -1881,7 +1903,49 @@ def draw_filled_blob(
     _do_flick = False
     _flick_sgn = 1.0
     _flick_len = 0.0
-    if _nh_blob_org and rx >= 3.0:
+    _motor_active_blob = bool(style.get("_motor_physics_active", False)) and not hollow
+    if _motor_active_blob:
+        _eff_sp_blob = float(sp) if sp is not None else float(style.get("_motor_sp", 0.0) or 0.0)
+        _eff_arch_blob = str(arch if arch is not None else (style.get("_motor_arch") or "oval")).strip().lower()
+        _eff_fd_blob = float(style.get("_motor_fill_density", style.get("notehead_fill_density", 1.0)) or 1.0)
+        _motor_pinhole_p = float(np.clip(style.get("motor_pinhole_prob", 0.0) or 0.0, 0.0, 1.0))
+        _eligible_motor_pinhole = (
+            _eff_sp_blob >= 11.0
+            and _eff_arch_blob == "oval"
+            and _eff_fd_blob >= 0.72
+        )
+        if _nh_blob_org and rx >= 3.0:
+            _b_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x36B10B) & 0x7FFFFFFF
+            _b_rng = np.random.default_rng(_b_seed)
+            _spd_b = float(np.clip(style.get("_nh_speed_u", 0.0) or 0.0, -1.0, 1.0))
+            g_tilt = np.float32(_b_rng.uniform(-0.18, 0.18))
+            g_tilt_y = np.float32(_b_rng.uniform(-0.12, 0.12))
+            patch *= np.clip(np.float32(1.0) + g_tilt * nx + g_tilt_y * ny, np.float32(0.72), np.float32(1.0))
+            if not _eligible_motor_pinhole:
+                slit_prob = float(np.clip(0.22 + 0.16 * max(0.0, _spd_b) - 0.10 * max(0.0, -_spd_b), 0.10, 0.40))
+                if rx >= 3.2 and float(_b_rng.random()) < slit_prob:
+                    sx_c = np.float32(_b_rng.uniform(-0.24, 0.24))
+                    sy_c = np.float32(_b_rng.uniform(-0.22, 0.22))
+                    sr_c = np.float32(_b_rng.uniform(0.24, 0.40))
+                    dip_c = np.float32(_b_rng.uniform(0.32, 0.56))
+                    d2_slit = ((nx - sx_c) / sr_c) ** 2 + ((ny - sy_c) / (sr_c * np.float32(0.82))) ** 2
+                    patch *= np.float32(1.0) - dip_c * np.exp(-np.float32(1.5) * d2_slit)
+            if float(_b_rng.random()) < (0.24 + 0.14 * max(0.0, _spd_b)):
+                _do_flick = True
+                _flick_sgn = 1.0 if float(_b_rng.random()) < 0.5 else -1.0
+                _flick_len = float(_b_rng.uniform(0.14, 0.28)) * rx
+        if _eligible_motor_pinhole and _motor_pinhole_p > 0.0:
+            _ph_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0xA16060) & 0x7FFFFFFF
+            _ph_rng = np.random.default_rng(_ph_seed)
+            if float(_ph_rng.random()) < _motor_pinhole_p:
+                sx_c = np.float32(_ph_rng.uniform(-0.18, 0.18))
+                sy_c = np.float32(_ph_rng.uniform(-0.16, 0.16))
+                sr_c = np.float32(_ph_rng.uniform(0.18, 0.30))
+                # Hard-cap micro-pinhole alpha attenuation <= 0.10.
+                dip_c = np.float32(_ph_rng.uniform(0.03, 0.10))
+                d2_ph = ((nx - sx_c) / sr_c) ** 2 + ((ny - sy_c) / (sr_c * np.float32(0.85))) ** 2
+                patch *= np.float32(1.0) - dip_c * np.exp(-np.float32(1.6) * d2_ph)
+    elif _nh_blob_org and rx >= 3.0:
         _b_seed = (int(round(cx * 16.0)) * 73856093 ^ int(round(cy * 16.0)) * 19349663 ^ 0x36B10B) & 0x7FFFFFFF
         _b_rng = np.random.default_rng(_b_seed)
         _spd_b = float(np.clip(style.get("_nh_speed_u", 0.0) or 0.0, -1.0, 1.0))

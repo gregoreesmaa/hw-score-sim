@@ -5110,6 +5110,7 @@ def render_score_handwritten(
     real_paper_prob: float = 1.0,
     inter_system_blank_prob: float = 0.0,
     is_continuation_page: bool = False,
+    motor_physics_prob: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -5254,6 +5255,28 @@ def render_score_handwritten(
         style["ink_blot_prob"] = 0.0
         style["palm_smear_prob"] = 0.0
         style["dog_ear_prob"] = 0.0
+    if motor_physics_prob is None:
+        eff_motor_physics_prob = float(np.clip(float(style.get("motor_physics_prob", 0.0) or 0.0), 0.0, 1.0))
+    else:
+        eff_motor_physics_prob = float(np.clip(float(motor_physics_prob), 0.0, 1.0))
+    motor_kin_info: Dict[str, Any] = {"enabled": False, "active": False, "mode": "off", "micro_v6_fields": {}}
+    motor_physics_active = False
+    motor_physics_mode = "off"
+    if eff_motor_physics_prob > 0.0:
+        from . import motor_kinematics as _mk_mod
+
+        motor_kin_info = _mk_mod.resolve_page_motor_kinematics(style, seed, eff_motor_physics_prob)
+        motor_physics_active = bool(motor_kin_info["active"])
+        motor_physics_mode = str(motor_kin_info["mode"])
+        if motor_physics_active:
+            style["_motor_physics_active"] = True
+            style["_motor_physics_mode"] = motor_physics_mode
+            style["_motor_physics_cfg"] = motor_kin_info
+            style["_motor_seed"] = int(seed)
+            if "motor_pinhole_prob" in raw_style:
+                style["motor_pinhole_prob"] = float(np.clip(float(raw_style["motor_pinhole_prob"] or 0.0), 0.0, 1.0))
+            if "motor_cursive_loop_prob" in raw_style:
+                style["motor_cursive_loop_prob"] = float(np.clip(float(raw_style["motor_cursive_loop_prob"] or 0.0), 0.0, 1.0))
     rng = random.Random(seed)
     np_rng = np.random.default_rng(seed)
 
@@ -7269,6 +7292,70 @@ def render_score_handwritten(
                         roll_lean = float(np_rng.normal(0.0, chord_stag * 0.45)) if (chord_stag > 0.0 and n_heads >= 2) else 0.0
                         if motor_ev is not None and n_heads >= 2:
                             roll_lean = (1.0 - motor_coupling_strength) * roll_lean + motor_coupling_strength * float(motor_ev["chord_tilt_sp"])
+                        if motor_physics_active:
+                            ev_style["_motor_sys_idx"] = int(cur_active_sys_idx)
+                            ev_style["_motor_ev_idx"] = int(m_idx * 1000 + ev_idx)
+                            chord_style["_motor_sys_idx"] = int(cur_active_sys_idx)
+                            chord_style["_motor_ev_idx"] = int(m_idx * 1000 + ev_idx)
+                        # Pre-decide fused "9"/"d" cursive notehead+stem loop BEFORE L7360
+                        # strictly from an independent child RNG (never touching np_rng!).
+                        use_fused_loop = False
+                        pre_stem_side_decided = False
+                        pre_is_wrong_side = False
+                        pre_is_center_stem = False
+                        pre_ss_override: Optional[bool] = None
+                        cursive_rng: Optional[np.random.Generator] = None
+                        if (
+                            motor_physics_active
+                            and motor_physics_mode in ("cursive_loop", "full_kinematics")
+                            and n_heads == 1
+                            and eff_bg is None
+                            and not ev.is_grace
+                            and not getattr(ev, "is_cue", False)
+                            and not getattr(ev, "xstaff_beam_id", None)
+                            and not is_tab_ev
+                            and str(ev.duration_kind).strip().lower() not in (
+                                "whole", "half", "breve", "minim", "2", "semibreve", "1", "double-whole", "double_whole"
+                            )
+                            and (stem_dir in (-1, 1))
+                            and (ev.stem_dir != 0)
+                            and len(meas.voices_present) <= 1
+                            and not style.get("notehead_shape")
+                        ):
+                            _nh_shape0 = (
+                                ev.noteheads[0]
+                                if len(getattr(ev, "noteheads", ())) > 0
+                                else None
+                            )
+                            _nh_shape_norm = str(_nh_shape0 or "").strip().lower()
+                            _has_tremolo_ev = any(
+                                (str(a) == "tremolo" or str(a).startswith(("tremolo-", "tremolo_")))
+                                for a in (ev.articulations or ())
+                            )
+                            if _nh_shape_norm in ("", "normal") and not _has_tremolo_ev:
+                                from .motor_kinematics import make_motor_rng as _make_m_rng
+                                from .scorestroke_vectors import load_scorestroke_bank as _load_ss_b, resolve_scorestroke_blend as _res_ss_b
+
+                                cursive_rng = _make_m_rng(seed, cur_active_sys_idx, m_idx * 1000 + ev_idx, "cursive_loop")
+                                pre_is_wrong_side = bool(wrong_p > 0.0 and float(cursive_rng.random()) < wrong_p)
+                                pre_is_center_stem = bool(
+                                    (not pre_is_wrong_side) and center_p > 0.0 and float(cursive_rng.random()) < center_p
+                                )
+                                pre_stem_side_decided = True
+                                _ss_bl = _res_ss_b(chord_style)
+                                _ss_ok = False
+                                if _ss_bl > 0.0:
+                                    _ss_bk = _load_ss_b()
+                                    _ss_ok = bool(_ss_bk.available and float(cursive_rng.random()) < _ss_bl)
+                                pre_ss_override = _ss_ok
+                                _fused_p = float(np.clip(style.get("motor_cursive_loop_prob", 0.65), 0.0, 1.0))
+                                if (
+                                    not pre_is_wrong_side
+                                    and not pre_is_center_stem
+                                    and not _ss_ok
+                                    and float(cursive_rng.random()) < _fused_p
+                                ):
+                                    use_fused_loop = True
                         ev_bends = getattr(ev, "bends", ()) or ()
                         step_acc_iter = (
                             list(zip(ev.staff_steps, ev.accidentals))
@@ -7357,17 +7444,19 @@ def render_score_handwritten(
                                 if h_i < len(getattr(ev, "noteheads", ()))
                                 else None
                             )
-                            glyph_variants.draw_notehead(
-                                canvas=canvas,
-                                duration_kind=ev.duration_kind,
-                                cx=hx,
-                                cy=ny,
-                                sp=eff_sp,
-                                color_rgb=ev_ink_rgb,
-                                style=chord_style,
-                                rng=np_rng,
-                                notehead_shape=nh_shape,
-                            )
+                            if not use_fused_loop:
+                                glyph_variants.draw_notehead(
+                                    canvas=canvas,
+                                    duration_kind=ev.duration_kind,
+                                    cx=hx,
+                                    cy=ny,
+                                    sp=eff_sp,
+                                    color_rgb=ev_ink_rgb,
+                                    style=chord_style,
+                                    rng=np_rng,
+                                    notehead_shape=nh_shape,
+                                    scorestroke_override=pre_ss_override,
+                                )
 
                             bend_info = ev_bends[h_i] if h_i < len(ev_bends) else None
                             if bend_info is not None:
@@ -7475,6 +7564,7 @@ def render_score_handwritten(
                         # Stem & Flag (skipped on TAB fret-number staves)
                         tip_y = min(ys_note) if stem_dir == 1 else max(ys_note)
                         stem_x = ex + (eff_sp * 0.52 if stem_dir == 1 else -eff_sp * 0.52)
+                        tip_x = stem_x
                         far_y = max(ys_note) if stem_dir == 1 else min(ys_note)
                         n_flags_ev = 0
                         if ev.duration_kind not in ("whole", "breve") and not is_tab_ev and ev.stem_dir != 0:
@@ -7489,7 +7579,15 @@ def render_score_handwritten(
                             )
                             stem_len = max(base_stem_sp * eff_sp * stem_len_mult + extra_flag_len, abs(far_y - anchor_y) + 2.8 * eff_sp * stem_len_mult + extra_flag_len)
                             edge_sign = 1.0 if stem_dir == 1 else -1.0
-                            if eff_bg is None and wrong_p > 0.0 and float(np_rng.random()) < wrong_p:
+                            if pre_stem_side_decided and cursive_rng is not None:
+                                if pre_is_wrong_side:
+                                    edge_sign = -edge_sign
+                                    attach_frac = 0.48
+                                elif pre_is_center_stem:
+                                    attach_frac = float(cursive_rng.uniform(-0.10, 0.10))
+                                else:
+                                    attach_frac = 0.52 + float(np.clip(cursive_rng.normal(0.0, 0.03), -0.06, 0.06))
+                            elif eff_bg is None and wrong_p > 0.0 and float(np_rng.random()) < wrong_p:
                                 edge_sign = -edge_sign
                                 attach_frac = 0.48
                             elif center_p > 0.0 and float(np_rng.random()) < center_p:
@@ -7497,6 +7595,7 @@ def render_score_handwritten(
                             else:
                                 attach_frac = 0.52 + float(np_rng.normal(0.0, 0.03))
                             stem_x = ex + edge_sign * eff_sp * attach_frac
+                            tip_x = stem_x
                             tip_y = anchor_y - stem_dir * stem_len
 
                             if ev.is_grace:
@@ -7562,19 +7661,53 @@ def render_score_handwritten(
                                 if abs(ev_pressure - 1.0) > 1e-4:
                                     stem_style_ev = dict(ev_style)
                                     stem_style_ev["stroke_scale"] = float(ev_style.get("stroke_scale", 1.0)) * ev_pressure
-                                glyph_variants.draw_stem_and_flag(
-                                    canvas=canvas,
-                                    x=stem_x,
-                                    y0=far_y,
-                                    y1=tip_y,
-                                    sp=sp,
-                                    flags=n_flags,
-                                    stem_up=(stem_dir == 1),
-                                    color_rgb=ev_ink_rgb,
-                                    style=stem_style_ev,
-                                    rng=np_rng,
-                                    scale_length=False,
-                                )
+                                if use_fused_loop and cursive_rng is not None:
+                                    _slant_f_deg = float(
+                                        np.clip(
+                                            float(stem_style_ev.get("slant_deg", 0.0))
+                                            + float(stem_style_ev.get("_page_stem_slant_bias", 0.0))
+                                            + float(cursive_rng.normal(0.0, 2.5)),
+                                            -10.0,
+                                            10.0,
+                                        )
+                                    )
+                                    _slant_dx_f = (stem_dir * stem_len) * math.tan(math.radians(_slant_f_deg)) * 0.85
+                                    _fused_res = glyph_variants.draw_fused_cursive_notehead_stem(
+                                        canvas=canvas,
+                                        cx=xs_note[0],
+                                        cy=ys_note[0],
+                                        sp=eff_sp,
+                                        stem_dir=stem_dir,
+                                        stem_len=stem_len,
+                                        n_flags=n_flags,
+                                        color_rgb=ev_ink_rgb,
+                                        style=stem_style_ev,
+                                        motor_rng=cursive_rng,
+                                        attach_frac=attach_frac,
+                                        stem_slant_dx=_slant_dx_f,
+                                        motor_cfg=motor_kin_info,
+                                    )
+                                    xs_note[0] = float(_fused_res["head_cx"])
+                                    ys_note[0] = float(_fused_res["head_cy"])
+                                    step_to_y[ev.staff_steps[0]] = float(_fused_res["head_cy"])
+                                    far_y = float(_fused_res["head_cy"])
+                                    stem_x = float(_fused_res["stem_x"])
+                                    tip_x = float(_fused_res["tip_x"])
+                                    tip_y = float(_fused_res["tip_y"])
+                                else:
+                                    glyph_variants.draw_stem_and_flag(
+                                        canvas=canvas,
+                                        x=stem_x,
+                                        y0=far_y,
+                                        y1=tip_y,
+                                        sp=sp,
+                                        flags=n_flags,
+                                        stem_up=(stem_dir == 1),
+                                        color_rgb=ev_ink_rgb,
+                                        style=stem_style_ev,
+                                        rng=np_rng,
+                                        scale_length=False,
+                                    )
 
                         # Cursive pen-lift ligatures between consecutive same-voice notes
                         if not ev.is_grace:
@@ -7585,19 +7718,21 @@ def render_score_handwritten(
                             if prev_n is not None and eff_lig_prob > 0.0 and float(np_rng.random()) < eff_lig_prob:
                                 u_lig = float(np_rng.random())
                                 if u_lig < 0.45:
-                                    glyph_variants.draw_cursive_ligature(
-                                        canvas, "notehead_to_notehead_swoop",
-                                        (prev_n["x"] + 0.45 * sp, prev_n["y_head"]),
-                                        (ex - 0.45 * sp, cur_y_head),
-                                        sp, ink_rgb, ev_style, np_rng, stem_dir=stem_dir,
-                                    )
+                                    if not use_fused_loop:
+                                        glyph_variants.draw_cursive_ligature(
+                                            canvas, "notehead_to_notehead_swoop",
+                                            (prev_n["x"] + 0.45 * sp, prev_n["y_head"]),
+                                            (ex - 0.45 * sp, cur_y_head),
+                                            sp, ink_rgb, ev_style, np_rng, stem_dir=stem_dir,
+                                        )
                                 elif u_lig < 0.78:
-                                    glyph_variants.draw_cursive_ligature(
-                                        canvas, "notehead_to_stem_base_hook",
-                                        (prev_n["x"] + 0.40 * sp, prev_n["y_head"]),
-                                        (stem_x, far_y),
-                                        sp, ink_rgb, ev_style, np_rng, stem_dir=stem_dir,
-                                    )
+                                    if not use_fused_loop:
+                                        glyph_variants.draw_cursive_ligature(
+                                            canvas, "notehead_to_stem_base_hook",
+                                            (prev_n["x"] + 0.40 * sp, prev_n["y_head"]),
+                                            (stem_x, far_y),
+                                            sp, ink_rgb, ev_style, np_rng, stem_dir=stem_dir,
+                                        )
                                 elif prev_n["n_flags"] > 0 and not prev_n["beamed"] and eff_bg is None:
                                     glyph_variants.draw_cursive_ligature(
                                         canvas, "flag_to_flag_return_loop",
@@ -7606,7 +7741,7 @@ def render_score_handwritten(
                                         sp, ink_rgb, ev_style, np_rng, stem_dir=stem_dir,
                                     )
                             prev_note_by_voice[v_id] = {
-                                "x": ex, "y_head": cur_y_head, "stem_x": stem_x,
+                                "x": (xs_note[0] if use_fused_loop else ex), "y_head": cur_y_head, "stem_x": stem_x,
                                 "tip_y": tip_y, "n_flags": n_flags_ev, "beamed": eff_bg is not None,
                             }
 
@@ -7783,7 +7918,12 @@ def render_score_handwritten(
                                 ev_top_y,
                                 max(sp * 0.85, fing_y - (len(ev_fings) - 1) * sp * 0.85) - sp * 0.85,
                             )
-                        skyline.reserve(ex - sp * 0.65, ex + sp * 0.65, ev_top_y, ev_bot_y)
+                        skyline.reserve(
+                            min(ex, xs_note[0], stem_x, tip_x) - sp * 0.65 if use_fused_loop else ex - sp * 0.65,
+                            max(ex, xs_note[0], stem_x, tip_x) + sp * 0.65 if use_fused_loop else ex + sp * 0.65,
+                            ev_top_y,
+                            ev_bot_y,
+                        )
 
                         # Track for tuplet brackets
                         if ev.tuplet_id is not None and ev.tuplet_actual and not ev.is_grace:
@@ -7794,7 +7934,7 @@ def render_score_handwritten(
                             )
 
                         rendered_notes[(m_idx, ev_idx)] = (
-                            ex,
+                            (xs_note[0] if use_fused_loop else ex),
                             step_to_y,
                             stem_dir,
                             min(min(ys_note), tip_y),
@@ -7923,6 +8063,10 @@ def render_score_handwritten(
 
                         beam_draw_style = dict(style)
                         beam_draw_style["sub_beam_thinning"] = sub_beam_thin
+                        if motor_physics_active:
+                            beam_draw_style["_motor_sys_idx"] = int(cur_active_sys_idx)
+                            beam_draw_style["_motor_ev_idx"] = int(m_idx * 1000 + grp_ord)
+                            beam_draw_style["_beam_level"] = 0
                         if n_beams >= 4:
                             beam_step = min(beam_step, sp * 0.44)
                             beam_draw_style["beam_thickness_scale"] = (
@@ -9860,6 +10004,8 @@ def render_score_handwritten(
         "margin_clearance_px": margin_clearance_px,
         "ink_defects_baked": True,
     }
+    if eff_motor_physics_prob > 0.0 and motor_kin_info.get("micro_v6_fields"):
+        handoff_meta.setdefault("micro_v6", {}).update(motor_kin_info["micro_v6_fields"])
 
     gt_payload: Dict[str, Any] = {
         "score_title": score.title,

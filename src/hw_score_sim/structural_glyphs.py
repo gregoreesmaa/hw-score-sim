@@ -1545,6 +1545,8 @@ def _emit_acc_stroke(
     cfg: dict,
     sp: float,
     rng: np.random.Generator,
+    *,
+    use_motor: bool = True,
 ) -> None:
     if cfg["jagged"] and len(pts) >= 2:
         # Insert crisp sawtooth mid-kinks along segments for jagged zigzag morphology.
@@ -1560,6 +1562,36 @@ def _emit_acc_stroke(
                 out.append(p0 + 0.68 * d - np.array([nx * amp, ny * amp]))
             out.append(p1)
         pts = np.asarray(out, dtype=np.float64)
+
+    motor_active = (
+        use_motor
+        and bool(local_style.get("_motor_physics_active", False))
+        and str(local_style.get("_motor_physics_mode", "off")) == "full_kinematics"
+    )
+    if motor_active:
+        from .motor_kinematics import make_motor_rng, synthesize_open_stroke
+
+        m_seed = int(local_style.get("_motor_seed", 0))
+        m_sys = int(local_style.get("_motor_sys_idx", 0))
+        m_ev = int(local_style.get("_motor_ev_idx", 0))
+        m_key = f"acc_{int(round(float(pts[0, 0]) * 8.0))}_{int(round(float(pts[0, 1]) * 8.0))}_{len(pts)}"
+        m_rng = make_motor_rng(m_seed, m_sys, m_ev, m_key)
+        m_pts, m_wp = synthesize_open_stroke(
+            pts,
+            local_style.get("_motor_physics_cfg"),
+            m_rng,
+            pin_endpoints=True,
+            max_bow_px=min(1.1, 0.08 * sp),
+        )
+        draw_calligraphic_polyline(
+            canvas, m_pts, color_rgb, width, local_style, kind="accidental", width_profile=m_wp, motor_synthesized=True
+        )
+        if cfg["double_pass"]:
+            off = rng.normal(0.0, 0.065 * sp, size=(1, 2))
+            draw_calligraphic_polyline(
+                canvas, m_pts + off, color_rgb, width * 0.82, local_style, kind="accidental", width_profile=m_wp, motor_synthesized=True
+            )
+        return
 
     draw_calligraphic_polyline(canvas, pts, color_rgb, width, local_style, kind="accidental")
     if cfg["double_pass"]:
@@ -1620,7 +1652,7 @@ def draw_accidental_variant(
                 ss_strokes = ss_bank.sample_glyph_strokes("accidental", kind, x, y, sp, rng, style=local_style)
                 if ss_strokes:
                     for st_pts in ss_strokes:
-                        _emit_acc_stroke(canvas, st_pts, ink, base_w * 0.95, local_style, cfg, sp, rng)
+                        _emit_acc_stroke(canvas, st_pts, ink, base_w * 0.95, local_style, cfg, sp, rng, use_motor=False)
                     return
 
     def _xform(arr: np.ndarray, jit: float = 0.03) -> np.ndarray:

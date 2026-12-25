@@ -563,13 +563,37 @@ def draw_slur_variant(
     p2 = np.array([x0 + dx * t2, y0 + dy * t2 + arch_dir * h2], dtype=np.float64)
     curve = _eval_cubic(p0, p1, p2, p3, n=n_pts)
 
+    _slur_motor_active = (
+        bool(style.get("_motor_physics_active", False))
+        and str(style.get("_motor_physics_mode", "off")) in ("stem_beam", "full_kinematics")
+    )
+    _slur_motor_wp: Optional[Callable[[np.ndarray], np.ndarray]] = None
+    if _slur_motor_active:
+        from .motor_kinematics import make_motor_rng, synthesize_slur_stroke
+
+        _m_seed = int(style.get("_motor_seed", 0))
+        _m_sys = int(style.get("_motor_sys_idx", 0))
+        _m_ev = int(style.get("_motor_ev_idx", 0))
+        _m_key = f"slur_{int(round(x0 * 8.0))}_{int(round(y0 * 8.0))}_{int(round(x1 * 8.0))}"
+        _m_rng = make_motor_rng(_m_seed, _m_sys, _m_ev, _m_key)
+        curve, _slur_motor_wp = synthesize_slur_stroke(curve, style.get("_motor_physics_cfg"), _m_rng)
+
     if arch == "dashed_editorial_slur":
         n_dash = max(3, min(8, int(span / (sp * 1.1))))
         seg = max(2, len(curve) // (2 * n_dash))
         for i in range(0, len(curve) - 1, seg * 2):
             chunk = curve[i : min(len(curve), i + seg + 1)]
             if len(chunk) >= 2:
-                draw_calligraphic_polyline(canvas, chunk, color_rgb, base_w * 0.85, style, kind="slur")
+                draw_calligraphic_polyline(
+                    canvas,
+                    chunk,
+                    color_rgb,
+                    base_w * 0.85,
+                    style,
+                    kind="slur",
+                    width_profile=_slur_motor_wp,
+                    motor_synthesized=_slur_motor_active,
+                )
         return
 
     w_mult = 1.45 if arch == "heavy_broad_nib_crescent" else (0.78 if arch == "high_romantic_dome" else 1.0)
@@ -606,8 +630,25 @@ def draw_slur_variant(
             0.58,
             1.38,
         )
+    if _slur_motor_active and _slur_motor_wp is not None:
+        if slur_wp is not None:
+            _base_slur_wp = slur_wp
+            slur_wp = lambda t_arr, bw_fn=_base_slur_wp, mw_fn=_slur_motor_wp: np.clip(
+                np.asarray(bw_fn(t_arr), dtype=np.float64) * np.asarray(mw_fn(t_arr), dtype=np.float64),
+                0.45,
+                2.0,
+            )
+        else:
+            slur_wp = _slur_motor_wp
     draw_calligraphic_polyline(
-        canvas, curve, color_rgb, base_w * w_mult, lst, kind="slur", width_profile=slur_wp
+        canvas,
+        curve,
+        color_rgb,
+        base_w * w_mult,
+        lst,
+        kind="slur",
+        width_profile=slur_wp,
+        motor_synthesized=_slur_motor_active,
     )
 
     if arch == "hooked_serif_ends":
