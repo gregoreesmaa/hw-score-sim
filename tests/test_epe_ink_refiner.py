@@ -6,6 +6,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
@@ -36,9 +37,13 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from eval_ink_refiner_poc import (  # noqa: E402
+    _build_uniomr_decoder,
+    _collect_image_paths,
+    _refine_epe_fullpage,
     audit_zero_drift_geometry,
     compute_patch16_antifingerprint_auc,
     evaluate_uniomr_token_agreement,
+    extract_soft_stroke_mask_np,
     run_eval,
 )
 from train_neural_ink_refiner import run_training  # noqa: E402
@@ -346,3 +351,294 @@ def test_zero_drift_gate_catches_erased_dot_and_phantom_blob_and_uniomr_hook() -
         [clean_rgb], [clean_rgb], decode_fn=_drifting_decoder, max_delta_ser=0.02
     )
     assert fail_omr["passed"] is False and fail_omr["delta_ser"] == 0.5
+
+
+def test_local_bg_vignette_robustness_and_soft_hairline_preservation() -> None:
+    h, w = 128, 128
+    mask = np.zeros((h, w), dtype=np.float32)
+    for y in (28, 36, 44, 52, 60):
+        mask[y : y + 1, 16 : w - 16] = 1.0
+    mask[40:48, 48:56] = 1.0  # notehead
+    mask[76:78, 60:62] = 1.0  # 2x2 dot
+
+    # Strong low-frequency vignette from 0.58 (left) to 0.96 (right)
+    ramp = np.linspace(0.58, 0.96, w, dtype=np.float32)[None, :]
+    bg_grid = np.broadcast_to(ramp, (h, w)).copy()
+    # Keep ink contrast >= 0.22 relative to local background (so bright-side ink is ~0.74)
+    vignetted_luma = np.where(mask > 0.5, bg_grid - 0.25, bg_grid)
+    vignetted_rgb = np.repeat(vignetted_luma[..., None], 3, axis=-1).astype(np.float32)
+
+    audit = audit_zero_drift_geometry(mask, vignetted_rgb, halo_radius=4, min_fg_recall=0.995)
+    assert audit["passed"] is True, f"Vignette drift false-failed audit: {audit}"
+    assert audit["bg_spurious_blobs"] == 0
+    assert audit["fg_pixel_recall"] == 1.0
+
+    # Genuine phantom blob inside bright region must still be caught against local_bg
+    bad_vignette = vignetted_rgb.copy()
+    bad_vignette[100:104, 100:104, :] = 0.50  # 0.96 - 0.50 = 0.46 > 0.20
+    audit_bad = audit_zero_drift_geometry(mask, bad_vignette, halo_radius=4, min_fg_recall=0.995)
+    assert audit_bad["passed"] is False
+    assert audit_bad["bg_spurious_blobs"] >= 1
+
+    # Soft/anti-aliased 1px hairline & dot (contrast ~0.12 -> would clip at 0.5) must be retained
+    soft_img = np.full((64, 64, 3), 0.95, dtype=np.float32)
+    soft_img[20:21, 12:48, :] = 0.82  # 1px hairline, contrast 0.13
+    soft_img[44:46, 30:32, :] = 0.80  # 2x2 faint dot, contrast 0.15
+    soft_mask = extract_soft_stroke_mask_np(soft_img)
+    assert float(soft_mask[20, 20]) > 0.25, "Faint 1px hairline should not be clipped at 0.5"
+    assert float(soft_mask[44, 30]) > 0.25, "Faint 2x2 dot should not be clipped at 0.5"
+
+    # Erasing that faint dot must fail audit_zero_drift_geometry at default fg_threshold=0.25
+    erased_soft = soft_img.copy()
+    erased_soft[44:46, 30:32, :] = 0.95
+    soft_fail = audit_zero_drift_geometry(soft_mask, erased_soft, halo_radius=3)
+    assert soft_fail["passed"] is False
+    assert soft_fail["erased_micro_components"] >= 1
+
+
+def test_patch16_reports_ink_bearing_and_background_aucs() -> None:
+    rng = np.random.default_rng(123)
+    mask = np.zeros((128, 128), dtype=np.float32)
+    for y in (24, 32, 40, 48, 56):
+        mask[y : y + 1, 12:116] = 1.0
+    mask[36:44, 44:54] = 1.0
+
+    real_crops = []
+    raw_crops = []
+    ref_crops = []
+    for _ in range(6):
+        noise_r = rng.normal(0.0, 0.015, (128, 128, 1)).astype(np.float32)
+        real_im = np.clip(0.88 + noise_r - 0.65 * mask[..., None], 0.0, 1.0)
+        raw_im = np.clip(0.96 - 0.85 * mask[..., None], 0.0, 1.0)
+        ref_im = np.clip(0.90 + 0.5 * noise_r - 0.70 * mask[..., None], 0.0, 1.0)
+        real_crops.append(np.repeat(real_im, 3, axis=-1))
+        raw_crops.append(np.repeat(raw_im, 3, axis=-1))
+        ref_crops.append(np.repeat(ref_im, 3, axis=-1))
+
+    res = compute_patch16_antifingerprint_auc(
+        real_crops=real_crops,
+        raw_sim_crops=raw_crops,
+        refined_sim_crops=ref_crops,
+        patches_per_crop=24,
+        seed=42,
+    )
+    for key in ("ink_bearing", "background"):
+        assert key in res
+        sub = res[key]
+        assert sub["insufficient_patches"] is False
+        assert sub["n_patches_per_domain"] >= 8
+        for mkey in (
+            "auc_before",
+            "auc_after_frozen",
+            "auc_after_retrained",
+            "overall_clf_after_frozen",
+            "overall_clf_after_retrained",
+        ):
+            assert 0.0 <= sub[mkey] <= 1.0
+
+
+def test_collect_image_paths_image_fallback_era_filter_and_stratified_sampling(tmp_path: Path) -> None:
+    manifest = tmp_path / "manifest.jsonl"
+    rows = []
+    for i in range(10):
+        p18 = tmp_path / f"img_18c_{i}.png"
+        p19 = tmp_path / f"img_19c_{i}.png"
+        p21 = tmp_path / f"img_21c_{i}.png"
+        for p in (p18, p19, p21):
+            Image.new("RGB", (32, 32), (240, 240, 240)).save(p)
+        # Uses "image" key (without "image_path" or "real_path")
+        rows.append({"image": str(p18), "era": "18c", "style": "classical"})
+        rows.append({"image": str(p19), "era": "19c", "style": "classical"})
+        rows.append({"image": str(p21), "era": "20c_21c", "style": "modern"})
+    manifest.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+    # Era filter '<=18c,19c' includes '18c' + '19c' and excludes '20c_21c'
+    picked = _collect_image_paths(str(manifest), limit=8, eras="<=18c,19c", seed=7)
+    assert len(picked) == 8
+    names = [p.name for p in picked]
+    assert not any("21c" in n for n in names)
+    n18 = sum("18c" in n for n in names)
+    n19 = sum("19c" in n for n in names)
+    assert n18 == 4 and n19 == 4, f"Expected balanced stratified sample (4/4), got {n18}/{n19}"
+
+    # Deterministic given same seed
+    assert _collect_image_paths(str(manifest), limit=8, eras="<=18c,19c", seed=7) == picked
+
+
+def test_cut_ckpt_eval_mutual_exclusion_and_fullpage_uniomr_decoder_wiring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mvd_dir = Path(__file__).resolve().parents[2] / "sheet-music-converter" / "tmp-train" / "mvd"
+    if not mvd_dir.exists():
+        pytest.skip("Sibling sheet-music-converter/tmp-train/mvd not present")
+    if str(mvd_dir) not in sys.path:
+        sys.path.insert(0, str(mvd_dir))
+
+    import train_cut_rism  # type: ignore[import-not-found]
+    import eval_uni_northstar_infer as ns_infer  # type: ignore[import-not-found]
+    import uni_decode_core as decode_core  # type: ignore[import-not-found]
+
+    # 1. Mutual exclusion of --ckpt and --cut-ckpt
+    with pytest.raises(ValueError, match="exactly one"):
+        run_eval(["--sim-dir", str(tmp_path), "--real-dir", str(tmp_path)])
+    with pytest.raises(ValueError, match="exactly one"):
+        run_eval(["--ckpt", "a.pt", "--cut-ckpt", "b.pt", "--sim-dir", str(tmp_path), "--real-dir", str(tmp_path)])
+
+    # 2. Create full-page (100x120) sim & real images + native stroke_mask G-buffers
+    sim_dir = tmp_path / "sim"
+    real_dir = tmp_path / "real"
+    sim_dir.mkdir()
+    real_dir.mkdir()
+    sim_manifest = sim_dir / "manifest.jsonl"
+    real_manifest = real_dir / "manifest.jsonl"
+
+    full_mask = np.zeros((120, 100), dtype=np.float32)
+    for y in (32, 40, 48, 56, 64):
+        full_mask[y : y + 1, 12:88] = 1.0
+    full_mask[44:52, 40:48] = 1.0
+    full_mask[72:74, 45:47] = 1.0
+
+    sim_rows = []
+    real_rows = []
+    for i in range(4):
+        sp = sim_dir / f"sim_{i}.png"
+        mp = sim_dir / f"mask_{i}.png"
+        rp = real_dir / f"real_{i}.png"
+        sim_u8 = ((1.0 - 0.85 * full_mask) * 255).astype(np.uint8)
+        real_u8 = ((0.90 - 0.72 * full_mask) * 255).astype(np.uint8)
+        Image.fromarray(np.repeat(sim_u8[..., None], 3, axis=-1), mode="RGB").save(sp)
+        Image.fromarray((full_mask * 255).astype(np.uint8), mode="L").save(mp)
+        Image.fromarray(np.repeat(real_u8[..., None], 3, axis=-1), mode="RGB").save(rp)
+        sim_rows.append({"image": str(sp), "mask_path": str(mp)})
+        real_rows.append({"image": str(rp), "era": "19c", "style": "classical"})
+    sim_manifest.write_text("\n".join(json.dumps(r) for r in sim_rows) + "\n", encoding="utf-8")
+    real_manifest.write_text("\n".join(json.dumps(r) for r in real_rows) + "\n", encoding="utf-8")
+
+    # 3. Save a tiny near-identity CUT-RISM generator checkpoint
+    cut_cfg = train_cut_rism.CutRismConfig(ngf=8, ndf=8, n_blocks=1)
+    gen = train_cut_rism.ResNetGenerator(ngf=8, n_blocks=1)
+    with torch.no_grad():
+        gen.conv_out[1].weight.zero_()
+        gen.conv_out[1].bias.zero_()
+    cut_ckpt_path = tmp_path / "cut_tiny.pt"
+    torch.save({"step": 1, "best_score": 0.0, "config": cut_cfg.to_dict(), "gen": gen.state_dict()}, cut_ckpt_path)
+
+    # 4. Mock UniOMR checkpoint loader + NorthStar preprocess/decode to verify full-page temp PNG contract
+    dummy_omr_ckpt = tmp_path / "omr_dummy.pt"
+    dummy_omr_ckpt.write_bytes(b"dummy")
+
+    class _DummyModel(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.cfg = SimpleNamespace(vocab_size=100, max_mem_tokens=256)
+
+    observed_sizes: list[tuple[int, int]] = []
+    observed_temp_paths: list[Path] = []
+    observed_dec_args: list[Any] = []
+
+    monkeypatch.setattr(decode_core, "load_uni_checkpoint", lambda p, d: (_DummyModel(), SimpleNamespace(vocab_size=100, max_mem_tokens=256), {}))
+    monkeypatch.setattr(decode_core, "_vocab_spec", lambda vsz: (0, 1, 2, 3, {}, {}))
+
+    def _fake_preprocess(image_path: str | Path, **kwargs: Any) -> dict[str, Any]:
+        p = Path(image_path)
+        assert p.exists(), "Temp PNG must exist when passed to _preprocess_page_image"
+        observed_temp_paths.append(p)
+        with Image.open(p) as im:
+            observed_sizes.append(im.size)
+            rgb = im.convert("RGB")
+        return {
+            "pil_im": rgb,
+            "img_t_cpu": torch.zeros((1, 3, rgb.height, rgb.width), dtype=torch.float32),
+            "page_dec_args": kwargs["dec_args"],
+        }
+
+    def _fake_decode_view(**kwargs: Any) -> dict[str, Any]:
+        observed_dec_args.append(kwargs["dec_args"])
+        return {"toks": ["<sys>", "4c", "4d", "="]}
+
+    monkeypatch.setattr(ns_infer, "_preprocess_page_image", _fake_preprocess)
+    monkeypatch.setattr(ns_infer, "_decode_view_candidate", _fake_decode_view)
+
+    out_json = tmp_path / "cut_eval.json"
+    report = run_eval(
+        [
+            "--cut-ckpt",
+            str(cut_ckpt_path),
+            "--sim-dir",
+            str(sim_manifest),
+            "--real-dir",
+            str(real_manifest),
+            "--real-era",
+            "<=18c,19c",
+            "--halo-radius",
+            "4",
+            "--min-fg-recall",
+            "0.995",
+            "--n-samples",
+            "2",
+            "--crop-size",
+            "64",
+            "--uniomr-ckpt",
+            str(dummy_omr_ckpt),
+            "--device",
+            "cpu",
+            "--out-json",
+            str(out_json),
+        ]
+    )
+
+    assert report["mode"] == "cut_rism"
+    assert report["zero_drift_gate"]["halo_radius"] == 4
+    assert report["zero_drift_gate"]["passed"] is True
+    assert "mean_vertical_drift_px" in report["zero_drift_gate"]
+    assert report["patch16_antifingerprint"]["ink_bearing"]["n_patches_per_domain"] >= 8
+    assert report["patch16_antifingerprint"]["background"]["n_patches_per_domain"] >= 8
+    assert report["uniomr_token_agreement"]["enabled"] is True
+    assert report["uniomr_token_agreement"]["delta_ser"] == 0.0
+    assert report["overall_passed"] is True
+
+    # Verify full native resolution (100x120) was decoded (NOT 64x64 crop!) and temp PNGs were unlinked
+    assert len(observed_sizes) == 4  # 2 raw + 2 translated
+    assert all(sz == (100, 120) for sz in observed_sizes), f"Expected full-page (100, 120), got {observed_sizes}"
+    assert all(not tp.exists() for tp in observed_temp_paths), "Temp PNGs must be unlinked in finally:"
+    assert observed_dec_args[0].max_dim == 1536
+    assert observed_dec_args[0].min_max_dim == 1280
+    assert observed_dec_args[0].bar_kv_rewind is True
+
+    # 5. Also verify temp PNG cleanup even if _preprocess_page_image raises
+    bad_temp_paths: list[Path] = []
+
+    def _boom_preprocess(image_path: str | Path, **kwargs: Any) -> dict[str, Any]:
+        bad_temp_paths.append(Path(image_path))
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ns_infer, "_preprocess_page_image", _boom_preprocess)
+    dec_fn = _build_uniomr_decoder(str(dummy_omr_ckpt), device="cpu")
+    with pytest.raises(RuntimeError, match="boom"):
+        dec_fn(np.zeros((120, 100, 3), dtype=np.float32))
+    assert len(bad_temp_paths) == 1 and not bad_temp_paths[0].exists()
+
+
+def test_refine_epe_fullpage_tiled_blend() -> None:
+    torch.manual_seed(3)
+    model = EpeInkRefiner(EpeInkRefinerConfig(in_channels=2, base_ch=16, enc_blocks=1, mid_blocks=1, dec_blocks=1))
+    model.eval()
+    mask = np.zeros((150, 130), dtype=np.float32)
+    for y in (30, 38, 46, 54, 62, 100, 108, 116, 124, 132):
+        mask[y : y + 1, 12:118] = 1.0
+    mask[80:82, 64:66] = 1.0
+    ref = _make_style_crop(paper_rgb=(0.90, 0.85, 0.74), ink_rgb=(0.18, 0.14, 0.10), size=64)
+
+    out = _refine_epe_fullpage(
+        model,
+        mask,
+        ref,
+        tile_size=64,
+        tile_overlap=16,
+        max_side=64,
+        seed=42,
+    )
+    assert out.shape == (150, 130, 3)
+    assert float(out.min()) >= 0.0 and float(out.max()) <= 1.0
+    audit = audit_zero_drift_geometry(mask, out, halo_radius=model.cfg.halo_radius, min_fg_recall=0.995)
+    assert audit["passed"] is True, f"Tiled full-page EpeInkRefiner audit failed: {audit}"
