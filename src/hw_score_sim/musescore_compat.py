@@ -1561,18 +1561,26 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                             wnum = int(wedge_el.attrib.get("number", "1") or "1")
                             if wtype in ("crescendo", "diminuendo"):
                                 open_hairpins[(d_staff, wnum)] = (wtype, m_idx, dir_beat, placement)
-                            elif wtype == "stop" and (d_staff, wnum) in open_hairpins:
-                                wkind, sm, sb, wpl = open_hairpins.pop((d_staff, wnum))
-                                staff_hairpins[d_staff].append(
-                                    HairpinSpan(
-                                        kind=wkind,
-                                        start_measure=sm,
-                                        start_beat=sb,
-                                        end_measure=m_idx,
-                                        end_beat=dir_beat,
-                                        placement=wpl,
+                            elif wtype == "stop":
+                                h_key = (d_staff, wnum)
+                                if h_key not in open_hairpins:
+                                    # Fallback match any staff of the same part with same wedge number
+                                    # (e.g. grand-staff piano where <wedge type="stop"> omits <staff>
+                                    # and defaults to staff 1 after a staff-2 crescendo/diminuendo).
+                                    match = next((k for k in open_hairpins if k[1] == wnum), None)
+                                    h_key = match if match is not None else h_key
+                                if h_key in open_hairpins:
+                                    wkind, sm, sb, wpl = open_hairpins.pop(h_key)
+                                    staff_hairpins[h_key[0]].append(
+                                        HairpinSpan(
+                                            kind=wkind,
+                                            start_measure=sm,
+                                            start_beat=sb,
+                                            end_measure=m_idx,
+                                            end_beat=dir_beat,
+                                            placement=wpl,
+                                        )
                                     )
-                                )
                         # Octave shift (8va / 8vb / 15ma / 15mb)
                         oct_el = dt.find("octave-shift")
                         if oct_el is not None:
