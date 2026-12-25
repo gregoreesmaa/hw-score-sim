@@ -311,6 +311,7 @@ def build_spatial_v6(
     gamma = float(raw.get("gamma", st.get("duration_spacing_gamma", 0.60) or 0.60))
     bar_w_cv = float(raw.get("bar_w_cv", 0.0))
     spearman = float(raw.get("spearman_dx_dt", 1.0))
+    r2_dx_dt = float(raw.get("r2_dx_dt", spearman * spearman))
     max_occ = float(raw.get("max_core_occlusion_frac", 0.0))
     crowded = bool(raw.get("crowded_touching", min_gap < 1.15))
     drift_sp = float(raw.get("cross_staff_beat_drift_sp", st.get("cross_staff_beat_drift_sp", 0.0) or 0.0))
@@ -322,6 +323,7 @@ def build_spatial_v6(
             "gamma": round(gamma, 4),
             "bar_w_cv": round(bar_w_cv, 4),
             "spearman_dx_dt": round(spearman, 4),
+            "r2_dx_dt": round(r2_dx_dt, 4),
             "max_core_occlusion_frac": round(max_occ, 4),
             "crowded_touching": crowded,
             "cross_staff_beat_drift_sp": round(drift_sp, 4),

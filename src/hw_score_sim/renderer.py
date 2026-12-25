@@ -1921,31 +1921,76 @@ def _compute_beat_x_map(
         beat_keys = [0]
     unique_beats = [k / 96.0 for k in beat_keys]
 
-    hw_spacing_mode = str(style.get("hw_spacing_mode") or style.get("spacing_mode") or "duration").strip().lower()
-    use_density_driven = hw_spacing_mode == "density_driven"
+    is_tablet_sp = bool(style.get("is_tablet_stylus", False)) or (
+        str(style.get("substrate") or "").strip().lower() == "tablet_dark"
+    )
+    hw_spacing_mode = (
+        "duration"
+        if is_tablet_sp
+        else str(style.get("hw_spacing_mode") or style.get("spacing_mode") or "duration").strip().lower()
+    )
+    nonprop_modes = ("quasi_uniform_elastic", "measure_cramped_elastic", "density_driven")
+    is_nonprop_mode = hw_spacing_mode in nonprop_modes
 
     fn = getattr(layout_mod, "compute_quirky_note_positions", None)
     beat_xs: Optional[List[float]] = None
-    if use_density_driven:
-        # Density-driven (non-duration-proportional) horizontal spacing (arXiv:2610.28899):
-        # distributes distinct onsets by local event density rather than strict beat duration.
-        pad_l = min(sp * 0.8, (x_end - x_start) * 0.06)
-        pad_r = min(sp * 0.8, (x_end - x_start) * 0.06)
-        usable = max(8.0, (x_end - x_start) - pad_l - pad_r)
-        m_u = len(unique_beats)
-        if m_u == 1:
-            beat_xs = [x_start + pad_l + 0.25 * usable]
-        else:
-            # Weight each step by local symbol count (density) + mild organic jitter
+    if fn is not None and x_end > x_start + 2.0:
+        try:
+            durs = [max(0.125, unique_beats[i + 1] - unique_beats[i]) for i in range(len(unique_beats) - 1)]
+            durs.append(durs[-1] if durs else 1.0)
             counts_by_k: Dict[int, int] = {}
             for ev in events:
                 if not (isinstance(ev, NoteEvent) and ev.is_grace):
                     k_ev = int(round(ev.beat_offset * 96.0))
                     counts_by_k[k_ev] = counts_by_k.get(k_ev, 0) + 1
+            ev_counts = [counts_by_k.get(k_b, 1) for k_b in beat_keys]
+            call_style = style if not is_tablet_sp else dict(style, hw_spacing_mode="duration")
+            try:
+                xs = fn(
+                    beat_offsets=unique_beats,
+                    bar_x0=x_start,
+                    bar_x1=x_end,
+                    sp=sp,
+                    style=call_style,
+                    rng=np_rng,
+                    durations=durs,
+                    event_counts=ev_counts,
+                )
+            except TypeError:
+                xs = fn(
+                    beat_offsets=unique_beats,
+                    bar_x0=x_start,
+                    bar_x1=x_end,
+                    sp=sp,
+                    style=call_style,
+                    rng=np_rng,
+                    durations=durs,
+                )
+            if xs is not None and len(xs) == len(unique_beats):
+                beat_xs = [float(x) for x in xs]
+        except Exception:
+            beat_xs = None
+
+    if beat_xs is None and is_nonprop_mode:
+        # Fallback for mock layout_mod without compute_quirky_note_positions
+        pad_l = min(sp * 0.8, (x_end - x_start) * 0.06)
+        pad_r = min(sp * 0.3, (x_end - x_start) * 0.05) if hw_spacing_mode == "measure_cramped_elastic" else min(sp * 0.8, (x_end - x_start) * 0.06)
+        usable = max(8.0, (x_end - x_start) - pad_l - pad_r)
+        m_u = len(unique_beats)
+        if m_u == 1:
+            beat_xs = [x_start + pad_l + 0.25 * usable]
+        else:
+            counts_by_k = {}
+            for ev in events:
+                if not (isinstance(ev, NoteEvent) and ev.is_grace):
+                    k_ev = int(round(ev.beat_offset * 96.0))
+                    counts_by_k[k_ev] = counts_by_k.get(k_ev, 0) + 1
+            dens_c = 0.35 if hw_spacing_mode == "density_driven" else 0.15
+            sigma_col = 0.30 if hw_spacing_mode == "density_driven" else float(np_rng.uniform(0.28, 0.48))
             weights = np.array(
                 [
-                    (1.0 + 0.35 * min(3, counts_by_k.get(beat_keys[idx_u], 1)))
-                    * float(np_rng.uniform(0.88, 1.14))
+                    (1.0 + dens_c * min(3, counts_by_k.get(beat_keys[idx_u], 1)))
+                    * float(np.clip(np.exp(np_rng.normal(0.0, sigma_col)), 0.30, 3.20))
                     for idx_u in range(m_u - 1)
                 ],
                 dtype=np.float64,
@@ -1953,23 +1998,6 @@ def _compute_beat_x_map(
             cum = np.concatenate(([0.0], np.cumsum(weights)))
             cum /= max(float(cum[-1]), 1e-6)
             beat_xs = [float(x_start + pad_l + c * usable) for c in cum]
-    elif fn is not None and x_end > x_start + 2.0:
-        try:
-            durs = [max(0.125, unique_beats[i + 1] - unique_beats[i]) for i in range(len(unique_beats) - 1)]
-            durs.append(durs[-1] if durs else 1.0)
-            xs = fn(
-                beat_offsets=unique_beats,
-                bar_x0=x_start,
-                bar_x1=x_end,
-                sp=sp,
-                style=style,
-                rng=np_rng,
-                durations=durs,
-            )
-            if xs is not None and len(xs) == len(unique_beats):
-                beat_xs = [float(x) for x in xs]
-        except Exception:
-            beat_xs = None
 
     if beat_xs is None:
         pad_l = (x_end - x_start) * 0.08
@@ -5431,19 +5459,34 @@ def render_score_handwritten(
     _spatial_inversions: int = 0
     _spatial_dx_dt: List[Tuple[float, float]] = []
     _spatial_bar_ws: List[float] = []
-    _spatial_spacing_mode = str(style.get("hw_spacing_mode") or style.get("spacing_mode") or "duration").strip().lower()
+    _raw_spacing_mode = str(style.get("hw_spacing_mode") or style.get("spacing_mode") or "duration").strip().lower()
+    _spatial_spacing_mode = "duration" if (clean_paper or is_tablet_stylus) else _raw_spacing_mode
+    _is_nonprop_elastic_mode = _spatial_spacing_mode in (
+        "quasi_uniform_elastic",
+        "measure_cramped_elastic",
+        "density_driven",
+    )
     _has_multi_staff = any(len(s.staves) >= 2 for s in systems if not s.is_blank_prerule)
     _req_drift = style.get("cross_staff_beat_drift_sp")
-    if _req_drift is not None:
+    if clean_paper or is_tablet_stylus:
+        page_cross_staff_beat_drift_sp = 0.0
+    elif _req_drift is not None:
         page_cross_staff_beat_drift_sp = float(np.clip(float(_req_drift), 0.0, 1.2))
-    elif _has_multi_staff and not clean_paper and not is_tablet_stylus:
+    elif _has_multi_staff:
         _drift_rng = np.random.default_rng((int(seed) ^ 0xC5BD1F) & 0x7FFFFFFF)
-        if float(_drift_rng.random()) < 0.32:
+        if _is_nonprop_elastic_mode:
+            page_cross_staff_beat_drift_sp = round(float(_drift_rng.uniform(0.4, 1.2)), 4)
+        elif float(_drift_rng.random()) < 0.32:
             page_cross_staff_beat_drift_sp = round(float(_drift_rng.uniform(0.4, 1.2)), 4)
         else:
             page_cross_staff_beat_drift_sp = 0.0
     else:
         page_cross_staff_beat_drift_sp = 0.0
+    _col_phase_lag_cap_sp = (
+        page_cross_staff_beat_drift_sp
+        if (_is_nonprop_elastic_mode and _has_multi_staff and not clean_paper and not is_tablet_stylus)
+        else 0.0
+    )
     _m10_distractors_drawn: List[str] = []
     _xstaff_beams_drawn: int = 0
     _prev_active_sys_bot_y: Optional[float] = None
@@ -6567,9 +6610,33 @@ def render_score_handwritten(
                         # Coherent per-staff beat drift (0.4-1.2 sp on >=25% of multi-staff pages, G2)
                         staff_drift_x = (
                             float(np_rng.uniform(-page_cross_staff_beat_drift_sp, page_cross_staff_beat_drift_sp)) * sp
-                            if (s_idx >= 1 and page_cross_staff_beat_drift_sp > 1e-4)
+                            if (s_idx >= 1 and page_cross_staff_beat_drift_sp > 1e-4 and _col_phase_lag_cap_sp <= 1e-4)
                             else 0.0
                         )
+                        # Per-column, per-staff AR(1) horizontal phase lag (±1.2 sp) across ALL staves
+                        # when column-elastic non-proportional spacing is active (i46-05).
+                        if _col_phase_lag_cap_sp > 1e-4:
+                            _col_lag_state_sp = 0.0
+                            _col_keys_sorted = sorted(
+                                {
+                                    int(round(ev_k.beat_offset * 96.0))
+                                    for ev_k in meas.events
+                                    if not (isinstance(ev_k, NoteEvent) and ev_k.is_grace)
+                                }
+                            )
+                            _col_lag_by_k: Dict[int, float] = {}
+                            _lag_cap = min(1.2, _col_phase_lag_cap_sp)
+                            for _bk_l in _col_keys_sorted:
+                                _col_lag_state_sp = float(
+                                    np.clip(
+                                        0.55 * _col_lag_state_sp + float(np_rng.normal(0.0, 0.50 * _lag_cap)),
+                                        -_lag_cap,
+                                        _lag_cap,
+                                    )
+                                )
+                                _col_lag_by_k[_bk_l] = _col_lag_state_sp * sp
+                        else:
+                            _col_lag_by_k = {}
                         for idx_e, ev_e in enumerate(meas.events):
                             base_x = shared_b2x(ev_e.beat_offset)
                             if isinstance(ev_e, NoteEvent) and ev_e.is_grace:
@@ -6581,11 +6648,12 @@ def render_score_handwritten(
                                 if b_key in staff_beat_cache:
                                     slop_x = staff_beat_cache[b_key]
                                 else:
+                                    _col_lag_x = _col_lag_by_k.get(b_key, 0.0)
                                     slop_x = (
                                         float(np.clip(np_rng.normal(0.0, cross_staff_slop_sp * 0.65 * sp), -cross_staff_slop_sp * sp, cross_staff_slop_sp * sp))
                                         if cross_staff_slop_sp > 1e-4
                                         else 0.0
-                                    ) + staff_drift_x
+                                    ) + staff_drift_x + _col_lag_x
                                     staff_beat_cache[b_key] = slop_x
                                 nudge = getattr(ev_e, "x_nudge_sp", 0.0) * sp
                                 cand = float(np.clip(base_x + nudge + slop_x, x_lo_m, x_hi_m))
@@ -9716,16 +9784,25 @@ def render_score_handwritten(
             _rx = np.argsort(np.argsort(_dx_arr)).astype(np.float64)
             _rt = np.argsort(np.argsort(_dt_arr)).astype(np.float64)
             _spearman_dx_dt = round(float(np.corrcoef(_rx, _rt)[0, 1]), 4)
+            _log_dt = np.log2(np.maximum(_dt_arr, 1e-6))
+            if float(np.std(_log_dt)) > 1e-6:
+                _r_lin = float(np.corrcoef(_dx_arr, _log_dt)[0, 1])
+                _r2_dx_dt = round(float(_r_lin * _r_lin), 4)
+            else:
+                _r2_dx_dt = 0.0
         else:
             _spearman_dx_dt = 0.0
+            _r2_dx_dt = 0.0
     else:
         _spearman_dx_dt = 1.0
+        _r2_dx_dt = 1.0
     spatial_v6: Dict[str, Any] = {
         "min_onset_gap_sp": _min_gap_sp,
         "onset_inversions": int(_spatial_inversions),
         "gamma": round(float(styles.resolve_ductus_param(style, "duration_spacing_gamma", 0.60)), 4),
         "bar_w_cv": _bar_w_cv,
         "spearman_dx_dt": _spearman_dx_dt,
+        "r2_dx_dt": _r2_dx_dt,
         "max_core_occlusion_frac": 0.0,
         "crowded_touching": _crowded_touching,
         "cross_staff_beat_drift_sp": round(float(page_cross_staff_beat_drift_sp), 4),

@@ -1204,6 +1204,13 @@ def draw_margin_annotations(
     return drawn
 
 
+NONPROP_ELASTIC_SPACING_MODES: tuple[str, ...] = (
+    "quasi_uniform_elastic",
+    "measure_cramped_elastic",
+    "density_driven",
+)
+
+
 def compute_quirky_note_positions(
     beat_offsets: Sequence[float],
     bar_x0: float,
@@ -1212,14 +1219,19 @@ def compute_quirky_note_positions(
     style: dict[str, Any],
     rng: np.random.Generator,
     durations: Optional[Sequence[float]] = None,
+    event_counts: Optional[Sequence[int]] = None,
 ) -> list[float]:
     """Compute human-like non-uniform horizontal note positions within a measure.
 
-    Applies duration-power spacing (``duration_spacing_gamma``), post-downbeat breath,
-    organic beat stretching/compression, right-barline cramming (``end_bar_cram``),
-    piecewise late-bar panic elbow (``bar_end_panic_strength``), and per-note jitter
-    while strictly preserving monotonic order (``x[i] + min_gap <= x[i+1]``) inside
-    ``[bar_x0, bar_x1]``.
+    Supports both duration-proportional spacing (``"duration"``, default) and
+    non-proportional column-elastic spacing modes (``"quasi_uniform_elastic"``,
+    ``"measure_cramped_elastic"``, ``"density_driven"``).
+
+    Applies duration-power spacing (``duration_spacing_gamma``) in ``"duration"``
+    mode, or Smashcima column-elastic log-normal width multipliers in non-proportional
+    modes, plus right-barline cramming (``end_bar_cram``), piecewise late-bar panic
+    elbow (``bar_end_panic_strength``), and per-note jitter while strictly preserving
+    monotonic order (``x[i] + min_gap <= x[i+1]``) inside ``[bar_x0, bar_x1]``.
     """
     from .styles import resolve_ductus_param
 
@@ -1230,6 +1242,13 @@ def compute_quirky_note_positions(
         raise ValueError(f"bar_x1 ({bar_x1}) must be greater than bar_x0 ({bar_x0})")
 
     bar_w = float(bar_x1 - bar_x0)
+    is_tablet = bool(style.get("is_tablet_stylus", False)) or (
+        str(style.get("substrate") or "").strip().lower() == "tablet_dark"
+    )
+    raw_spacing_mode = str(style.get("hw_spacing_mode") or style.get("spacing_mode") or "duration").strip().lower()
+    hw_spacing_mode = "duration" if is_tablet else raw_spacing_mode
+    is_nonprop_elastic = hw_spacing_mode in NONPROP_ELASTIC_SPACING_MODES
+
     spacing_jitter = float(np.clip(style.get("spacing_jitter", 0.20), 0.0, 0.80))
     end_bar_cram = float(np.clip(style.get("end_bar_cram", 0.15), 0.0, 0.80))
     gamma = float(np.clip(resolve_ductus_param(style, "duration_spacing_gamma", 1.0), 0.12, 1.35))
@@ -1237,8 +1256,12 @@ def compute_quirky_note_positions(
     panic_str = float(np.clip(resolve_ductus_param(style, "bar_end_panic_strength", 0.0), 0.0, 0.85))
     downbeat_boost = float(np.clip(resolve_ductus_param(style, "downbeat_weight_boost", 0.0), 0.0, 0.42))
 
-    left_pad = min(max(0.8 * sp, 1.0), 0.14 * bar_w)
-    right_pad = min(max(0.7 * sp, 1.0), 0.12 * bar_w)
+    if hw_spacing_mode == "measure_cramped_elastic":
+        left_pad = min(max(0.45 * sp, 1.0), 0.12 * bar_w)
+        right_pad = min(max(0.30 * sp, 1.0), 0.10 * bar_w)
+    else:
+        left_pad = min(max(0.8 * sp, 1.0), 0.14 * bar_w)
+        right_pad = min(max(0.7 * sp, 1.0), 0.12 * bar_w)
     x_min = float(bar_x0 + left_pad)
     x_max = float(bar_x1 - right_pad)
     usable_w = max(x_max - x_min, 1e-3)
@@ -1252,7 +1275,18 @@ def compute_quirky_note_positions(
     b_max = float(beats[-1])
     span = b_max - b_min
 
-    if span <= 1e-9:
+    if is_nonprop_elastic:
+        # Ignore rhythmic dt/duration scaling (R^2(dx, dt) -> 0): build base u purely
+        # from column index or local event density, then apply column-elastic warping.
+        if event_counts is not None and len(event_counts) == n:
+            cnts = np.minimum(3.0, np.maximum(0.0, np.asarray(event_counts[:-1], dtype=np.float64)))
+            dens_coeff = 0.35 if hw_spacing_mode == "density_driven" else 0.15
+            du_base = 1.0 + dens_coeff * cnts
+        else:
+            du_base = np.ones(n - 1, dtype=np.float64)
+        u = np.concatenate(([0.0], np.cumsum(du_base)))
+        u /= max(u[-1], 1e-9)
+    elif span <= 1e-9:
         u = np.linspace(0.0, 1.0, n, dtype=np.float64)
     elif abs(gamma - 1.0) > 1e-3 or downbeat_boost > 1e-4 or (durations is not None and len(durations) == n):
         dt = np.maximum(np.diff(beats), 1e-4)
@@ -1276,18 +1310,36 @@ def compute_quirky_note_positions(
     # so dense beamed runs still exhibit human burst-crowding while min_gap preserves core separation.
     _density_ratio = usable_w / max(1.0, float(n) * max(1e-3, float(sp)))
     _cram_atten = float(np.clip(0.35 + 0.65 * (_density_ratio - 1.25) / 0.75, 0.35, 1.0))
-    eff_end_bar_cram = end_bar_cram * _cram_atten
-    eff_panic_str = panic_str * _cram_atten
+
+    if hw_spacing_mode == "measure_cramped_elastic":
+        # Wide opening beats + strong collision pressure pushing terminal notes toward the barline.
+        eff_end_bar_cram = max(end_bar_cram, 0.62) * max(_cram_atten, 0.65)
+        eff_panic_str = max(panic_str, 0.55) * max(_cram_atten, 0.60)
+        panic_start = min(panic_start, 0.62)
+    elif hw_spacing_mode == "quasi_uniform_elastic":
+        # Keep quasi_uniform_elastic centered without systematic bar-end skew.
+        eff_end_bar_cram = 0.0
+        eff_panic_str = 0.0
+    else:
+        eff_end_bar_cram = end_bar_cram * _cram_atten
+        eff_panic_str = panic_str * _cram_atten
 
     if eff_end_bar_cram > 0.0:
-        cram_amt = float(rng.uniform(0.35, 1.0)) * eff_end_bar_cram
+        if hw_spacing_mode == "measure_cramped_elastic":
+            cram_amt = float(rng.uniform(0.65, 1.0)) * eff_end_bar_cram
+        else:
+            cram_amt = float(rng.uniform(0.35, 1.0)) * eff_end_bar_cram
         power = 1.0 / (1.0 + 1.8 * cram_amt)
         u_warped = np.power(np.clip(u, 0.0, 1.0), power)
     else:
         u_warped = u.copy()
 
     if eff_panic_str > 0.0:
-        p_amt = float(rng.uniform(0.45, 1.0)) * eff_panic_str
+        p_amt = (
+            float(rng.uniform(0.65, 1.0)) * eff_panic_str
+            if hw_spacing_mode == "measure_cramped_elastic"
+            else float(rng.uniform(0.45, 1.0)) * eff_panic_str
+        )
         tail = np.maximum(0.0, u_warped - panic_start) / max(1.0 - panic_start, 1e-4)
         elbow_compress = 1.0 - 0.62 * p_amt
         u_warped = np.where(
@@ -1298,10 +1350,22 @@ def compute_quirky_note_positions(
         )
         u_warped = (u_warped - u_warped[0]) / max(u_warped[-1] - u_warped[0], 1e-9)
 
-    # 2. Organic per-interval stretch/compression
+    # 2. Organic per-interval stretch/compression (hierarchical Smashcima column-elastic
+    #    log-normal multipliers in non-proportional modes)
     du = np.diff(u_warped)
     du = np.maximum(du, 1e-4)
-    if spacing_jitter > 0.0:
+    if is_nonprop_elastic:
+        raw_sigma_col = style.get("column_elastic_sigma")
+        if raw_sigma_col is not None:
+            sigma_col = float(np.clip(float(raw_sigma_col), 0.10, 0.70))
+        elif hw_spacing_mode == "density_driven":
+            sigma_col = float(rng.uniform(0.26, 0.36))
+        else:
+            sigma_col = float(rng.uniform(0.28, 0.48))
+        log_scale = rng.normal(0.0, sigma_col, size=n - 1)
+        scale = np.clip(np.exp(log_scale), 0.30, 3.20)
+        du = du * scale
+    elif spacing_jitter > 0.0:
         log_scale = rng.normal(0.0, spacing_jitter, size=n - 1)
         scale = np.clip(np.exp(log_scale), 0.35, 2.50)
         du = du * scale
@@ -1311,7 +1375,10 @@ def compute_quirky_note_positions(
 
     # Slight random left/right margin utilization inside the bar
     start_frac = float(np.clip(rng.uniform(0.0, 0.06 + 0.06 * spacing_jitter), 0.0, 0.15))
-    end_frac = float(np.clip(1.0 - rng.uniform(0.0, 0.06 + 0.08 * (1.0 - eff_end_bar_cram)), 0.78, 1.0))
+    if hw_spacing_mode == "measure_cramped_elastic":
+        end_frac = float(np.clip(1.0 - rng.uniform(0.0, 0.04), 0.94, 1.0))
+    else:
+        end_frac = float(np.clip(1.0 - rng.uniform(0.0, 0.06 + 0.08 * (1.0 - eff_end_bar_cram)), 0.78, 1.0))
     xs = x_min + (start_frac + cum * (end_frac - start_frac)) * usable_w
 
     # 3. Small per-note horizontal jitter
@@ -1320,8 +1387,9 @@ def compute_quirky_note_positions(
         xs = xs + rng.normal(0.0, 0.14 * spacing_jitter * avg_gap, size=n)
 
     # 4. Enforce strict monotonicity with non-overlapping min_gap inside [x_min, x_max]
+    min_gap_sp = 0.90 if is_nonprop_elastic else 0.85
     max_feasible_gap = (usable_w * 0.92) / max(n - 1, 1)
-    min_gap = float(min(max(0.85 * sp, 1e-3), max_feasible_gap))
+    min_gap = float(min(max(min_gap_sp * sp, 1e-3), max_feasible_gap))
 
     xs[0] = max(xs[0], x_min)
     for i in range(1, n):
