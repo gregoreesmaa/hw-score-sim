@@ -323,6 +323,7 @@ class HarmonyEvent:
     degrees: List[Tuple[str, int, str]] = field(default_factory=list)
     frame: Optional[ChordFrame] = None
     kind_use_symbols: bool = False
+    parentheses: bool = False
 
 
 @dataclass
@@ -1847,6 +1848,7 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                     h_pl = (child.attrib.get("placement") or "above").strip().lower()
                     if h_pl not in ("above", "below"):
                         h_pl = "above"
+                    h_parens = (child.attrib.get("parentheses") or "").strip().lower() == "yes"
                     r_el = child.find("root")
                     r_step = (r_el.findtext("root-step") or "").strip().upper() if r_el is not None else ""
                     r_alt_txt = (r_el.findtext("root-alter") or "0").strip() if r_el is not None else "0"
@@ -1890,18 +1892,30 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                         "minor-13th": "m13",
                         "suspended-second": "sus2",
                         "suspended-fourth": "sus4",
+                        "pedal": "ped",
                         "power": "5",
                         "other": "",
                         "none": "N.C.",
                     }
                     _KIND_SYMBOL_MAP = {
                         "minor": "-",
+                        "minor-sixth": "-6",
                         "minor-seventh": "-7",
+                        "minor-ninth": "-9",
+                        "minor-11th": "-11",
+                        "minor-13th": "-13",
                         "major-seventh": "Δ7",
+                        "major-ninth": "Δ9",
+                        "major-11th": "Δ11",
+                        "major-13th": "Δ13",
+                        "major-minor": "-Δ7",
+                        "minor-major": "-Δ7",
                         "half-diminished": "ø7",
                         "diminished": "°",
                         "diminished-seventh": "°7",
                         "augmented": "+",
+                        "augmented-seventh": "+7",
+                        "augmented-ninth": "+9",
                     }
                     parsed_degrees: List[Tuple[str, int, str]] = []
                     if k_name == "none" or k_text_attr.upper() in ("N.C.", "NC", "NO CHORD"):
@@ -1909,12 +1923,19 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                         b_step, b_alt = "", 0
                     else:
                         alt_sym = "#" * r_alt if r_alt > 0 else ("b" * abs(r_alt) if r_alt < 0 else "")
-                        if k_text_attr:
-                            kind_sym = k_text_attr
-                        elif k_use_sym and k_name in _KIND_SYMBOL_MAP:
+                        if k_use_sym and k_name in _KIND_SYMBOL_MAP and k_text_attr in ("", "6", "7", "9", "11", "13"):
                             kind_sym = _KIND_SYMBOL_MAP[k_name]
+                        elif k_text_attr:
+                            kind_sym = k_text_attr
                         else:
                             kind_sym = _KIND_MAP.get(k_name, "")
+                        ks_norm = (
+                            kind_sym.replace("\u266d", "b")
+                            .replace("\u266f", "#")
+                            .replace("\u266e", "")
+                            .replace("\u2212", "-")
+                            .replace("\u2013", "-")
+                        )
                         deg_parts: List[str] = []
                         for deg_el in child.findall("degree"):
                             d_val = (deg_el.findtext("degree-value") or "").strip()
@@ -1927,17 +1948,38 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                             if d_val:
                                 parsed_degrees.append((d_val, d_alt, d_type))
                                 da = "#" * d_alt if d_alt > 0 else ("b" * abs(d_alt) if d_alt < 0 else "")
+                                d_esc = re.escape(d_val)
                                 if d_type == "subtract":
                                     deg_tok = f"(no{d_val})"
-                                    if f"no{d_val}" in kind_sym:
+                                    if re.search(rf"(?:no|omit)\s*{d_esc}(?!\d)", ks_norm, re.IGNORECASE):
                                         continue
                                 elif d_type == "add" and d_alt == 0:
                                     deg_tok = f"add{d_val}"
-                                    if f"add{d_val}" in kind_sym or (d_val == "9" and "6/9" in kind_sym):
+                                    if (
+                                        re.search(rf"(?:add|[(/, ])\s*{d_esc}(?!\d)", ks_norm, re.IGNORECASE)
+                                        or re.search(rf"(?:^|[^\d#b+-]){d_esc}(?!\d)", ks_norm)
+                                        or (d_val == "9" and re.search(r"6\s*/?\s*9|6\(9\)", ks_norm))
+                                    ):
                                         continue
                                 else:
                                     deg_tok = f"{da}{d_val}"
-                                    if deg_tok in kind_sym or (k_text_attr and "alt" in kind_sym.lower()):
+                                    already_in_kind = deg_tok in ks_norm or (
+                                        bool(k_text_attr) and "alt" in ks_norm.lower()
+                                    )
+                                    if not already_in_kind and d_alt < 0:
+                                        if re.search(rf"(?:b|-)\s*{d_esc}(?!\d)", ks_norm):
+                                            already_in_kind = True
+                                        elif d_val == "5" and any(sym in kind_sym for sym in ("ø", "Ø", "∅", "⌀")):
+                                            already_in_kind = True
+                                    elif not already_in_kind and d_alt > 0:
+                                        if re.search(rf"(?:#|\+)\s*{d_esc}(?!\d)", ks_norm):
+                                            already_in_kind = True
+                                        elif d_val == "5" and (
+                                            re.search(r"\+(?!\d)", ks_norm)
+                                            or "aug" in ks_norm.lower()
+                                        ):
+                                            already_in_kind = True
+                                    if already_in_kind:
                                         continue
                                 deg_parts.append(deg_tok)
                         b_el = child.find("bass")
@@ -1951,7 +1993,24 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                         if b_step:
                             ba = "#" * b_alt if b_alt > 0 else ("b" * abs(b_alt) if b_alt < 0 else "")
                             bass_sym = f"/{b_step}{ba}"
-                        chord_str = f"{r_step}{alt_sym}{kind_sym}{''.join(deg_parts)}{bass_sym}".strip()
+                        root_str = f"{r_step}{alt_sym}"
+                        has_root_prefix = False
+                        if "|" in kind_sym:
+                            has_root_prefix = True
+                        elif root_str and ks_norm.startswith(root_str):
+                            rest_ks = ks_norm[len(root_str):]
+                            if not rest_ks:
+                                has_root_prefix = True
+                            elif alt_sym:
+                                has_root_prefix = rest_ks[0] not in ("#", "b")
+                            elif rest_ks[0] not in ("#", "b") and not (r_step == "A" and ks_norm.startswith("Alt")):
+                                has_root_prefix = True
+                        base_chord = kind_sym if has_root_prefix else f"{root_str}{kind_sym}"
+                        if bass_sym and has_root_prefix and ks_norm.endswith(bass_sym):
+                            bass_sym_out = ""
+                        else:
+                            bass_sym_out = bass_sym
+                        chord_str = f"{base_chord}{''.join(deg_parts)}{bass_sym_out}".strip()
                     parsed_frame: Optional[ChordFrame] = None
                     fr_el = child.find("frame")
                     if fr_el is not None:
@@ -2002,6 +2061,7 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                                 degrees=parsed_degrees,
                                 frame=parsed_frame,
                                 kind_use_symbols=k_use_sym,
+                                parentheses=h_parens,
                             )
                         )
 
@@ -4986,53 +5046,63 @@ def export_score_to_musicxml(
                         b_step = d_payload.bass_step
                         b_alt = int(d_payload.bass_alter or 0)
                         degs_out = list(getattr(d_payload, "degrees", ()))
+                        h_parens_out = bool(getattr(d_payload, "parentheses", False))
 
                         # Infer structured MusicXML fields when HarmonyEvent was constructed from text alone
                         if not r_step and d_payload.text and d_payload.text.strip().upper() not in ("N.C.", "NC", "NO CHORD"):
                             raw_t = d_payload.text.strip().replace("\u2212", "-")
-                            m_h = re.match(r"^([A-Ga-g])([#b♯♭]?)(.*?)(?:/([A-Ga-g])([#b♯♭]?))?$", raw_t)
+                            if raw_t.startswith("(") and raw_t.endswith(")") and len(raw_t) > 2:
+                                raw_inner = raw_t[1:-1].strip()
+                                if re.match(r"^[A-Ga-g]", raw_inner):
+                                    h_parens_out = True
+                                    raw_t = raw_inner
+                            m_h = re.match(r"^([A-Ga-g])([#b♯♭𝄪𝄫]?)(.*?)(?:/([A-Ga-g])([#b♯♭𝄪𝄫]?))?$", raw_t)
                             if m_h:
                                 r_step = m_h.group(1).upper()
                                 r_acc = m_h.group(2)
-                                r_alt = 1 if r_acc in ("#", "♯") else (-1 if r_acc in ("b", "♭") else 0)
+                                r_alt = 2 if r_acc == "𝄪" else (-2 if r_acc == "𝄫" else (1 if r_acc in ("#", "♯") else (-1 if r_acc in ("b", "♭") else 0)))
                                 q_str = m_h.group(3) or ""
                                 k_attr_txt = k_attr_txt or q_str
                                 if m_h.group(4):
                                     b_step = m_h.group(4).upper()
                                     b_acc = m_h.group(5)
-                                    b_alt = 1 if b_acc in ("#", "♯") else (-1 if b_acc in ("b", "♭") else 0)
+                                    b_alt = 2 if b_acc == "𝄪" else (-2 if b_acc == "𝄫" else (1 if b_acc in ("#", "♯") else (-1 if b_acc in ("b", "♭") else 0)))
                                 q_low = q_str.lower()
                                 if not k_txt or k_txt == "none":
                                     if q_str in ("", "maj", "M"):
                                         k_txt = "major"
                                     elif q_low in ("-", "m", "min", "mi"):
                                         k_txt = "minor"
-                                    elif q_low in ("-7b5", "m7b5", "min7b5", "m7(b5)", "-7(b5)", "ø7", "ø"):
+                                    elif q_low in ("-7b5", "m7b5", "min7b5", "m7(b5)", "m7-5", "-7(b5)", "-7-5", "ø7", "ø", "∅7", "∅", "⌀7", "⌀"):
                                         k_txt = "half-diminished"
                                     elif q_low in ("-7", "m7", "min7", "mi7"):
                                         k_txt = "minor-seventh"
-                                    elif q_low in ("maj7", "m7+", "Δ7", "∆7", "Δ", "∆") or q_str == "M7":
+                                    elif q_low in ("maj7", "m7+", "7m", "ma7", "Δ7", "∆7", "△7", "▲7", "Δ", "∆", "△", "▲") or q_str == "M7":
                                         k_txt = "major-seventh"
-                                    elif q_low.startswith(("dim7", "°7", "o7")):
+                                    elif q_low.startswith(("dim7", "°7", "º7", "o7")):
                                         k_txt = "diminished-seventh"
-                                    elif q_low.startswith(("dim", "°", "o")):
+                                    elif q_low.startswith(("dim", "°", "º", "o")):
                                         k_txt = "diminished"
                                     elif q_low.startswith(("aug", "+")):
                                         k_txt = "augmented"
+                                    elif "sus4" in q_low or q_low == "sus" or q_low.endswith("sus"):
+                                        k_txt = "suspended-fourth"
+                                    elif "sus2" in q_low:
+                                        k_txt = "suspended-second"
                                     elif q_low.startswith("7"):
                                         k_txt = "dominant"
                                         if not degs_out:
                                             for m_alt in re.finditer(r"([#b♯♭])(5|9|11|13)", q_low):
                                                 da_val = 1 if m_alt.group(1) in ("#", "♯") else -1
                                                 degs_out.append((m_alt.group(2), da_val, "alter"))
-                                    elif q_low.startswith("sus4") or q_low == "sus":
-                                        k_txt = "suspended-fourth"
-                                    elif q_low.startswith("sus2"):
-                                        k_txt = "suspended-second"
+                                    elif q_low in ("ped", "pedal"):
+                                        k_txt = "pedal"
                                     else:
                                         k_txt = "other"
 
                         h_el = ET.SubElement(m_el, "harmony", placement=d_pl)
+                        if h_parens_out:
+                            h_el.set("parentheses", "yes")
                         if r_step:
                             r_sub = ET.SubElement(h_el, "root")
                             ET.SubElement(r_sub, "root-step").text = r_step

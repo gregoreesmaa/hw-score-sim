@@ -50,7 +50,11 @@ def detect_script(ch: str) -> str:
         return "latin"
     # Musical chord/text symbols handled natively in Latin/chord runs (checked BEFORE
     # Greek 0x0370..0x03FF so U+0394 'Δ' in "CΔ7" is not dead code or fragmented).
-    if ch in ("Δ", "∆", "♭", "♯", "♮", "°", "ø", "Ø", "©"):
+    if ch in (
+        "Δ", "∆", "△", "▲",
+        "♭", "♯", "♮", "𝄪", "𝄫",
+        "°", "º", "ø", "Ø", "∅", "⌀", "−", "©",
+    ):
         return "latin"
     cp = ord(ch)
     if cp < 0x0250:
@@ -2061,16 +2065,31 @@ def _render_symbol_fallback_mask_hi(
     baseline = int(round(h * 0.78))
     cap_h = float(char_px_hi) * 0.72
 
-    if ch in ("Δ", "∆"):
+    if ch in ("Δ", "∆", "△"):
         top_y = baseline - cap_h * 0.92
         draw.line([(w * 0.16, baseline), (w * 0.50, top_y), (w * 0.84, baseline), (w * 0.16, baseline)], fill=255, width=sw)
         adv = float(char_px_hi) * 0.68
+    elif ch == "▲":
+        top_y = baseline - cap_h * 0.92
+        draw.polygon([(w * 0.16, baseline), (w * 0.50, top_y), (w * 0.84, baseline)], fill=255)
+        adv = float(char_px_hi) * 0.68
+    elif ch == "−":
+        y_mid = baseline - cap_h * 0.44
+        draw.line([(w * 0.14, y_mid), (w * 0.84, y_mid)], fill=255, width=sw)
+        adv = float(char_px_hi) * 0.56
     elif ch == "♭":
         stem_x = w * 0.30
         top_y = baseline - cap_h * 1.05
         draw.line([(stem_x, top_y), (stem_x, baseline)], fill=255, width=sw)
         draw.arc([stem_x - sw * 0.2, baseline - cap_h * 0.52, w * 0.82, baseline + sw * 0.3], start=-110, end=125, fill=255, width=sw)
         adv = float(char_px_hi) * 0.48
+    elif ch == "𝄫":
+        s1_x, s2_x = w * 0.16, w * 0.52
+        top_y = baseline - cap_h * 1.05
+        for sx, rx in ((s1_x, w * 0.52), (s2_x, w * 0.88)):
+            draw.line([(sx, top_y), (sx, baseline)], fill=255, width=max(1, sw - 1))
+            draw.arc([sx - sw * 0.15, baseline - cap_h * 0.50, rx, baseline + sw * 0.25], start=-110, end=125, fill=255, width=max(1, sw - 1))
+        adv = float(char_px_hi) * 0.72
     elif ch == "♯":
         x1, x2 = w * 0.30, w * 0.66
         top_y, bot_y = baseline - cap_h * 0.98, baseline + cap_h * 0.08
@@ -2081,6 +2100,15 @@ def _render_symbol_fallback_mask_hi(
         draw.line([(w * 0.12, y_a + sw), (w * 0.84, y_a - sw)], fill=255, width=bar_w)
         draw.line([(w * 0.12, y_b + sw), (w * 0.84, y_b - sw)], fill=255, width=bar_w)
         adv = float(char_px_hi) * 0.54
+    elif ch == "𝄪":
+        cx, cy = w * 0.48, baseline - cap_h * 0.38
+        r = cap_h * 0.24
+        draw.line([(cx - r, cy - r), (cx + r, cy + r)], fill=255, width=max(1, sw - 1))
+        draw.line([(cx + r, cy - r), (cx - r, cy + r)], fill=255, width=max(1, sw - 1))
+        pad_r = max(1.5, sw * 0.65)
+        for px, py in ((cx - r, cy - r), (cx + r, cy - r), (cx - r, cy + r), (cx + r, cy + r)):
+            draw.rectangle([px - pad_r, py - pad_r, px + pad_r, py + pad_r], fill=255)
+        adv = float(char_px_hi) * 0.56
     elif ch == "♮":
         x1, x2 = w * 0.30, w * 0.66
         top_y, bot_y = baseline - cap_h * 0.98, baseline + cap_h * 0.10
@@ -2091,12 +2119,12 @@ def _render_symbol_fallback_mask_hi(
         draw.line([(x1, y_a), (x2, y_a - sw * 0.8)], fill=255, width=bar_w)
         draw.line([(x1, y_b), (x2, y_b - sw * 0.8)], fill=255, width=bar_w)
         adv = float(char_px_hi) * 0.50
-    elif ch == "°":
+    elif ch in ("°", "º"):
         r = max(3.0, cap_h * 0.18)
         cx, cy = w * 0.45, baseline - cap_h * 0.72
         draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=255, width=max(1, sw - 1))
         adv = float(char_px_hi) * 0.40
-    elif ch in ("ø", "Ø"):
+    elif ch in ("ø", "Ø", "∅", "⌀"):
         rx, ry = cap_h * 0.24, cap_h * 0.26
         cx, cy = w * 0.48, baseline - ry
         draw.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], outline=255, width=sw)

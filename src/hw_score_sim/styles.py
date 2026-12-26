@@ -1311,6 +1311,8 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "simile_unmarked_tuplet_prob": (0.0, 1.0),
     "volta_stub_prob": (0.0, 1.0),
     "volta_open_right_prob": (0.0, 1.0),
+    "chord_superscript_prob": (0.0, 1.0),
+    "chord_stacked_alt_prob": (0.0, 1.0),
     # Biomechanical motor-coupling & multi-knot B-spline staff wander knobs
     "use_bspline_staff_prob": (0.0, 1.0),
     "staff_bspline_knots": (2.0, 16.0),
@@ -1398,6 +1400,8 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "simile_unmarked_tuplet_prob": 0.0,
     "volta_stub_prob": 0.0,
     "volta_open_right_prob": 0.0,
+    "chord_superscript_prob": 0.0,
+    "chord_stacked_alt_prob": 0.0,
     "colla_parte_prob": 0.0,
     "ditto_repeat_prob": 0.0,
     "whiteout_pasteover_prob": 0.0,
@@ -1818,6 +1822,13 @@ def _validate_and_normalize_style(name: str, spec: dict[str, Any]) -> dict[str, 
                 f"Style {name!r} has invalid volta_hook_style {out['volta_hook_style']!r}"
             )
         out["volta_hook_style"] = vhk
+    if "chord_slash_layout" in out and out["chord_slash_layout"] is not None:
+        csl = str(out["chord_slash_layout"]).strip().lower()
+        if csl not in ("auto", "inline", "horizontal_bar"):
+            raise ValueError(
+                f"Style {name!r} has invalid chord_slash_layout {out['chord_slash_layout']!r}"
+            )
+        out["chord_slash_layout"] = csl
 
     if (
         out.get("pack") == "jazz_studio_copyist"
@@ -2092,7 +2103,7 @@ def interpolate_styles(
         "repeat_bar_style", "repeat_wing_style", "percussion_clef_style",
         "eyeglasses_style", "conductor_arrow_kind",
         "measure_number_position", "measure_number_align", "measure_number_frame",
-        "chord_shorthand_dialect",
+        "chord_shorthand_dialect", "chord_shorthand_variant", "chord_slash_layout",
         # Wave C Structural & Real-World Manuscript Liberties discrete keys
         "tie_archetype", "chord_tie_direction_mode", "tuplet_beamed_bracket_policy",
     ):
@@ -2526,8 +2537,32 @@ def sample_random_scribe(
             scribe["chord_shorthand_dialect"] = _pick_weighted(_chord_dialects, [0.12, 0.34, 0.24, 0.18, 0.12])
         else:
             scribe["chord_shorthand_dialect"] = _pick_weighted(_chord_dialects, [0.56, 0.12, 0.12, 0.10, 0.10])
+    if "chord_shorthand_variant" not in scribe or _explore_ab:
+        _chord_variants = (
+            "canonical", "triangle_open", "triangle_filled", "ma7_title", "ma7_lower",
+            "euro_7M", "min_full", "mi_short", "unicode_minus", "empty_set",
+            "slash_o", "dash_5", "deg_masc", "vintage_signs", "unicode_acc",
+            "nc_upper", "nc_lower",
+        )
+        if _is_jazz:
+            scribe["chord_shorthand_variant"] = _pick_weighted(
+                _chord_variants,
+                [0.32, 0.05, 0.04, 0.04, 0.04, 0.04, 0.05, 0.05, 0.05, 0.05, 0.04, 0.04, 0.04, 0.05, 0.04, 0.03, 0.03],
+            )
+        else:
+            scribe["chord_shorthand_variant"] = _pick_weighted(
+                _chord_variants,
+                [0.52, 0.03, 0.02, 0.03, 0.03, 0.03, 0.04, 0.04, 0.03, 0.03, 0.03, 0.03, 0.03, 0.03, 0.04, 0.02, 0.02],
+            )
+    if "chord_slash_layout" not in scribe or _explore_ab:
+        scribe["chord_slash_layout"] = _pick_weighted(
+            ("inline", "horizontal_bar"),
+            [0.68, 0.32] if _is_jazz else [0.85, 0.15],
+        )
     if "chord_superscript_prob" not in scribe:
         scribe["chord_superscript_prob"] = 0.75 if _is_jazz else 0.25
+    if "chord_stacked_alt_prob" not in scribe:
+        scribe["chord_stacked_alt_prob"] = 0.50 if _is_jazz else 0.20
 
     from .expressive_glyphs import VOLTA_ARCHETYPES, VOLTA_HOOK_STYLES
 
