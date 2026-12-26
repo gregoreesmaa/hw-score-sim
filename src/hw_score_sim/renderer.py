@@ -6319,9 +6319,12 @@ def render_score_handwritten(
                 has_nav_at_0_m = False
                 for nav in (getattr(m_obj, "navigations", None) or ()):
                     nx_nav = float(fixed_x if fixed_x is not None else b2x_fn(nav.beat_offset))
-                    if abs(float(nav.beat_offset)) < 0.25:
+                    n_pl = getattr(nav, "placement", "above")
+                    if n_pl != "below" and abs(float(nav.beat_offset)) < 0.25:
                         has_nav_at_0_m = True
-                    pending_above_items.append({"kind": "navigation", "x": nx_nav, "nav": nav, "m_idx": m_i})
+                    (pending_below_items if n_pl == "below" else pending_above_items).append(
+                        {"kind": "navigation", "x": nx_nav, "nav": nav, "m_idx": m_i}
+                    )
                 ic_txt_m = getattr(m_obj, "inst_change", None)
                 if ic_txt_m and fixed_x is None:
                     ix_ic = float(b2x_fn(0.0) if m_i == 0 else (bar_x0 + sp * 0.55))
@@ -6524,21 +6527,28 @@ def render_score_handwritten(
                         cursor_x = max_hdr_x
 
                 # Collect Volta bracket on top staff of system for skyline-cleared placement
-                if s_idx == 0 and meas.volta is not None:
+                if s_idx == 0:
                     vb = meas.volta
-                    vx0 = bx0 + sp * 0.15
-                    vx1 = bx1 - sp * 0.15
-                    if (
-                        m_idx == vb.end_measure
-                        and not vb.closed_right
-                        and (
-                            str(style.get("l3_script_style") or "").strip().lower() in ("jazz_copyist", "all_caps_copyist")
-                            or str(style.get("volta_archetype") or "").strip().lower() == "angled_hook_jazz"
-                        )
-                    ):
-                        # Real Book open-right volta roofs frequently end at 55-90% of bar width
-                        vx1 = vx0 + max(sp * 4.0, (vx1 - vx0) * float(np_rng.uniform(0.55, 0.92)))
-                    pending_voltas.append((m_idx, vx0, vx1, vb))
+                    if vb is None:
+                        for _st_v in sys_lay.staves[1:]:
+                            _p_v = score.parts[_st_v.part_index]
+                            if m_idx < len(_p_v.measures) and _p_v.measures[m_idx].volta is not None:
+                                vb = _p_v.measures[m_idx].volta
+                                break
+                    if vb is not None:
+                        vx0 = bx0 + sp * 0.15
+                        vx1 = bx1 - sp * 0.15
+                        if (
+                            m_idx == vb.end_measure
+                            and not vb.closed_right
+                            and (
+                                str(style.get("l3_script_style") or "").strip().lower() in ("jazz_copyist", "all_caps_copyist")
+                                or str(style.get("volta_archetype") or "").strip().lower() == "angled_hook_jazz"
+                            )
+                        ):
+                            # Real Book open-right volta roofs frequently end at 55-90% of bar width
+                            vx1 = vx0 + max(sp * 4.0, (vx1 - vx0) * float(np_rng.uniform(0.55, 0.92)))
+                        pending_voltas.append((m_idx, vx0, vx1, vb))
 
                 # Multi-bar rest shortcut
                 mrep_bars = int(getattr(meas, "measure_repeat", 0) or 0)
@@ -8468,7 +8478,9 @@ def render_score_handwritten(
                 px1 = measure_beat_to_x[ped.end_measure](ped.end_beat) if p_ends_here else (sys_lay.x_right - sp * 0.4)
                 if px1 <= px0 + sp * 0.5:
                     px1 = min(sys_lay.x_right - sp * 0.3, px0 + sp * 3.0)
-                pending_below_items.append(
+                ped_pl_here = getattr(ped, "placement", "below")
+                ped_target = pending_above_items if ped_pl_here == "above" else pending_below_items
+                ped_target.append(
                     {
                         "kind": "pedal",
                         "px0": float(px0),
@@ -8510,6 +8522,7 @@ def render_score_handwritten(
                 "tempo": 7,
                 "rehearsal": 8,
                 "figured_bass": 9,
+                "pedal": 10,
             }
             pending_above_items.sort(key=lambda it: _above_order.get(it["kind"], 99))
             _tempo_end_by_lane_beat_abv: Dict[Tuple[int, Tuple[str, float]], float] = {}
@@ -8540,6 +8553,210 @@ def render_score_handwritten(
                 if _ov_hdr:
                     return max(sky_min_y, max(_ov_hdr) + 0.8 * sp)
                 return max(sky_min_y, min(float(pb["y1"]) for pb in _hdr_prose_boxes) + 0.8 * sp)
+
+            def _render_navigation_item(item: Dict[str, Any], *, place_above: bool) -> None:
+                nx_nav, nav, m_i_nav = item["x"], item["nav"], item["m_idx"]
+                nav_kind = str(getattr(nav, "kind", "") or "").strip().lower()
+                if nav_kind not in ("segno", "coda"):
+                    return
+                _nav_arch = style.get("navigation_archetype")
+                _n_hw = sp * 1.12 if _nav_arch in ("boxed_nav_glyph", "circled_segno_target_coda") else (sp * 0.98 if nav_kind == "coda" else sp * 0.85)
+                _n_hh = sp * 1.35 if _nav_arch in ("boxed_nav_glyph", "circled_segno_target_coda") else (sp * 1.25 if nav_kind == "coda" else sp * 1.15)
+                if place_above:
+                    base_y_bot_n = float(y_fn_2(nx_nav, staff_top_off_s)) - sp * 0.90
+                    y_bot_n = skyline.place_above(
+                        nx_nav - _n_hw, nx_nav + _n_hw, 2.0 * _n_hh, base_y_bot_n, pad=sp * 0.25,
+                        min_y=_abv_min_y(nx_nav - _n_hw, nx_nav + _n_hw), vpad=sp * 0.20,
+                    )
+                    ny_nav = y_bot_n - _n_hh
+                else:
+                    base_y_top_n = float(y_fn_2(nx_nav, staff_bot_off_s)) + sp * 0.90
+                    y_top_n = skyline.place_below(
+                        nx_nav - _n_hw, nx_nav + _n_hw, 2.0 * _n_hh, base_y_top_n, pad=sp * 0.25,
+                        max_y=sky_max_y, vpad=sp * 0.20,
+                    )
+                    ny_nav = y_top_n + _n_hh
+                expressive_glyphs.draw_navigation_glyph(
+                    canvas, nav.kind, nx_nav, ny_nav, sp, ink_rgb, style, np_rng, archetype=_nav_arch,
+                )
+                if prose_boxes is not None:
+                    _nbx0 = max(0.0, nx_nav - _n_hw)
+                    _nby0 = max(0.0, ny_nav - _n_hh)
+                    _nbx1 = min(float(page_w), nx_nav + _n_hw)
+                    _nby1 = min(float(page_h), ny_nav + _n_hh)
+                    if _nbx1 > _nbx0 and _nby1 > _nby0:
+                        prose_boxes.append(
+                            {
+                                "x0": round(float(_nbx0), 2),
+                                "y0": round(float(_nby0), 2),
+                                "x1": round(float(_nbx1), 2),
+                                "y1": round(float(_nby1), 2),
+                                "class_name": "navigation_mark",
+                                "orientation_deg": 0.0,
+                                "text": str(nav.kind),
+                                "sys_idx": int(sys_lay.system_index),
+                                "measure_idx": int(m_i_nav),
+                                "part_index": int(st_lay.part_index),
+                            }
+                        )
+
+            def _render_pedal_item(item: Dict[str, Any], *, place_above: bool) -> None:
+                px0, px1 = item["px0"], item["px1"]
+                p_starts_here, p_ends_here = item["p_starts_here"], item["p_ends_here"]
+                ped = item["ped"]
+                _ac_pd = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
+                _mj_pd = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
+                _pd_dy0 = float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_pd if _ac_pd > 1e-4 else 0.0
+                _pd_bow = float(np_rng.uniform(-0.14, 0.14)) * sp * _ac_pd if _ac_pd > 1e-4 else (
+                    float(np_rng.uniform(-0.04, 0.04)) * sp if _mj_pd > 1e-4 else 0.0
+                )
+                _pd_dy1 = (
+                    float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_pd
+                    if _ac_pd > 1e-4
+                    else (float(np_rng.uniform(-0.05, 0.05)) * sp if _mj_pd > 1e-4 else 0.0)
+                )
+                if place_above:
+                    base_y_bot_pd = float(y_fn_2(0.5 * (px0 + px1), staff_top_off_s)) - sp * 1.35
+                    y_bot_pd = skyline.place_above(
+                        px0 - sp * 0.35, px1 + sp * 0.25, sp * 1.35, base_y_bot_pd, pad=sp * 0.25,
+                        min_y=_abv_min_y(px0 - sp * 0.35, px1 + sp * 0.25), vpad=sp * 0.20,
+                    )
+                    py = max(sp * 1.1, y_bot_pd - sp * 0.65 + _pd_dy0)
+                    hk_dy = sp * 0.65
+                else:
+                    base_y_top_pd = float(y_fn_2(0.5 * (px0 + px1), staff_bot_off_s)) + sp * 1.45
+                    y_top_pd = skyline.place_below(
+                        px0 - sp * 0.35, px1 + sp * 0.25, sp * 1.35, base_y_top_pd, pad=sp * 0.25, max_y=sky_max_y, vpad=sp * 0.20
+                    )
+                    py = min(float(page_h) - sp * 1.1, y_top_pd + sp * 0.85 + _pd_dy0)
+                    hk_dy = -sp * 0.65
+                ped_w = max(0.85, sp * 0.11)
+                ped_mode = str(style.get("pedal_style") or "").strip().lower()
+                _rosette_prob = float(np.clip(style.get("ornate_pedal_rosette_prob", 0.0) or 0.0, 0.0, 1.0))
+                _use_ornate_rosette = (
+                    ped_mode == "ornate_rosette"
+                    or (
+                        ped_mode not in ("pure_bracket", "retake_notch", "dashed_bracket")
+                        and _rosette_prob > 0.0
+                        and float(np_rng.random()) < _rosette_prob
+                    )
+                )
+                if _use_ornate_rosette:
+                    if p_starts_here:
+                        ped_lbl = (
+                            "Sost."
+                            if ped.kind == "sostenuto"
+                            else ("una corda" if ped.kind == "una-corda" else "Ped.")
+                        )
+                        _draw_handwritten_text(
+                            canvas, stroke_engine, ped_lbl, px0 - sp * 0.25, py + sp * 0.15,
+                            sp * 0.90, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp,
+                            prose_boxes=prose_boxes, prose_class="pedal_text",
+                            sys_idx=sys_lay.system_index,
+                            measure_idx=(ped.start_measure if p_starts_here else m_lo),
+                            part_index=st_lay.part_index,
+                        )
+                    if p_ends_here:
+                        expressive_glyphs.draw_ornate_pedal_rosette(
+                            canvas, px1, py + _pd_dy1 - sp * 0.08, sp, ink_rgb, style, np_rng
+                        )
+                        layer3_counts["ornate_pedal_rosettes"] += 1
+                    return
+                if ped_mode in ("pure_bracket", "retake_notch", "dashed_bracket"):
+                    if p_starts_here:
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas, np.array([[px0, py + hk_dy], [px0, py]], dtype=np.float64),
+                            ink_rgb, ped_w, style, kind="volta",
+                        )
+                    span_w_p = max(1.0, px1 - px0)
+                    if ped_mode == "retake_notch" and span_w_p >= sp * 2.2:
+                        n_notches = 1 if span_w_p < sp * 8.0 else 2
+                        notch_w = min(sp * 0.65, span_w_p * 0.14)
+                        notch_h = hk_dy * (0.55 / 0.65)
+                        pts_ped: List[List[float]] = [[px0, py]]
+                        for ni in range(n_notches):
+                            frac_n = (ni + 1) / float(n_notches + 1)
+                            nx_c = px0 + frac_n * span_w_p
+                            ny_c = py + frac_n * _pd_dy1 + 4.0 * frac_n * (1.0 - frac_n) * _pd_bow
+                            pts_ped.append([nx_c - 0.5 * notch_w, ny_c])
+                            pts_ped.append([nx_c, ny_c + notch_h])
+                            pts_ped.append([nx_c + 0.5 * notch_w, ny_c])
+                        pts_ped.append([px1, py + _pd_dy1])
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas, np.array(pts_ped, dtype=np.float64), ink_rgb, ped_w, style, kind="volta",
+                        )
+                    elif ped_mode == "dashed_bracket":
+                        dash_len = max(sp * 0.55, 4.0)
+                        gap_len = max(sp * 0.40, 3.0)
+                        cur_x_p = px0
+                        while cur_x_p < px1 - 1.0:
+                            seg_x1 = min(px1, cur_x_p + dash_len)
+                            t0_p = (cur_x_p - px0) / span_w_p
+                            t1_p = (seg_x1 - px0) / span_w_p
+                            y0_p = py + t0_p * _pd_dy1 + 4.0 * t0_p * (1.0 - t0_p) * _pd_bow
+                            y1_p = py + t1_p * _pd_dy1 + 4.0 * t1_p * (1.0 - t1_p) * _pd_bow
+                            stroke_engine.draw_calligraphic_polyline(
+                                canvas, np.array([[cur_x_p, y0_p], [seg_x1, y1_p]], dtype=np.float64),
+                                ink_rgb, ped_w, style, kind="volta",
+                            )
+                            cur_x_p = seg_x1 + gap_len
+                    else:
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas,
+                            np.array([
+                                [px0, py],
+                                [0.5 * (px0 + px1), py + 0.5 * _pd_dy1 + _pd_bow],
+                                [px1, py + _pd_dy1],
+                            ], dtype=np.float64),
+                            ink_rgb, ped_w, style, kind="volta",
+                        )
+                    if p_ends_here:
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas, np.array([[px1, py + _pd_dy1], [px1, py + _pd_dy1 + hk_dy]], dtype=np.float64),
+                            ink_rgb, ped_w, style, kind="volta",
+                        )
+                    return
+                line_x0 = px0
+                if getattr(ped, "sign", True) and p_starts_here:
+                    ped_lbl = (
+                        "Sost."
+                        if ped.kind == "sostenuto"
+                        else ("una corda" if ped.kind == "una-corda" else "Ped.")
+                    )
+                    line_x0 = _draw_handwritten_text(
+                        canvas, stroke_engine, ped_lbl, px0 - sp * 0.25, py + sp * 0.15,
+                        sp * 0.90, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp,
+                        prose_boxes=prose_boxes, prose_class="pedal_text",
+                        sys_idx=sys_lay.system_index,
+                        measure_idx=(ped.start_measure if p_starts_here else m_lo),
+                        part_index=st_lay.part_index,
+                    ) + sp * 0.25
+                if getattr(ped, "line", True):
+                    if line_x0 < px1 - sp * 0.15:
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas,
+                            np.array([
+                                [line_x0, py],
+                                [0.5 * (line_x0 + px1), py + 0.5 * _pd_dy1 + _pd_bow],
+                                [px1, py + _pd_dy1],
+                            ], dtype=np.float64),
+                            ink_rgb, ped_w, style, kind="volta",
+                        )
+                    if p_ends_here:
+                        _pd_hk_dx = float(np_rng.uniform(-0.08, 0.08)) * sp * _ac_pd if _ac_pd > 1e-4 else 0.0
+                        stroke_engine.draw_calligraphic_polyline(
+                            canvas, np.array([[px1, py + _pd_dy1], [px1 + _pd_hk_dx, py + _pd_dy1 + hk_dy]], dtype=np.float64),
+                            ink_rgb, ped_w, style, kind="volta",
+                        )
+                elif getattr(ped, "sign", True) and p_ends_here:
+                    _draw_handwritten_text(
+                        canvas, stroke_engine, "*", px1 - sp * 0.25, py + sp * 0.15,
+                        sp * 0.95, ink_rgb, style, np_rng, italic=False, preserve_case=True, sp=sp,
+                        prose_boxes=prose_boxes, prose_class="pedal_text",
+                        sys_idx=sys_lay.system_index,
+                        measure_idx=ped.end_measure,
+                        part_index=st_lay.part_index,
+                    )
 
             def _render_above_item(item: Dict[str, Any]) -> None:
                 ik = item["kind"]
@@ -8636,42 +8853,9 @@ def render_score_handwritten(
                     dy = y_bot_d - sp * 0.70
                     _draw_dynamic_marking(canvas, stroke_engine, dyn.text, dx, dy, sp, ink_rgb, style, np_rng)
                 elif ik == "navigation":
-                    nx_nav, nav, m_i_nav = item["x"], item["nav"], item["m_idx"]
-                    nav_kind = str(getattr(nav, "kind", "") or "").strip().lower()
-                    if nav_kind not in ("segno", "coda"):
-                        return
-                    _nav_arch = style.get("navigation_archetype")
-                    _n_hw = sp * 1.12 if _nav_arch in ("boxed_nav_glyph", "circled_segno_target_coda") else (sp * 0.98 if nav_kind == "coda" else sp * 0.85)
-                    _n_hh = sp * 1.35 if _nav_arch in ("boxed_nav_glyph", "circled_segno_target_coda") else (sp * 1.25 if nav_kind == "coda" else sp * 1.15)
-                    base_y_bot_n = float(y_fn_2(nx_nav, staff_top_off_s)) - sp * 0.90
-                    y_bot_n = skyline.place_above(
-                        nx_nav - _n_hw, nx_nav + _n_hw, 2.0 * _n_hh, base_y_bot_n, pad=sp * 0.25,
-                        min_y=_abv_min_y(nx_nav - _n_hw, nx_nav + _n_hw), vpad=sp * 0.20,
-                    )
-                    ny_nav = y_bot_n - _n_hh
-                    expressive_glyphs.draw_navigation_glyph(
-                        canvas, nav.kind, nx_nav, ny_nav, sp, ink_rgb, style, np_rng, archetype=_nav_arch,
-                    )
-                    if prose_boxes is not None:
-                        _nbx0 = max(0.0, nx_nav - _n_hw)
-                        _nby0 = max(0.0, ny_nav - _n_hh)
-                        _nbx1 = min(float(page_w), nx_nav + _n_hw)
-                        _nby1 = min(float(page_h), ny_nav + _n_hh)
-                        if _nbx1 > _nbx0 and _nby1 > _nby0:
-                            prose_boxes.append(
-                                {
-                                    "x0": round(float(_nbx0), 2),
-                                    "y0": round(float(_nby0), 2),
-                                    "x1": round(float(_nbx1), 2),
-                                    "y1": round(float(_nby1), 2),
-                                    "class_name": "navigation_mark",
-                                    "orientation_deg": 0.0,
-                                    "text": str(nav.kind),
-                                    "sys_idx": int(sys_lay.system_index),
-                                    "measure_idx": int(m_i_nav),
-                                    "part_index": int(st_lay.part_index),
-                                }
-                            )
+                    _render_navigation_item(item, place_above=True)
+                elif ik == "pedal":
+                    _render_pedal_item(item, place_above=True)
                 elif ik == "inst_change":
                     ix_ic, ic_txt, m_i_ic = item["x"], item["text"], item["m_idx"]
                     sz_ic = max(11.0, sp * 0.95)
@@ -8828,7 +9012,7 @@ def render_score_handwritten(
             # Route Below-Staff Annotations & Unified Flat Lyrics via StaffSkyline.place_below(...)
             # ------------------------------------------------------------------
             _below_early_order = {"ottava": 0, "dynamic": 1, "hairpin": 2}
-            _below_late_order = {"figured_bass": 0, "tempo": 1, "harmony": 2, "rehearsal": 3, "pedal": 4}
+            _below_late_order = {"figured_bass": 0, "tempo": 1, "harmony": 2, "navigation": 3, "rehearsal": 4, "pedal": 5}
             early_below = sorted(
                 [it for it in pending_below_items if it["kind"] in _below_early_order],
                 key=lambda it: _below_early_order[it["kind"]],
@@ -8994,154 +9178,10 @@ def render_score_handwritten(
                         above_harm_xs=None, sys_idx=sys_lay.system_index, measure_idx=m_i_r, part_index=st_lay.part_index,
                     )
                     layer3_counts["rehearsals"] += 1
+                elif ik == "navigation":
+                    _render_navigation_item(item, place_above=False)
                 elif ik == "pedal":
-                    px0, px1 = item["px0"], item["px1"]
-                    p_starts_here, p_ends_here = item["p_starts_here"], item["p_ends_here"]
-                    ped = item["ped"]
-                    _ac_pd = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
-                    _mj_pd = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
-                    _pd_dy0 = float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_pd if _ac_pd > 1e-4 else 0.0
-                    _pd_bow = float(np_rng.uniform(-0.14, 0.14)) * sp * _ac_pd if _ac_pd > 1e-4 else (
-                        float(np_rng.uniform(-0.04, 0.04)) * sp if _mj_pd > 1e-4 else 0.0
-                    )
-                    _pd_dy1 = (
-                        float(np_rng.uniform(-0.10, 0.10)) * sp * _ac_pd
-                        if _ac_pd > 1e-4
-                        else (float(np_rng.uniform(-0.05, 0.05)) * sp if _mj_pd > 1e-4 else 0.0)
-                    )
-                    base_y_top_pd = float(y_fn_2(0.5 * (px0 + px1), staff_bot_off_s)) + sp * 1.45
-                    y_top_pd = skyline.place_below(
-                        px0 - sp * 0.35, px1 + sp * 0.25, sp * 1.35, base_y_top_pd, pad=sp * 0.25, max_y=sky_max_y, vpad=sp * 0.20
-                    )
-                    py = min(float(page_h) - sp * 1.1, y_top_pd + sp * 0.85 + _pd_dy0)
-                    ped_w = max(0.85, sp * 0.11)
-                    ped_mode = str(style.get("pedal_style") or "").strip().lower()
-                    _rosette_prob = float(np.clip(style.get("ornate_pedal_rosette_prob", 0.0) or 0.0, 0.0, 1.0))
-                    _use_ornate_rosette = (
-                        ped_mode == "ornate_rosette"
-                        or (
-                            ped_mode not in ("pure_bracket", "retake_notch", "dashed_bracket")
-                            and _rosette_prob > 0.0
-                            and float(np_rng.random()) < _rosette_prob
-                        )
-                    )
-                    if _use_ornate_rosette:
-                        if p_starts_here:
-                            ped_lbl = (
-                                "Sost."
-                                if ped.kind == "sostenuto"
-                                else ("una corda" if ped.kind == "una-corda" else "Ped.")
-                            )
-                            _draw_handwritten_text(
-                                canvas, stroke_engine, ped_lbl, px0 - sp * 0.25, py + sp * 0.15,
-                                sp * 0.90, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp,
-                                prose_boxes=prose_boxes, prose_class="pedal_text",
-                                sys_idx=sys_lay.system_index,
-                                measure_idx=(ped.start_measure if p_starts_here else m_lo),
-                                part_index=st_lay.part_index,
-                            )
-                        if p_ends_here:
-                            expressive_glyphs.draw_ornate_pedal_rosette(
-                                canvas, px1, py + _pd_dy1 - sp * 0.08, sp, ink_rgb, style, np_rng
-                            )
-                            layer3_counts["ornate_pedal_rosettes"] += 1
-                        return
-                    if ped_mode in ("pure_bracket", "retake_notch", "dashed_bracket"):
-                        hk_h = sp * 0.65
-                        if p_starts_here:
-                            stroke_engine.draw_calligraphic_polyline(
-                                canvas, np.array([[px0, py - hk_h], [px0, py]], dtype=np.float64),
-                                ink_rgb, ped_w, style, kind="volta",
-                            )
-                        span_w_p = max(1.0, px1 - px0)
-                        if ped_mode == "retake_notch" and span_w_p >= sp * 2.2:
-                            n_notches = 1 if span_w_p < sp * 8.0 else 2
-                            notch_w = min(sp * 0.65, span_w_p * 0.14)
-                            notch_h = sp * 0.55
-                            pts_ped: List[List[float]] = [[px0, py]]
-                            for ni in range(n_notches):
-                                frac_n = (ni + 1) / float(n_notches + 1)
-                                nx_c = px0 + frac_n * span_w_p
-                                ny_c = py + frac_n * _pd_dy1 + 4.0 * frac_n * (1.0 - frac_n) * _pd_bow
-                                pts_ped.append([nx_c - 0.5 * notch_w, ny_c])
-                                pts_ped.append([nx_c, ny_c - notch_h])
-                                pts_ped.append([nx_c + 0.5 * notch_w, ny_c])
-                            pts_ped.append([px1, py + _pd_dy1])
-                            stroke_engine.draw_calligraphic_polyline(
-                                canvas, np.array(pts_ped, dtype=np.float64), ink_rgb, ped_w, style, kind="volta",
-                            )
-                        elif ped_mode == "dashed_bracket":
-                            dash_len = max(sp * 0.55, 4.0)
-                            gap_len = max(sp * 0.40, 3.0)
-                            cur_x_p = px0
-                            while cur_x_p < px1 - 1.0:
-                                seg_x1 = min(px1, cur_x_p + dash_len)
-                                t0_p = (cur_x_p - px0) / span_w_p
-                                t1_p = (seg_x1 - px0) / span_w_p
-                                y0_p = py + t0_p * _pd_dy1 + 4.0 * t0_p * (1.0 - t0_p) * _pd_bow
-                                y1_p = py + t1_p * _pd_dy1 + 4.0 * t1_p * (1.0 - t1_p) * _pd_bow
-                                stroke_engine.draw_calligraphic_polyline(
-                                    canvas, np.array([[cur_x_p, y0_p], [seg_x1, y1_p]], dtype=np.float64),
-                                    ink_rgb, ped_w, style, kind="volta",
-                                )
-                                cur_x_p = seg_x1 + gap_len
-                        else:
-                            stroke_engine.draw_calligraphic_polyline(
-                                canvas,
-                                np.array([
-                                    [px0, py],
-                                    [0.5 * (px0 + px1), py + 0.5 * _pd_dy1 + _pd_bow],
-                                    [px1, py + _pd_dy1],
-                                ], dtype=np.float64),
-                                ink_rgb, ped_w, style, kind="volta",
-                            )
-                        if p_ends_here:
-                            stroke_engine.draw_calligraphic_polyline(
-                                canvas, np.array([[px1, py + _pd_dy1], [px1, py + _pd_dy1 - hk_h]], dtype=np.float64),
-                                ink_rgb, ped_w, style, kind="volta",
-                            )
-                        return
-                    line_x0 = px0
-                    if getattr(ped, "sign", True) and p_starts_here:
-                        ped_lbl = (
-                            "Sost."
-                            if ped.kind == "sostenuto"
-                            else ("una corda" if ped.kind == "una-corda" else "Ped.")
-                        )
-                        line_x0 = _draw_handwritten_text(
-                            canvas, stroke_engine, ped_lbl, px0 - sp * 0.25, py + sp * 0.15,
-                            sp * 0.90, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp,
-                            prose_boxes=prose_boxes, prose_class="pedal_text",
-                            sys_idx=sys_lay.system_index,
-                            measure_idx=(ped.start_measure if p_starts_here else m_lo),
-                            part_index=st_lay.part_index,
-                        ) + sp * 0.25
-                    if getattr(ped, "line", True):
-                        if line_x0 < px1 - sp * 0.15:
-                            stroke_engine.draw_calligraphic_polyline(
-                                canvas,
-                                np.array([
-                                    [line_x0, py],
-                                    [0.5 * (line_x0 + px1), py + 0.5 * _pd_dy1 + _pd_bow],
-                                    [px1, py + _pd_dy1],
-                                ], dtype=np.float64),
-                                ink_rgb, ped_w, style, kind="volta",
-                            )
-                        if p_ends_here:
-                            _pd_hk_dx = float(np_rng.uniform(-0.08, 0.08)) * sp * _ac_pd if _ac_pd > 1e-4 else 0.0
-                            stroke_engine.draw_calligraphic_polyline(
-                                canvas, np.array([[px1, py + _pd_dy1], [px1 + _pd_hk_dx, py + _pd_dy1 - sp * 0.65]], dtype=np.float64),
-                                ink_rgb, ped_w, style, kind="volta",
-                            )
-                    elif getattr(ped, "sign", True) and p_ends_here:
-                        _draw_handwritten_text(
-                            canvas, stroke_engine, "*", px1 - sp * 0.25, py + sp * 0.15,
-                            sp * 0.95, ink_rgb, style, np_rng, italic=False, preserve_case=True, sp=sp,
-                            prose_boxes=prose_boxes, prose_class="pedal_text",
-                            sys_idx=sys_lay.system_index,
-                            measure_idx=ped.end_measure,
-                            part_index=st_lay.part_index,
-                        )
+                    _render_pedal_item(item, place_above=False)
 
             _tempo_end_by_lane_beat_blw: Dict[Tuple[int, Tuple[str, float]], float] = {}
             for item in early_below:

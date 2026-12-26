@@ -1207,12 +1207,28 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                     part_barline_group[pid] = active_barline_grp
 
     xml_parts = root.findall("part")
-    # Heuristic brace if 2 single-staff piano parts lack explicit part-group
+    # Heuristic brace only if 2 single-staff parts represent a split keyboard grand staff
     if not part_brace_group and len(xml_parts) == 2:
-        names = [part_names.get(p.attrib.get("id", ""), "").lower() for p in xml_parts]
-        if any("piano" in n for n in names):
-            for p in xml_parts:
-                part_brace_group[p.attrib.get("id", "")] = 0
+        def _part_has_multistaff(pe: ET.Element) -> bool:
+            return any(
+                st.text and st.text.strip().isdigit() and int(st.text.strip()) >= 2
+                for st in pe.findall(".//attributes/staves")
+            )
+
+        if not any(_part_has_multistaff(p) for p in xml_parts):
+            names = [part_names.get(p.attrib.get("id", ""), "").lower() for p in xml_parts]
+            kb_words = ("piano", "klavier", "pianoforte", "organ", "harpsichord", "clavecin", "cembalo", "keyboard", "harp")
+            split_words = ("rh", "lh", "right", "left", "upper", "lower", "treble", "bass", "main", "mano", "staff", "hand")
+            has_kb = any(any(w in n for w in kb_words) for n in names)
+            both_compat = all(
+                any(w in n for w in kb_words + split_words)
+                or not n.strip()
+                or n.strip() in ("p1", "p2", "part 1", "part 2")
+                for n in names
+            )
+            if has_kb and both_compat:
+                for p in xml_parts:
+                    part_brace_group[p.attrib.get("id", "")] = 0
 
     parsed_parts: List[PartData] = []
     next_brace_id = (max(part_brace_group.values()) + 1) if part_brace_group else 10
@@ -1592,7 +1608,8 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                                 osize = 8
                             if otype in ("up", "down"):
                                 default_pl = "above" if otype == "down" else "below"
-                                opl = child.attrib.get("placement", default_pl)
+                                raw_opl = (child.attrib.get("placement") or "").strip().lower()
+                                opl = raw_opl if raw_opl in ("above", "below") else default_pl
                                 open_ottavas[(d_staff, onum)] = (otype, osize, m_idx, dir_beat, opl)
                             elif otype == "stop":
                                 o_key = (d_staff, onum)
@@ -1650,9 +1667,10 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                                     )
                                 open_pedals[d_staff] = (p_kind, m_idx, dir_beat, p_line, p_sign, p_pl, p_text)
                             elif ptype == "change":
-                                if d_staff in open_pedals:
-                                    okind, sm, sb, oline, osign, opl, otext = open_pedals.pop(d_staff)
-                                    staff_pedals[d_staff].append(
+                                p_key = d_staff if d_staff in open_pedals else next(iter(open_pedals), None)
+                                if p_key is not None and p_key in open_pedals:
+                                    okind, sm, sb, oline, osign, opl, otext = open_pedals.pop(p_key)
+                                    staff_pedals[p_key].append(
                                         PedalSpan(
                                             kind=okind,
                                             start_measure=sm,
@@ -1665,24 +1683,26 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                                             text=otext,
                                         )
                                     )
-                                    open_pedals[d_staff] = (okind, m_idx, dir_beat, oline, osign, p_pl or opl, p_text or otext)
+                                    open_pedals[p_key] = (okind, m_idx, dir_beat, oline, osign, p_pl or opl, p_text or otext)
                                 else:
                                     open_pedals[d_staff] = (p_kind, m_idx, dir_beat, p_line, p_sign, p_pl, p_text)
-                            elif ptype in ("stop", "discontinue") and d_staff in open_pedals:
-                                okind, sm, sb, oline, osign, opl, otext = open_pedals.pop(d_staff)
-                                staff_pedals[d_staff].append(
-                                    PedalSpan(
-                                        kind=okind,
-                                        start_measure=sm,
-                                        start_beat=sb,
-                                        end_measure=m_idx,
-                                        end_beat=dir_beat,
-                                        line=oline,
-                                        sign=osign,
-                                        placement=opl,
-                                        text=otext,
+                            elif ptype in ("stop", "discontinue"):
+                                p_key = d_staff if d_staff in open_pedals else next(iter(open_pedals), None)
+                                if p_key is not None and p_key in open_pedals:
+                                    okind, sm, sb, oline, osign, opl, otext = open_pedals.pop(p_key)
+                                    staff_pedals[p_key].append(
+                                        PedalSpan(
+                                            kind=okind,
+                                            start_measure=sm,
+                                            start_beat=sb,
+                                            end_measure=m_idx,
+                                            end_beat=dir_beat,
+                                            line=oline,
+                                            sign=osign,
+                                            placement=opl,
+                                            text=otext,
+                                        )
                                     )
-                                )
                         # Segno / Coda navigation symbols (<segno/>, <coda/>)
                         if dt.find("segno") is not None:
                             navigations[d_staff].append(
@@ -5317,7 +5337,11 @@ def export_score_to_musicxml(
                 elif right_bl in bar_style_map:
                     ET.SubElement(bl_el, "bar-style").text = bar_style_map[right_bl]
                 if volta_end_here and volta_meas.volta is not None:
-                    e_type = "stop" if volta_meas.volta.closed_right else "discontinue"
+                    e_type = (
+                        "stop"
+                        if (volta_meas.volta.closed_right and abs_m_idx == volta_meas.volta.end_measure)
+                        else "discontinue"
+                    )
                     ET.SubElement(bl_el, "ending", number=volta_num, type=e_type)
 
     out = Path(out_path)
