@@ -467,6 +467,20 @@ def _part_has_active_content(part: Any, m_start: int, m_end: int) -> bool:
     return False
 
 
+def _part_all_measures_staff_hidden(part: Any, m_start: int, m_end: int) -> bool:
+    """Return True if every measure of ``part`` in ``[m_start, m_end)`` has ``staff_hidden == True``."""
+    if m_start >= m_end or m_start < 0:
+        return False
+    has_any = False
+    for m_i in range(m_start, m_end):
+        if m_i >= len(part.measures):
+            return False
+        has_any = True
+        if not bool(getattr(part.measures[m_i], "staff_hidden", False)):
+            return False
+    return has_any
+
+
 _GENERIC_PART_NAME_RE = re.compile(r"^(?:P\d+|Part(?:\s+\d+)?|blank)$", re.IGNORECASE)
 _STAFF_SUFFIX_RE = re.compile(r"\s*\(Staff\s+\d+\)\s*$", re.IGNORECASE)
 
@@ -615,6 +629,7 @@ def layout_score_pages(
     rng: Optional[random.Random] = None,
     max_parts: int = 52,
     inter_system_blank_prob: float = 0.0,
+    frenched_collapse_empty_staves: bool = False,
 ) -> List[SystemLayout]:
     """Wrap score measures into systems that fit on page 1."""
     style = style or {}
@@ -624,6 +639,9 @@ def layout_score_pages(
     n_staves = max(1, len(parts))
     total_measures = score.num_measures
     hide_empty_staves = bool(getattr(score, "hide_empty_staves", False) or style.get("hide_empty_staves", False))
+    eff_frenched_collapse = bool(
+        frenched_collapse_empty_staves or style.get("frenched_collapse_empty_staves", False)
+    )
     sp_jitter_frac = float(np.clip(style.get("sp_jitter_frac", 0.0), 0.0, 0.12))
 
     has_explicit_sp = ("sp" in style and style["sp"] is not None) or (
@@ -1033,7 +1051,8 @@ def layout_score_pages(
             - extra_bottom_reserve
         )
         can_hide_empty = hide_empty_staves and active_sys_count >= 1 and len(parts) >= 2 and m_cursor < total_measures
-        if m_cursor < total_measures and not can_hide_empty and y_cursor + system_h - staff_h * 0.5 > bottom_lim:
+        can_frenched_collapse = eff_frenched_collapse and len(parts) >= 2 and m_cursor < total_measures
+        if m_cursor < total_measures and not can_hide_empty and not can_frenched_collapse and y_cursor + system_h - staff_h * 0.5 > bottom_lim:
             break
 
         if m_cursor < total_measures:
@@ -1045,8 +1064,8 @@ def layout_score_pages(
             bars_this_sys = max(1, bars_this_sys)
             m_start = m_cursor
             m_end = m_cursor + bars_this_sys
+            sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
             if can_hide_empty:
-                sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
                 active_brace_groups = {
                     p.brace_group
                     for _p_i, p in sys_part_pairs
@@ -1060,9 +1079,17 @@ def layout_score_pages(
                 ]
                 if active_pairs:
                     sys_part_pairs = active_pairs
+            if can_frenched_collapse:
+                unhidden_pairs = [
+                    (p_i, p)
+                    for p_i, p in sys_part_pairs
+                    if not _part_all_measures_staff_hidden(p, m_start, m_end)
+                ]
+                if unhidden_pairs:
+                    sys_part_pairs = unhidden_pairs
+            if len(sys_part_pairs) != len(parts) or can_hide_empty or can_frenched_collapse:
                 sys_h_here = len(sys_part_pairs) * staff_h + max(0, len(sys_part_pairs) - 1) * intra_gap
             else:
-                sys_part_pairs = [(p_i, p) for p_i, p in enumerate(parts)]
                 sys_h_here = system_h
 
             sys_parts = [p for _p_i, p in sys_part_pairs]
@@ -5972,6 +5999,7 @@ def render_score_handwritten(
     motor_physics_prob: Optional[float] = None,
     staff_ink_alpha: Optional[float] = None,
     note_ink_alpha: Optional[float] = None,
+    frenched_collapse_empty_staves: bool = False,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -6273,7 +6301,21 @@ def render_score_handwritten(
     ev_style_scratch = dict(style)
 
     # 3. Compute page systems & curved staff lines
-    systems = layout_score_pages(score, page_w=page_w, page_h=page_h, style=style, rng=rng, max_parts=max_parts)
+    eff_frenched_collapse = bool(
+        frenched_collapse_empty_staves
+        or raw_style.get("frenched_collapse_empty_staves", False)
+        or style.get("frenched_collapse_empty_staves", False)
+    )
+    style["frenched_collapse_empty_staves"] = eff_frenched_collapse
+    systems = layout_score_pages(
+        score,
+        page_w=page_w,
+        page_h=page_h,
+        style=style,
+        rng=rng,
+        max_parts=max_parts,
+        frenched_collapse_empty_staves=eff_frenched_collapse,
+    )
     prose_boxes: List[Dict[str, Any]] = []
     _furn_rng = np.random.default_rng((int(seed) ^ 0x4655524E) & 0x7FFFFFFF)
     _draw_page_furniture(canvas, score, systems, style, _furn_rng, ink_rgb=ink_rgb, prose_boxes=prose_boxes)

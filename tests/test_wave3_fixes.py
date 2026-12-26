@@ -501,3 +501,129 @@ class TestWave3UnicodeTextStrictOpenDefault(unittest.TestCase):
 
         self.assertTrue(seen_res and all(v is None for v in seen_res), f"Expected None in resolve_handwriting_font, got {seen_res}")
         self.assertTrue(seen_mask and all(v is None for v in seen_mask), f"Expected None in render_handwritten_word_mask, got {seen_mask}")
+
+
+class TestFrenchedCollapseEmptyStaves(unittest.TestCase):
+    def _build_frenched_score(self, n_parts: int, frenched_part: int, hidden_bars: set[int], n_bars: int) -> ParsedScore:
+        parts: list[PartData] = []
+        for p_i in range(n_parts):
+            measures: list[MeasureData] = []
+            for m_i in range(n_bars):
+                is_frenched_hidden = (p_i == frenched_part) and (m_i in hidden_bars)
+                ev = (
+                    renderer.RestEvent(duration_kind="whole", is_measure_rest=True)
+                    if is_frenched_hidden
+                    else NoteEvent(
+                        staff_steps=[4],
+                        accidentals=[None],
+                        duration_kind="whole",
+                        beat_offset=0.0,
+                    )
+                )
+                measures.append(
+                    MeasureData(
+                        number=m_i + 1,
+                        clef="G-2",
+                        key_fifths=0,
+                        time_sig=(4, 4),
+                        events=[ev],
+                        staff_hidden=is_frenched_hidden,
+                    )
+                )
+            parts.append(PartData(name=f"Inst {p_i + 1}", staff_index=p_i, abbreviation=f"I{p_i + 1}", measures=measures))
+        return ParsedScore(title="Frenched Test", source_path="<inline_frenched>", parts=parts)
+
+    def test_frenched_collapse_empty_staves_layout_and_render(self) -> None:
+        # Case A: 6-part score with 3 systems -> 5 -> 6 -> 5 vertical contraction on 1 page
+        style = dict(get_style("beethoven_hurried_autograph"))
+        style["intra_gap_mult"] = 0.55
+        style["inter_system_gap_mult"] = 0.55
+        style["sp_jitter_frac"] = 0.0
+
+        # Probe system measure splits, then hide part 3 on systems 0 and 2 (leaving system 1 visible)
+        probe_score = self._build_frenched_score(n_parts=6, frenched_part=3, hidden_bars=set(), n_bars=12)
+        probe_sys = [
+            s for s in renderer.layout_score_pages(
+                probe_score, page_w=1650, page_h=2200, style=dict(style), rng=__import__("random").Random(7)
+            )
+            if not s.is_blank_prerule
+        ]
+        self.assertEqual(len(probe_sys), 3)
+        hidden_0_2 = set(range(probe_sys[0].measure_start, probe_sys[0].measure_end)) | set(
+            range(probe_sys[2].measure_start, probe_sys[2].measure_end)
+        )
+        score_3sys = self._build_frenched_score(n_parts=6, frenched_part=3, hidden_bars=hidden_0_2, n_bars=12)
+
+        # Default (disabled): leaves 6 rows in all 3 systems
+        sys_default = renderer.layout_score_pages(
+            score_3sys, page_w=1650, page_h=2200, style=dict(style), rng=__import__("random").Random(7)
+        )
+        active_default = [s for s in sys_default if not s.is_blank_prerule]
+        self.assertEqual(len(active_default), 3)
+        self.assertEqual([len(s.staves) for s in active_default], [6, 6, 6])
+
+        # Enabled via kwarg: collapses hidden Frenched row -> 5 -> 6 -> 5
+        sys_kw = renderer.layout_score_pages(
+            score_3sys,
+            page_w=1650,
+            page_h=2200,
+            style=dict(style),
+            rng=__import__("random").Random(7),
+            frenched_collapse_empty_staves=True,
+        )
+        active_kw = [s for s in sys_kw if not s.is_blank_prerule]
+        self.assertEqual(len(active_kw), 3)
+        self.assertEqual([len(s.staves) for s in active_kw], [5, 6, 5])
+        self.assertNotIn(3, [st.part_index for st in active_kw[0].staves])
+        self.assertIn(3, [st.part_index for st in active_kw[1].staves])
+        self.assertNotIn(3, [st.part_index for st in active_kw[2].staves])
+
+        # No blank white gap between part 2 and part 4 on contracted 5-staff systems
+        step_01 = active_kw[0].staves[1].y_center - active_kw[0].staves[0].y_center
+        step_2_4 = active_kw[0].staves[3].y_center - active_kw[0].staves[2].y_center
+        self.assertAlmostEqual(step_2_4, step_01, places=3)
+
+        # Case B: 14-part Big Band 13 -> 14 contraction via style.get("frenched_collapse_empty_staves", False)
+        probe_14 = self._build_frenched_score(n_parts=14, frenched_part=11, hidden_bars=set(), n_bars=8)
+        style_14 = dict(style)
+        style_14["sp_scale_mult"] = 0.58
+        style_14["margin_top_frac"] = 0.03
+        style_14["margin_bottom_frac"] = 0.03
+        style_14["inter_staff_collision_relax_sp"] = 0.8
+        probe_14_sys = [
+            s for s in renderer.layout_score_pages(
+                probe_14, page_w=1650, page_h=2200, style=dict(style_14), rng=__import__("random").Random(7)
+            )
+            if not s.is_blank_prerule
+        ]
+        self.assertEqual(len(probe_14_sys), 2)
+        score_14 = self._build_frenched_score(
+            n_parts=14,
+            frenched_part=11,
+            hidden_bars=set(range(probe_14_sys[0].measure_start, probe_14_sys[0].measure_end)),
+            n_bars=8,
+        )
+        style_14["frenched_collapse_empty_staves"] = True
+        with tempfile.TemporaryDirectory() as td:
+            out_png = Path(td) / "frenched_13_14.png"
+            res = renderer.render_score_handwritten(
+                score_14,
+                style_14,
+                out_png,
+                seed=7,
+                page_w=1650,
+                page_h=2200,
+                clean_paper=True,
+            )
+            self.assertTrue(out_png.is_file())
+            gt = json.loads(out_png.with_suffix(".json").read_text(encoding="utf-8"))
+            gt_active = [s for s in gt["systems"] if not s.get("is_blank_prerule")]
+            self.assertEqual([len(s["staves"]) for s in gt_active], [13, 14])
+            self.assertNotIn(11, gt_active[0]["part_indices"])
+            self.assertIn(11, gt_active[1]["part_indices"])
+            step14_01 = gt_active[0]["staves"][1]["y_center"] - gt_active[0]["staves"][0]["y_center"]
+            step14_gap = gt_active[0]["staves"][11]["y_center"] - gt_active[0]["staves"][10]["y_center"]
+            self.assertAlmostEqual(step14_gap, step14_01, places=2)
+            self.assertEqual(len(gt_active), 2)
+            self.assertTrue(out_png.with_suffix(".json").is_file())
+            self.assertIsInstance(res, dict)
