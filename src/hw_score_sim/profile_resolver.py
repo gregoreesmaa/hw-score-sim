@@ -1485,8 +1485,20 @@ def apply_hairline_ink_profile(
         ink_b = float(np.clip(pg_val + 0.012 * u_cool, 0.451, 0.647))
         out["ink_rgb"] = (round(ink_r, 4), round(ink_g, 4), round(ink_b, 4))
         out["stroke_scale"] = _lerp_u(0.80, 0.98, "hl_dpsw")
-        out["stroke_opacity"] = _lerp_u(0.58, 0.78, "hl_dpop")
+        if out.get("_orig_staff_opacity") is None:
+            out["_orig_staff_opacity"] = float(out.get("stroke_opacity", out.get("opacity", 0.92)))
+        out["stroke_opacity"] = (
+            round(float(np.clip(float(out["note_ink_alpha"]), 0.05, 1.0)), 4)
+            if out.get("note_ink_alpha") is not None
+            else _lerp_u(0.58, 0.78, "hl_dpop")
+        )
         out["opacity"] = out["stroke_opacity"]
+        out["note_ink_alpha"] = out["stroke_opacity"]
+        out["staff_ink_alpha"] = (
+            round(float(np.clip(float(out["staff_ink_alpha"]), 0.05, 1.0)), 4)
+            if out.get("staff_ink_alpha") is not None
+            else _lerp_u(0.90, 0.98, "hl_dpsa")
+        )
         out["grain_strength"] = _lerp_u(0.28, 0.48, "hl_dpgr")
         out["staff_line_width_ratio"] = _lerp_u(0.105, 0.140, "hl_dpslw")
         out["staff_line_weight_profile"] = "uniform"
@@ -1546,6 +1558,14 @@ def apply_hairline_ink_profile(
     if not clean_paper and norm_mode != "dark_staff_faint_pencil":
         out["iron_gall_corrosion_prob"] = min(0.08, max(float(out.get("iron_gall_corrosion_prob", 0.0)), 0.05))
     out.setdefault("l3_script_style", "cursive_kurrent")
+    if out.get("staff_ink_alpha") is not None:
+        out["staff_ink_alpha"] = round(float(np.clip(float(out["staff_ink_alpha"]), 0.05, 1.0)), 4)
+    if out.get("note_ink_alpha") is not None:
+        out["note_ink_alpha"] = round(float(np.clip(float(out["note_ink_alpha"]), 0.05, 1.0)), 4)
+        if out.get("_orig_staff_opacity") is None:
+            out["_orig_staff_opacity"] = float(out.get("stroke_opacity", out.get("opacity", 0.92)))
+        out["stroke_opacity"] = out["note_ink_alpha"]
+        out["opacity"] = out["note_ink_alpha"]
     return out
 
 
@@ -1781,6 +1801,60 @@ ARCHIVAL_V08_PRESETS: Dict[str, Dict[str, Any]] = {
         "paper_type": "aged_rag",
         "paper_rgb": (0.90, 0.86, 0.77),
     },
+    "19c_sepia_quartet": {
+        "extends": "schubert_dense_lieder",
+        "description": "19th-century sepia iron-gall string quartet / chamber manuscript on aged cotton rag paper with calligraphic quill weight and subtle verso bleed-through.",
+        "era": "romantic",
+        "subera": "historical_19c",
+        "era_bucket": "historical_19c",
+        "implement": "quill",
+        "ink_rgb": (0.22, 0.145, 0.088),
+        "staff_ink_rgb": (0.42, 0.33, 0.23),
+        "nib_angle_deg": 38.0,
+        "nib_min_ratio": 0.21,
+        "nib_anisotropy": 0.68,
+        "edge_crispness": 0.58,
+        "stroke_scale": 1.08,
+        "stroke_opacity": 0.88,
+        "ink_pooling": 0.34,
+        "ink_mass": 0.42,
+        "ink_var": 0.18,
+        "ink_feather": 0.12,
+        "ink_dropout": 0.06,
+        "slant_deg": 10.5,
+        "notehead_archetype": "teardrop",
+        "notehead_scale": 1.02,
+        "notehead_angle_deg": -30.0,
+        "stem_archetype": "tapered_quill",
+        "flag_archetype": "baroque_curl",
+        "beam_archetype": "calligraphic_ribbon",
+        "clef_archetype": "calligraphic_broad_nib",
+        "keysig_archetype": "calligraphic_nib_acc",
+        "barline_archetype": "tapered_quill_bar",
+        "barline_span_mode": "full_system_connected",
+        "force_system_brace": True,
+        "staff_ruling_mode": "rastrum_coherent_quill",
+        "rastrum_wobble": 1.15,
+        "rastrum_curve_var": 0.12,
+        "staff_curve_px": 3.8,
+        "staff_slope_deg": 0.55,
+        "l3_script_style": "cursive_kurrent",
+        "bleed_through": 0.14,
+        "verso_bleed_alpha": 0.12,
+        "verso_bleed_invert": True,
+        "verso_bleed_blur_px": 1.7,
+        "verso_bleed_strength": 0.0,
+        "sp_scale_mult": 1.04,
+        "intra_gap_mult": 0.90,
+        "inter_system_gap_mult": 0.94,
+        "paper_type": "aged_rag",
+        "paper_rgb": (0.90, 0.835, 0.72),
+        "paper_grain": 0.095,
+        "paper_mottle": 0.14,
+        "paper_laid_orientation": "isotropic",
+        "preserve_preset_palette": True,
+        "tags": ["19c", "romantic", "sepia", "quartet", "chamber", "iron_gall"],
+    },
 }
 
 
@@ -1802,6 +1876,11 @@ def get_archival_v08_preset(name: str) -> Dict[str, Any]:
         if k != "extends":
             base[k] = v
     return validate_style(base, name=name)
+
+
+def get_19c_sepia_quartet_preset() -> Dict[str, Any]:
+    """Return the validated ``19c_sepia_quartet`` historical manuscript preset."""
+    return get_archival_v08_preset("19c_sepia_quartet")
 
 
 def _u01(domain: str, name: str, era: str) -> float:
@@ -2412,8 +2491,13 @@ def resolve_page_and_expressive_profile(
         _icm.startswith(("faint", "hairline"))
         or _icm in HAIRLINE_INK_MODES
         or bool(st.get("hairline_ink_mode"))
+        or (st.get("note_ink_alpha") is not None)
+        or (st.get("staff_ink_alpha") is not None)
     )
-    _is_modern_preset = name.startswith("modern_") or bool(st.get("modern_preset") or resolved.get("modern_preset"))
+    _is_modern_preset = (
+        name.startswith("modern_")
+        or bool(st.get("modern_preset") or resolved.get("modern_preset"))
+    )
     _is_historical_era = era in ("renaissance", "baroque", "classical", "romantic", "impressionist")
     _name_l = name.lower()
     _is_modern_or_pencil_impl = (
@@ -2558,42 +2642,43 @@ def resolve_page_and_expressive_profile(
             resolved["sp_jitter_frac"] = round(float(0.038 + 0.028 * _u01("r6_spj", name, raw_era)), 4)
 
         # True dark iron-gall / carbon ink cores (Round 26: deeper dynamic range -> lifts grad_mag_q75 & color_g_q10)
-        ink_raw = resolved.get("ink_rgb", st.get("ink_rgb"))
-        eff_ink_lum = 0.06
-        if isinstance(ink_raw, (list, tuple)) and len(ink_raw) >= 3:
-            ir, ig, ib = float(ink_raw[0]), float(ink_raw[1]), float(ink_raw[2])
-            ilum = 0.299 * ir + 0.587 * ig + 0.114 * ib
-            ichroma = max(ir, ig, ib) - min(ir, ig, ib)
-            is_vivid_color = ichroma >= 0.30 and ilum <= 0.30
-            if not is_vivid_color and ilum > 0.075:
-                is_sepia_ink = (ir - ib) > 0.05
-                tgt_lum = (
-                    (0.032 + 0.052 * _u01("r26_ilum", name, raw_era))
-                    if is_sepia_ink
-                    else (0.015 + 0.045 * _u01("r26_ilum", name, raw_era))
-                )
-                scale_i = tgt_lum / max(ilum, 1e-4)
-                nr = round(float(np.clip(ir * scale_i, 0.012, 0.28)), 4)
-                ng = round(float(np.clip(ig * scale_i, 0.012, 0.28)), 4)
-                nb = round(float(np.clip(ib * scale_i, 0.012, 0.28)), 4)
-                resolved["ink_rgb"] = (nr, ng, nb)
-                eff_ink_lum = 0.299 * nr + 0.587 * ng + 0.114 * nb
-            else:
-                eff_ink_lum = ilum
+        if not bool(st.get("preserve_preset_palette", False)):
+            ink_raw = resolved.get("ink_rgb", st.get("ink_rgb"))
+            eff_ink_lum = 0.06
+            if isinstance(ink_raw, (list, tuple)) and len(ink_raw) >= 3:
+                ir, ig, ib = float(ink_raw[0]), float(ink_raw[1]), float(ink_raw[2])
+                ilum = 0.299 * ir + 0.587 * ig + 0.114 * ib
+                ichroma = max(ir, ig, ib) - min(ir, ig, ib)
+                is_vivid_color = ichroma >= 0.30 and ilum <= 0.30
+                if not is_vivid_color and ilum > 0.075:
+                    is_sepia_ink = (ir - ib) > 0.05
+                    tgt_lum = (
+                        (0.032 + 0.052 * _u01("r26_ilum", name, raw_era))
+                        if is_sepia_ink
+                        else (0.015 + 0.045 * _u01("r26_ilum", name, raw_era))
+                    )
+                    scale_i = tgt_lum / max(ilum, 1e-4)
+                    nr = round(float(np.clip(ir * scale_i, 0.012, 0.28)), 4)
+                    ng = round(float(np.clip(ig * scale_i, 0.012, 0.28)), 4)
+                    nb = round(float(np.clip(ib * scale_i, 0.012, 0.28)), 4)
+                    resolved["ink_rgb"] = (nr, ng, nb)
+                    eff_ink_lum = 0.299 * nr + 0.587 * ng + 0.114 * nb
+                else:
+                    eff_ink_lum = ilum
 
-        # Rich, clearly visible staff ink (no ghost-pale hairlines; stays lighter than foreground ink)
-        st_ink_raw = resolved.get("staff_ink_rgb", st.get("staff_ink_rgb"))
-        if isinstance(st_ink_raw, (list, tuple)) and len(st_ink_raw) >= 3:
-            sr, sg, sb = float(st_ink_raw[0]), float(st_ink_raw[1]), float(st_ink_raw[2])
-            slum = 0.299 * sr + 0.587 * sg + 0.114 * sb
-            if slum > 0.24:
-                tgt_slum = max(eff_ink_lum + 0.09, 0.13 + 0.09 * _u01("r26_slum", name, raw_era))
-                scale_s = tgt_slum / max(slum, 1e-4)
-                resolved["staff_ink_rgb"] = (
-                    round(float(np.clip(sr * scale_s, 0.07, 0.36)), 4),
-                    round(float(np.clip(sg * scale_s, 0.07, 0.36)), 4),
-                    round(float(np.clip(sb * scale_s, 0.07, 0.36)), 4),
-                )
+            # Rich, clearly visible staff ink (no ghost-pale hairlines; stays lighter than foreground ink)
+            st_ink_raw = resolved.get("staff_ink_rgb", st.get("staff_ink_rgb"))
+            if isinstance(st_ink_raw, (list, tuple)) and len(st_ink_raw) >= 3:
+                sr, sg, sb = float(st_ink_raw[0]), float(st_ink_raw[1]), float(st_ink_raw[2])
+                slum = 0.299 * sr + 0.587 * sg + 0.114 * sb
+                if slum > 0.24:
+                    tgt_slum = max(eff_ink_lum + 0.09, 0.13 + 0.09 * _u01("r26_slum", name, raw_era))
+                    scale_s = tgt_slum / max(slum, 1e-4)
+                    resolved["staff_ink_rgb"] = (
+                        round(float(np.clip(sr * scale_s, 0.07, 0.36)), 4),
+                        round(float(np.clip(sg * scale_s, 0.07, 0.36)), 4),
+                        round(float(np.clip(sb * scale_s, 0.07, 0.36)), 4),
+                    )
 
         drop_cur = _res_float("ink_dropout", 0.06)
         resolved["ink_dropout"] = round(float(min(drop_cur, 0.08)), 4)

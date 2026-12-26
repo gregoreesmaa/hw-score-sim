@@ -885,8 +885,17 @@ def _draw_blob_with_fill_density(
 
     local_style = dict(style)
     in_dense_chord = bool(style.get("_in_dense_chord", False))
-    base_op = float(style.get("stroke_opacity", style.get("opacity", 0.92)))
-    local_style["stroke_opacity"] = float(np.clip(base_op * (0.82 + 0.18 * fd), 0.25, 1.0))
+    has_note_alpha = style.get("note_ink_alpha") is not None
+    base_op = (
+        float(style["note_ink_alpha"])
+        if has_note_alpha
+        else float(style.get("stroke_opacity", style.get("opacity", 0.92)))
+    )
+    min_op = 0.05 if has_note_alpha else 0.25
+    eff_op = float(np.clip(base_op * (0.82 + 0.18 * fd), min_op, 1.0))
+    local_style["stroke_opacity"] = eff_op
+    if has_note_alpha:
+        local_style["note_ink_alpha"] = eff_op
     if in_dense_chord:
         local_style["ink_feather"] = min(float(style.get("ink_feather", 0.0)), 0.10)
         local_style["wobble_px"] = min(float(style.get("wobble_px", 0.7)), max(0.35, min(rx, ry) * 0.14))
@@ -4138,8 +4147,16 @@ def draw_cursive_ligature(
 
     lig_op = float(np.clip(resolve_ductus_param(style, "ligature_opacity", 0.34), 0.10, 0.70))
     local_style = dict(style)
-    base_op = float(style.get("stroke_opacity", style.get("opacity", 0.92)))
-    local_style["stroke_opacity"] = float(np.clip(base_op * lig_op * float(rng.uniform(0.75, 1.15)), 0.08, 0.65))
+    has_note_alpha = style.get("note_ink_alpha") is not None
+    base_op = (
+        float(style["note_ink_alpha"])
+        if has_note_alpha
+        else float(style.get("stroke_opacity", style.get("opacity", 0.92)))
+    )
+    eff_lig_op = float(np.clip(base_op * lig_op * float(rng.uniform(0.75, 1.15)), 0.05 if has_note_alpha else 0.08, 0.65))
+    local_style["stroke_opacity"] = eff_lig_op
+    if has_note_alpha:
+        local_style["note_ink_alpha"] = eff_lig_op
     local_style["ink_dropout"] = float(np.clip(float(style.get("ink_dropout", 0.08)) + 0.26, 0.0, 0.78))
     local_style["taper_start"] = 0.28
     local_style["taper_end"] = 0.34

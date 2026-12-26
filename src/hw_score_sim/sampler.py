@@ -497,10 +497,10 @@ class ScribeSampler:
         if sepia_mode is not None and sepia_mode.strip().lower() not in ("none", "aged", "faint_thin"):
             raise ValueError(f"sepia_mode must be 'none', 'aged', or 'faint_thin', got {sepia_mode!r}")
         if ink_contrast_mode is not None and ink_contrast_mode.strip().lower() not in (
-            "mixed", "bold", "faint_sepia", "pencil_hairline", "faint_sepia_bleed",
+            "mixed", "bold", "faint_sepia", "pencil_hairline", "faint_sepia_bleed", "dark_staff_faint_pencil",
         ):
             raise ValueError(
-                f"ink_contrast_mode must be 'mixed', 'bold', 'faint_sepia', 'pencil_hairline', or 'faint_sepia_bleed', got {ink_contrast_mode!r}"
+                f"ink_contrast_mode must be 'mixed', 'bold', 'faint_sepia', 'pencil_hairline', 'faint_sepia_bleed', or 'dark_staff_faint_pencil', got {ink_contrast_mode!r}"
             )
         if archival_preset is not None and archival_preset.strip().lower() not in (
             "archival_v091", "v091_archival", "dense_quartet", "dense_archival", "faint_sepia_bleed",
@@ -724,6 +724,14 @@ class ScribeSampler:
                 resolved["archetype_id"] = archetype_id
                 if self.scanner_margin_frac is not None:
                     resolved["scanner_margin_frac"] = round(self.scanner_margin_frac, 4)
+                if self.ink_contrast_mode in ("faint_sepia", "pencil_hairline", "faint_sepia_bleed", "dark_staff_faint_pencil"):
+                    from .profile_resolver import apply_hairline_ink_profile
+
+                    resolved = apply_hairline_ink_profile(resolved, mode=self.ink_contrast_mode)
+                elif self.ink_contrast_mode == "bold":
+                    from .profile_resolver import apply_scan_ink_profile
+
+                    resolved = apply_scan_ink_profile(resolved)
                 return resolved, render_seed
 
         if self.modern_era_ratio > 0.0 and self._explicit_pool is None:
@@ -887,7 +895,7 @@ class ScribeSampler:
             from .profile_resolver import apply_scan_ink_profile
 
             resolved = apply_scan_ink_profile(resolved)
-        elif eff_ink_mode in ("faint_sepia", "pencil_hairline", "faint_sepia_bleed"):
+        elif eff_ink_mode in ("faint_sepia", "pencil_hairline", "faint_sepia_bleed", "dark_staff_faint_pencil"):
             from .profile_resolver import apply_hairline_ink_profile
 
             resolved = apply_hairline_ink_profile(resolved, mode=eff_ink_mode)

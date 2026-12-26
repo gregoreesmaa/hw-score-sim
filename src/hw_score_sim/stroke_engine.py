@@ -523,22 +523,35 @@ def _resample_polyline(
 
 
 def _perturb_ink_color(
-    color_rgb: RGBLike, style: dict, rng: np.random.Generator
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+    *,
+    opacity_override: Optional[float] = None,
+    min_opacity: float = 0.12,
 ) -> tuple[np.ndarray, float]:
     """Return slightly varied (ink_rgb, stroke_opacity) for a single stroke."""
     base_rgb = _normalize_rgb(color_rgb)
     ink_var = float(style.get("ink_var", 0.06))
-    base_opacity = float(style.get("stroke_opacity", style.get("opacity", 0.92)))
+    if opacity_override is not None:
+        base_opacity = float(opacity_override)
+        min_op = min(float(min_opacity), 0.05)
+    elif style.get("note_ink_alpha") is not None:
+        base_opacity = float(style["note_ink_alpha"])
+        min_op = 0.05
+    else:
+        base_opacity = float(style.get("stroke_opacity", style.get("opacity", 0.92)))
+        min_op = float(min_opacity)
 
     if ink_var > 0.0:
         # Correlated luminance shift + ultra-subtle chromatic variation (no rainbow tint).
         lum_shift = float(rng.normal(0.0, ink_var * 0.45))
         chroma_shift = rng.normal(0.0, ink_var * 0.015, size=3).astype(np.float32)
         ink_rgb = np.clip(base_rgb + lum_shift + chroma_shift, 0.0, 1.0).astype(np.float32)
-        opacity = float(np.clip(base_opacity * (1.0 + rng.normal(0.0, ink_var)), 0.12, 1.0))
+        opacity = float(np.clip(base_opacity * (1.0 + rng.normal(0.0, ink_var)), min_op, 1.0))
     else:
         ink_rgb = base_rgb
-        opacity = float(np.clip(base_opacity, 0.12, 1.0))
+        opacity = float(np.clip(base_opacity, min_op, 1.0))
     return ink_rgb, opacity
 
 
@@ -1002,7 +1015,8 @@ def draw_calligraphic_polyline(
     grain_strength = float(np.clip(style.get("grain_strength", 0.10), 0.0, 1.0))
     ink_rgb, stroke_opacity = _perturb_ink_color(color_rgb, style, rng)
     dip_op_mult, dip_extra_drop = canvas.advance_ink_dip(style)
-    stroke_opacity = float(np.clip(stroke_opacity * dip_op_mult, 0.12, 1.0))
+    _min_op = 0.05 if style.get("note_ink_alpha") is not None else 0.12
+    stroke_opacity = float(np.clip(stroke_opacity * dip_op_mult, _min_op, 1.0))
 
     if len(pts_arr) == 1:
         r = np.array([max(0.5, bw * 0.5)], dtype=np.float64)
@@ -1573,9 +1587,30 @@ def draw_staff_line(
     if grain_strength > 0.0 and tooth is not None:
         patch *= np.clip(1.0 - grain_strength * (1.0 - tooth) * 1.15, 0.1, 1.0)
 
-    ink_rgb, stroke_opacity = _perturb_ink_color(color_rgb, style, rng)
-    staff_opacity = float(style.get("staff_opacity", stroke_opacity * (0.82 if pre_ruled else 0.94)))
-    patch *= np.float32(np.clip(staff_opacity, 0.15, 1.0))
+    staff_alpha_ov = style.get("staff_ink_alpha")
+    if staff_alpha_ov is not None:
+        ink_rgb, stroke_opacity = _perturb_ink_color(
+            color_rgb, style, rng, opacity_override=float(staff_alpha_ov), min_opacity=0.05
+        )
+        staff_opacity = stroke_opacity
+        min_staff_op = 0.05
+    elif style.get("note_ink_alpha") is not None:
+        _orig_staff_op = style.get("_orig_staff_opacity")
+        staff_base_op = float(
+            _orig_staff_op
+            if _orig_staff_op is not None
+            else style.get("stroke_opacity", style.get("opacity", 0.92))
+        )
+        ink_rgb, stroke_opacity = _perturb_ink_color(
+            color_rgb, style, rng, opacity_override=staff_base_op
+        )
+        staff_opacity = float(style.get("staff_opacity", stroke_opacity * (0.82 if pre_ruled else 0.94)))
+        min_staff_op = 0.15
+    else:
+        ink_rgb, stroke_opacity = _perturb_ink_color(color_rgb, style, rng)
+        staff_opacity = float(style.get("staff_opacity", stroke_opacity * (0.82 if pre_ruled else 0.94)))
+        min_staff_op = 0.15
+    patch *= np.float32(np.clip(staff_opacity, min_staff_op, 1.0))
     canvas.composite_patch(ix0, iy0, ix1, iy1, patch, ink_rgb)
 
 
@@ -1971,7 +2006,8 @@ def draw_filled_blob(
         patch *= np.float32(1.0 - 0.35 * ink_dropout) + np.float32(0.35 * ink_dropout) * streak
 
     ink_rgb, stroke_opacity = _perturb_ink_color(color_rgb, style, rng)
-    stroke_opacity = float(np.clip(stroke_opacity * dip_op_mult, 0.12, 1.0))
+    _min_blob_op = 0.05 if style.get("note_ink_alpha") is not None else 0.12
+    stroke_opacity = float(np.clip(stroke_opacity * dip_op_mult, _min_blob_op, 1.0))
     if "ink_pooling" in style:
         ink_pooling = float(np.clip(style["ink_pooling"], 0.0, 1.0))
     else:

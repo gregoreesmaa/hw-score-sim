@@ -1320,6 +1320,9 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "staff_bspline_amp_sp": (0.0, 0.85),
     "use_motor_sampler_prob": (0.0, 1.0),
     "motor_coupling_strength": (0.0, 1.0),
+    # Bidirectional staff-vs-note ink opacity overrides
+    "staff_ink_alpha": (0.05, 1.0),
+    "note_ink_alpha": (0.05, 1.0),
 }
 
 _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
@@ -1448,6 +1451,8 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "staff_bspline_amp_sp": 0.45,
     "use_motor_sampler_prob": 0.0,
     "motor_coupling_strength": 1.0,
+    "staff_ink_alpha": 0.90,
+    "note_ink_alpha": 0.92,
 }
 
 # Conservative default probabilities for VARIANCE.md v6.5 Tier-1/Tier-2
@@ -2001,10 +2006,15 @@ def get_style(name: Union[str, dict[str, Any]]) -> dict[str, Any]:
     if isinstance(name, dict):
         return apply_default_text_style_knobs(_copy_style_dict(name))
     if name not in SCRIBE_STYLES:
-        if str(name).strip() == "jazz_leadsheet":
+        norm_name = str(name).strip()
+        if norm_name == "jazz_leadsheet":
             from .modern_presets import get_jazz_leadsheet_preset
 
             return get_jazz_leadsheet_preset()
+        if norm_name == "19c_sepia_quartet":
+            from .profile_resolver import get_19c_sepia_quartet_preset
+
+            return get_19c_sepia_quartet_preset()
         valid = ", ".join(SCRIBE_STYLES.keys())
         raise KeyError(f"Unknown scribe style {name!r}. Valid styles: {valid}")
     return apply_default_text_style_knobs(_copy_style_dict(SCRIBE_STYLES[name]))
@@ -2129,8 +2139,13 @@ def interpolate_styles(
     for key in _INTERPOLATABLE_NUMERIC_KEYS:
         if key in sa or key in sb:
             default_v = _OPTIONAL_NUMERIC_DEFAULTS.get(key, 0.0)
-            va = float(sa.get(key, default_v))
-            vb = float(sb.get(key, default_v))
+            raw_va = sa.get(key)
+            raw_vb = sb.get(key)
+            if raw_va is None and raw_vb is None:
+                out.pop(key, None)
+                continue
+            va = float(default_v if raw_va is None else raw_va)
+            vb = float(default_v if raw_vb is None else raw_vb)
             out[key] = (1.0 - t) * va + t * vb
 
     # Interpolate and renormalize rest_archetype_weights

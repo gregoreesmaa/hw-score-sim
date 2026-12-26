@@ -4890,13 +4890,22 @@ def _modulate_event_style(
     pressure = 1.0 + (db if is_downbeat else -0.15 * db * u_in_bar) + pa * arc
     bs = float(base_style.get("stroke_scale", 1.0)) if base_stroke_scale is None else base_stroke_scale
     bf = float(base_style.get("notehead_fill_density", 1.0)) if base_fill_density is None else base_fill_density
-    bo = float(base_style.get("stroke_opacity", base_style.get("opacity", 0.92))) if base_opacity is None else base_opacity
+    has_note_alpha = base_style.get("note_ink_alpha") is not None
+    bo = (
+        float(base_style["note_ink_alpha"])
+        if has_note_alpha
+        else (float(base_style.get("stroke_opacity", base_style.get("opacity", 0.92))) if base_opacity is None else base_opacity)
+    )
     ss = bs * pressure
     ev_style["stroke_scale"] = 0.45 if ss < 0.45 else (2.20 if ss > 2.20 else ss)
     fd = bf * pressure
     ev_style["notehead_fill_density"] = 0.25 if fd < 0.25 else (1.50 if fd > 1.50 else fd)
     op = bo * (0.94 + 0.08 * pressure)
-    ev_style["stroke_opacity"] = 0.25 if op < 0.25 else (1.0 if op > 1.0 else op)
+    min_op = 0.05 if has_note_alpha else 0.25
+    clamped_op = min_op if op < min_op else (1.0 if op > 1.0 else op)
+    ev_style["stroke_opacity"] = clamped_op
+    if has_note_alpha:
+        ev_style["note_ink_alpha"] = clamped_op
     return ev_style
 
 
@@ -5931,6 +5940,8 @@ def render_score_handwritten(
     inter_system_blank_prob: float = 0.0,
     is_continuation_page: bool = False,
     motor_physics_prob: Optional[float] = None,
+    staff_ink_alpha: Optional[float] = None,
+    note_ink_alpha: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -6070,11 +6081,24 @@ def render_score_handwritten(
         style["paper_border_mode"] = "none"
         style["scanner_margin_frac"] = 0.0
         style["verso_bleed_strength"] = 0.0
+        style["verso_bleed_alpha"] = None
+        style["bleed_through"] = 0.0
         style["fold_crease_prob"] = 0.0
         style["foxing_cluster_prob"] = 0.0
         style["ink_blot_prob"] = 0.0
         style["palm_smear_prob"] = 0.0
         style["dog_ear_prob"] = 0.0
+    eff_staff_alpha = staff_ink_alpha if staff_ink_alpha is not None else style.get("staff_ink_alpha")
+    if eff_staff_alpha is not None:
+        style["staff_ink_alpha"] = round(float(np.clip(float(eff_staff_alpha), 0.05, 1.0)), 4)
+    eff_note_alpha = note_ink_alpha if note_ink_alpha is not None else style.get("note_ink_alpha")
+    if eff_note_alpha is not None:
+        clamped_na = round(float(np.clip(float(eff_note_alpha), 0.05, 1.0)), 4)
+        if style.get("_orig_staff_opacity") is None:
+            style["_orig_staff_opacity"] = float(style.get("stroke_opacity", style.get("opacity", 0.92)))
+        style["note_ink_alpha"] = clamped_na
+        style["stroke_opacity"] = clamped_na
+        style["opacity"] = clamped_na
     if motor_physics_prob is None:
         eff_motor_physics_prob = float(np.clip(float(style.get("motor_physics_prob", 0.0) or 0.0), 0.0, 1.0))
     else:
@@ -6213,7 +6237,11 @@ def render_score_handwritten(
     page_db_boost = float(np.clip(styles.resolve_ductus_param(style, "downbeat_weight_boost", 0.0), 0.0, 0.42))
     page_phrase_arc = float(np.clip(styles.resolve_ductus_param(style, "phrase_arc_mod", 0.0), 0.0, 0.40))
     page_base_fill = float(style.get("notehead_fill_density", 1.0))
-    page_base_op = float(style.get("stroke_opacity", style.get("opacity", 0.92)))
+    page_base_op = (
+        float(style["note_ink_alpha"])
+        if style.get("note_ink_alpha") is not None
+        else float(style.get("stroke_opacity", style.get("opacity", 0.92)))
+    )
     ev_style_scratch = dict(style)
 
     # 3. Compute page systems & curved staff lines
@@ -11081,6 +11109,8 @@ def render_score_handwritten(
         "manifold_mode": style.get("manifold_mode"),
         "archetype_id": style.get("archetype_id"),
         "staff_contrast_mode": staff_contrast_info["staff_contrast_mode"],
+        "staff_ink_alpha": style.get("staff_ink_alpha"),
+        "note_ink_alpha": style.get("note_ink_alpha"),
         "ledger_weight_scale": staff_contrast_info["ledger_weight_scale"],
         "french_beaming": bool(glyph_variants.resolve_french_beaming(style)),
         "sub_beam_thinning": round(float(glyph_variants.resolve_sub_beam_thinning(style)), 4),

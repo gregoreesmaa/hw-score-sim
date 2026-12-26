@@ -156,9 +156,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument(
         "--ink-contrast-mode",
-        choices=("default", "bold", "faint_sepia", "pencil_hairline", "faint_sepia_bleed"),
+        choices=("default", "bold", "faint_sepia", "pencil_hairline", "faint_sepia_bleed", "dark_staff_faint_pencil"),
         default="default",
-        help="Ink contrast regime: default, bold (high-contrast scan ink), faint_sepia, pencil_hairline, or faint_sepia_bleed",
+        help="Ink contrast regime: default, bold (high-contrast scan ink), faint_sepia, pencil_hairline, faint_sepia_bleed, or dark_staff_faint_pencil",
     )
     parser.add_argument(
         "--scanner-border-mode",
@@ -278,7 +278,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if historical_era and args.styles == default_styles_arg:
                 style_names = ["beethoven_hurried_autograph", "baroque_quill_neat", "romantic_copyist_oblong"]
             elif historical_era:
-                allowed_hist = set(catalog.list_historical_styles())
+                allowed_hist = set(catalog.list_historical_styles()) | {"19c_sepia_quartet"}
                 filtered = [s for s in raw_styles if s in allowed_hist]
                 style_names = filtered if filtered else raw_styles
             else:
