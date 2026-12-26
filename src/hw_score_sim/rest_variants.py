@@ -223,6 +223,9 @@ def _transform_local(
 def _local_style(style: dict, **overrides: float) -> dict:
     st = dict(style)
     st.update(overrides)
+    if "stroke_opacity" in overrides:
+        st["opacity_override"] = float(overrides["stroke_opacity"])
+        st.pop("note_ink_alpha", None)
     return st
 
 

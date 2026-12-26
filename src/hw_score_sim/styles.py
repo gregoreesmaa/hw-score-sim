@@ -2620,15 +2620,15 @@ def sample_random_scribe(
 
     if "staff_ruling_mode" not in scribe or (base_style is None and j > 0.0 and rng.random() < 0.35):
         if _is_tablet:
-            scribe["staff_ruling_mode"] = "rastrum_coherent"
+            scribe["staff_ruling_mode"] = "rastrum_coherent_quill"
         elif _is_hist:
             scribe["staff_ruling_mode"] = _pick_weighted(
-                ("rastrum_coherent", "independent_lines", "freehand_rulerless_sketch"),
+                ("rastrum_coherent_quill", "independent_lines", "freehand_rulerless_sketch"),
                 [0.64, 0.24, 0.12],
             )
         else:
             scribe["staff_ruling_mode"] = _pick_weighted(
-                ("rastrum_coherent", "independent_lines", "freehand_rulerless_sketch"),
+                ("rastrum_coherent_quill", "independent_lines", "freehand_rulerless_sketch"),
                 [0.55, 0.30, 0.15],
             )
 

@@ -536,6 +536,9 @@ def _perturb_ink_color(
     if opacity_override is not None:
         base_opacity = float(opacity_override)
         min_op = min(float(min_opacity), 0.05)
+    elif style.get("opacity_override") is not None:
+        base_opacity = float(style["opacity_override"])
+        min_op = min(float(min_opacity), 0.05)
     elif style.get("note_ink_alpha") is not None:
         base_opacity = float(style["note_ink_alpha"])
         min_op = 0.05
@@ -1015,7 +1018,7 @@ def draw_calligraphic_polyline(
     grain_strength = float(np.clip(style.get("grain_strength", 0.10), 0.0, 1.0))
     ink_rgb, stroke_opacity = _perturb_ink_color(color_rgb, style, rng)
     dip_op_mult, dip_extra_drop = canvas.advance_ink_dip(style)
-    _min_op = 0.05 if style.get("note_ink_alpha") is not None else 0.12
+    _min_op = 0.05 if (style.get("opacity_override") is not None or style.get("note_ink_alpha") is not None) else 0.12
     stroke_opacity = float(np.clip(stroke_opacity * dip_op_mult, _min_op, 1.0))
 
     if len(pts_arr) == 1:
@@ -2006,7 +2009,7 @@ def draw_filled_blob(
         patch *= np.float32(1.0 - 0.35 * ink_dropout) + np.float32(0.35 * ink_dropout) * streak
 
     ink_rgb, stroke_opacity = _perturb_ink_color(color_rgb, style, rng)
-    _min_blob_op = 0.05 if style.get("note_ink_alpha") is not None else 0.12
+    _min_blob_op = 0.05 if (style.get("opacity_override") is not None or style.get("note_ink_alpha") is not None) else 0.12
     stroke_opacity = float(np.clip(stroke_opacity * dip_op_mult, _min_blob_op, 1.0))
     if "ink_pooling" in style:
         ink_pooling = float(np.clip(style["ink_pooling"], 0.0, 1.0))

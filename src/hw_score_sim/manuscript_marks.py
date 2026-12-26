@@ -162,6 +162,9 @@ def _tool_style(base_style: Dict[str, Any], tool_name: str) -> Tuple[Dict[str, A
     for k, v in prof.items():
         if k != "rgb":
             out[k] = v
+    if "stroke_opacity" in prof:
+        out["opacity_override"] = float(prof["stroke_opacity"])
+        out.pop("note_ink_alpha", None)
     out["ink_dip_period"] = 0
     rgb = prof["rgb"]
     return out, (float(rgb[0]), float(rgb[1]), float(rgb[2]))
@@ -879,9 +882,16 @@ def draw_crossed_out_margin_bar(
         # Light/faded ink so it reads unmistakably as a rejected margin sketch
         base_ink = style.get("ink_rgb", (0.14, 0.12, 0.10))
         stub_style = dict(style)
-        base_op = float(style.get("stroke_opacity", style.get("opacity", 0.90)))
-        stub_style["stroke_opacity"] = float(np.clip(base_op * float(rng.uniform(0.36, 0.54)), 0.22, 0.58))
-        stub_style["opacity"] = stub_style["stroke_opacity"]
+        stub_style.pop("note_ink_alpha", None)
+        base_op = float(
+            style["note_ink_alpha"]
+            if style.get("note_ink_alpha") is not None
+            else style.get("stroke_opacity", style.get("opacity", 0.90))
+        )
+        stub_op = float(np.clip(base_op * float(rng.uniform(0.36, 0.54)), 0.22, 0.58))
+        stub_style["stroke_opacity"] = stub_op
+        stub_style["opacity"] = stub_op
+        stub_style["opacity_override"] = stub_op
 
         # 5 short faint staff lines
         staff_w = max(0.65, sp * 0.085)

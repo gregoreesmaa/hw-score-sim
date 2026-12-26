@@ -335,7 +335,7 @@ def sample_calibrated_style_overrides(
         overrides["bleed_through"] = round(_clamp_with_style_bounds("bleed_through", vb_val), 4)
 
     # Subtle paper/ink RGB calibration from empirical color stats when available
-    if isinstance(color_stats, dict):
+    if isinstance(color_stats, dict) and not bool(style.get("preserve_preset_palette", False)):
         prgb = color_stats.get("paper_rgb")
         if isinstance(prgb, dict) and isinstance(prgb.get("mean"), (list, tuple)) and len(prgb["mean"]) >= 3:
             p_mu = np.asarray(prgb["mean"][:3], dtype=np.float64)

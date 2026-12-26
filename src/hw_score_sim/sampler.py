@@ -589,6 +589,8 @@ class ScribeSampler:
         )
         if modern_era_ratio is not None:
             self.modern_era_ratio: float = float(modern_era_ratio)
+        elif self._explicit_pool is not None:
+            self.modern_era_ratio = 0.0
         elif self.era in ("modern", "20c_21c"):
             self.modern_era_ratio = 1.0
         elif is_archival_locked:
@@ -627,7 +629,18 @@ class ScribeSampler:
     def _resolve_pool(self, legibility_tiers: tuple[int, ...]) -> list[str]:
         if self._explicit_pool is not None:
             return list(self._explicit_pool)
-        if self.historical_era:
+        if self.historical_era or (
+            self.era not in ("modern", "20c_21c")
+            and (
+                self.historical_clean
+                or self.archival_preset is not None
+                or self.archival_diversity
+                or self.dense_archival
+                or self.dense_landscape
+                or self.archival_layout is not None
+                or self.sepia_mode is not None
+            )
+        ):
             pool = list_historical_styles(legibility=legibility_tiers)
             return pool if pool else list_historical_styles()
         pool = filter_styles(legibility=legibility_tiers)
@@ -691,13 +704,15 @@ class ScribeSampler:
             return mixed
 
         # §3.1 20c-21c modern preset sampling branch (default 55% for unpinned era='all')
-        if self.modern_era_ratio > 0.0:
+        is_modern_draw = False
+        if self.modern_era_ratio > 0.0 and self._explicit_pool is None:
             era_seed = derive_seed(self.master_seed, score_id, variant_idx, stage="era_mix")
             era_rng = np.random.default_rng(era_seed)
             if self.modern_era_ratio >= 1.0 or float(era_rng.random()) < self.modern_era_ratio:
                 from .modern_presets import sample_modern_preset
                 from .styles import interpolate_styles
 
+                is_modern_draw = True
                 mod_a = sample_modern_preset(seed=int(scribe_seed & 0x7FFFFFFF), jitter=True)
                 arch_a = str(mod_a.get("modern_preset") or mod_a.get("name") or "modern_preset")
                 if active_manifold == "interp":
@@ -722,173 +737,175 @@ class ScribeSampler:
                 resolved["era"] = "20c_21c"
                 resolved["manifold_mode"] = active_manifold
                 resolved["archetype_id"] = archetype_id
-                if self.scanner_margin_frac is not None:
-                    resolved["scanner_margin_frac"] = round(self.scanner_margin_frac, 4)
-                if self.ink_contrast_mode in ("faint_sepia", "pencil_hairline", "faint_sepia_bleed", "dark_staff_faint_pencil"):
-                    from .profile_resolver import apply_hairline_ink_profile
 
-                    resolved = apply_hairline_ink_profile(resolved, mode=self.ink_contrast_mode)
-                elif self.ink_contrast_mode == "bold":
-                    from .profile_resolver import apply_scan_ink_profile
-
-                    resolved = apply_scan_ink_profile(resolved)
-                return resolved, render_seed
-
-        if self.modern_era_ratio > 0.0 and self._explicit_pool is None:
-            # Non-modern branch of mixed era sampling draws from 18c-19c historical pool
-            # so overall 20c-21c ratio matches `self.modern_era_ratio` exactly (§3.1).
-            pool = list_historical_styles(legibility=tiers)
-            if not pool:
-                pool = list_historical_styles()
-        else:
-            pool = self._resolve_pool(tiers)
-
-        if active_manifold == "interp" and len(pool) >= 2:
-            # 20% Beta(2,2) cross-scribe interpolation
-            from .styles import interpolate_styles
-
-            idx_a = int(m_rng.integers(0, len(pool)))
-            idx_b = int(m_rng.integers(0, len(pool)))
-            if idx_b == idx_a and len(pool) > 1:
-                idx_b = (idx_a + 1) % len(pool)
-            alpha = float(m_rng.beta(2.0, 2.0))
-            base = interpolate_styles(pool[idx_a], pool[idx_b], alpha, rng=m_rng)
-            scribe = sample_random_scribe(m_rng, base_style=base, jitter=jitter)
-            archetype_id = f"{pool[idx_a]}__{pool[idx_b]}"
-        elif active_manifold == "uncoupled":
-            # 10% adversarial uncoupled manifold draw
-            idx = int(m_rng.integers(0, len(pool)))
-            base_s = sample_random_scribe(m_rng, base_style=pool[idx], jitter=jitter)
-            scribe = _apply_uncoupled_mix(base_s, pool, m_rng)
-            archetype_id = f"uncoupled_{pool[idx]}"
-        else:
-            # 70% single house/scribe archetype + ±15-25% correlated jitter
-            idx = int(m_rng.integers(0, len(pool)))
-            arch_jitter = float(m_rng.uniform(0.15, 0.25))
-            eff_jitter = min(jitter, arch_jitter) if jitter < 0.15 else arch_jitter
-            scribe = sample_random_scribe(m_rng, base_style=pool[idx], jitter=eff_jitter)
-            archetype_id = str(pool[idx])
-
-        if self.ink is not None or self.paper is not None:
-            scribe = apply_ink_and_paper(scribe, ink=self.ink, paper=self.paper)
-
-        resolved = _clamp_style_to_bounds(scribe, bounds)
-        # Attach a deterministic readable name tied to the stateless seed.
-        resolved["name"] = f"scribe_{scribe_seed & 0xFFFFFFFF:08x}"
-        resolved["manifold_mode"] = active_manifold
-        resolved["archetype_id"] = archetype_id
-        if self.historical_clean:
-            from .profile_resolver import sanitize_historical_clean_style
-
-            resolved = sanitize_historical_clean_style(resolved)
-        if self.historical_era:
-            from .profile_resolver import apply_historical_era_profile
-
-            resolved = apply_historical_era_profile(resolved)
-        if self.sepia_mode is not None:
-            from .profile_resolver import apply_sepia_archival_profile
-
-            resolved = apply_sepia_archival_profile(resolved, mode=self.sepia_mode)
-        if self.dense_landscape:
-            from .profile_resolver import apply_dense_landscape_profile
-
-            resolved = apply_dense_landscape_profile(resolved, scanner_margin_frac=self.scanner_margin_frac)
-        if self.dense_archival or self.archival_layout is not None:
-            from .profile_resolver import apply_dense_archival_profile
-
-            resolved = apply_dense_archival_profile(
-                resolved,
-                layout_profile=self.archival_layout,
-                scanner_margin_frac=self.scanner_margin_frac,
-            )
-        if self.archival_diversity:
-            from .profile_resolver import (
-                ARCHIVAL_LAYOUT_PROFILES,
-                apply_dense_archival_profile,
-                apply_hairline_ink_profile,
-                apply_sepia_archival_profile,
-            )
-
-            # Broad multi-regime archival diversity across ink, paper, nib, verso bleed & dense layout
-            u_reg = float(rng.random())
-            if u_reg < 0.30:
-                # High-contrast dark iron-gall fair copy
-                resolved["ink_rgb"] = (
-                    round(float(rng.uniform(0.05, 0.14)), 4),
-                    round(float(rng.uniform(0.04, 0.11)), 4),
-                    round(float(rng.uniform(0.03, 0.09)), 4),
-                )
-                resolved["staff_ink_rgb"] = (
-                    round(float(rng.uniform(0.24, 0.44)), 4),
-                    round(float(rng.uniform(0.20, 0.38)), 4),
-                    round(float(rng.uniform(0.16, 0.32)), 4),
-                )
-                resolved["edge_crispness"] = round(float(rng.uniform(0.55, 0.90)), 4)
-                resolved["ink_mass"] = round(float(rng.uniform(0.32, 0.72)), 4)
-            elif u_reg < 0.56:
-                # Aged oxidized sepia archival
-                resolved = apply_sepia_archival_profile(resolved, mode="aged")
-                resolved["edge_crispness"] = round(float(rng.uniform(0.35, 0.75)), 4)
-                resolved["ink_mass"] = round(float(rng.uniform(0.25, 0.60)), 4)
-            elif u_reg < 0.82:
-                # Light / faded graphite pencil sketch
-                g_val = float(rng.uniform(0.24, 0.38))
-                resolved["ink_rgb"] = (round(g_val, 4), round(g_val + 0.01, 4), round(g_val + 0.02, 4))
-                resolved["staff_ink_rgb"] = (round(g_val + 0.09, 4), round(g_val + 0.08, 4), round(g_val + 0.07, 4))
-                resolved["grain_strength"] = round(float(rng.uniform(0.30, 0.52)), 4)
-                resolved["ink_dropout"] = round(float(rng.uniform(0.14, 0.28)), 4)
-                resolved["eraser_smudge_prob"] = round(float(rng.uniform(0.25, 0.65)), 4)
-                resolved["edge_crispness"] = round(float(rng.uniform(0.15, 0.45)), 4)
-                resolved["ink_mass"] = round(float(rng.uniform(0.08, 0.26)), 4)
+        if not is_modern_draw:
+            if self.modern_era_ratio > 0.0 and self._explicit_pool is None:
+                # Non-modern branch of mixed era sampling draws from 18c-19c historical pool
+                # so overall 20c-21c ratio matches `self.modern_era_ratio` exactly (§3.1).
+                pool = list_historical_styles(legibility=tiers)
+                if not pool:
+                    pool = list_historical_styles()
             else:
-                # v0.9.2 faint iron-gall sepia + verso bleed-through (~18% share)
-                resolved = apply_hairline_ink_profile(resolved, mode="faint_sepia_bleed")
+                pool = self._resolve_pool(tiers)
 
-            resolved["nib_angle_deg"] = round(float(rng.uniform(25.0, 55.0)), 2)
-            resolved["nib_anisotropy"] = round(float(rng.uniform(0.30, 0.85)), 4)
-            resolved["rastrum_curve_var"] = round(float(rng.uniform(0.05, 0.24)), 4)
+            if active_manifold == "interp" and len(pool) >= 2:
+                # 20% Beta(2,2) cross-scribe interpolation
+                from .styles import interpolate_styles
 
-            if not self.dense_landscape and not self.dense_archival and self.archival_layout is None:
-                from .profile_resolver import COMPACT_ARCHIVAL_LAYOUT_PROFILES, DENSE_ARCHIVAL_LAYOUT_PROFILES
+                idx_a = int(m_rng.integers(0, len(pool)))
+                idx_b = int(m_rng.integers(0, len(pool)))
+                if idx_b == idx_a and len(pool) > 1:
+                    idx_b = (idx_a + 1) % len(pool)
+                alpha = float(m_rng.beta(2.0, 2.0))
+                base = interpolate_styles(pool[idx_a], pool[idx_b], alpha, rng=m_rng)
+                scribe = sample_random_scribe(m_rng, base_style=base, jitter=jitter)
+                archetype_id = f"{pool[idx_a]}__{pool[idx_b]}"
+            elif active_manifold == "uncoupled":
+                # 10% adversarial uncoupled manifold draw
+                idx = int(m_rng.integers(0, len(pool)))
+                base_s = sample_random_scribe(m_rng, base_style=pool[idx], jitter=jitter)
+                scribe = _apply_uncoupled_mix(base_s, pool, m_rng)
+                archetype_id = f"uncoupled_{pool[idx]}"
+            else:
+                # 70% single house/scribe archetype + ±15-25% correlated jitter
+                idx = int(m_rng.integers(0, len(pool)))
+                arch_jitter = float(m_rng.uniform(0.15, 0.25))
+                eff_jitter = min(jitter, arch_jitter) if jitter < 0.15 else arch_jitter
+                scribe = sample_random_scribe(m_rng, base_style=pool[idx], jitter=eff_jitter)
+                archetype_id = str(pool[idx])
 
-                if float(rng.random()) < 0.38:
+            if self.ink is not None or self.paper is not None:
+                scribe = apply_ink_and_paper(scribe, ink=self.ink, paper=self.paper)
+
+            resolved = _clamp_style_to_bounds(scribe, bounds)
+            # Attach a deterministic readable name tied to the stateless seed.
+            resolved["name"] = f"scribe_{scribe_seed & 0xFFFFFFFF:08x}"
+            resolved["manifold_mode"] = active_manifold
+            resolved["archetype_id"] = archetype_id
+
+        _MODERN_ERAS = {
+            "20c_21c",
+            "modern",
+            "contemporary",
+            "modern_classic",
+            "mid_century",
+            "1970s_jazz",
+            "modern_20c_21c",
+        }
+        is_archival_era = str(resolved.get("era") or "").strip().lower() not in _MODERN_ERAS
+        if is_archival_era:
+            if self.historical_clean:
+                from .profile_resolver import sanitize_historical_clean_style
+
+                resolved = sanitize_historical_clean_style(resolved)
+            if self.historical_era:
+                from .profile_resolver import apply_historical_era_profile
+
+                resolved = apply_historical_era_profile(resolved)
+            if self.sepia_mode is not None:
+                from .profile_resolver import apply_sepia_archival_profile
+
+                resolved = apply_sepia_archival_profile(resolved, mode=self.sepia_mode)
+            if self.dense_landscape:
+                from .profile_resolver import apply_dense_landscape_profile
+
+                resolved = apply_dense_landscape_profile(resolved, scanner_margin_frac=self.scanner_margin_frac)
+            if self.dense_archival or self.archival_layout is not None:
+                from .profile_resolver import apply_dense_archival_profile
+
+                resolved = apply_dense_archival_profile(
+                    resolved,
+                    layout_profile=self.archival_layout,
+                    scanner_margin_frac=self.scanner_margin_frac,
+                )
+            if self.archival_diversity:
+                from .profile_resolver import (
+                    ARCHIVAL_LAYOUT_PROFILES,
+                    apply_dense_archival_profile,
+                    apply_hairline_ink_profile,
+                    apply_sepia_archival_profile,
+                )
+
+                # Broad multi-regime archival diversity across ink, paper, nib, verso bleed & dense layout
+                u_reg = float(rng.random())
+                if u_reg < 0.30:
+                    # High-contrast dark iron-gall fair copy
+                    resolved["ink_rgb"] = (
+                        round(float(rng.uniform(0.05, 0.14)), 4),
+                        round(float(rng.uniform(0.04, 0.11)), 4),
+                        round(float(rng.uniform(0.03, 0.09)), 4),
+                    )
+                    resolved["staff_ink_rgb"] = (
+                        round(float(rng.uniform(0.24, 0.44)), 4),
+                        round(float(rng.uniform(0.20, 0.38)), 4),
+                        round(float(rng.uniform(0.16, 0.32)), 4),
+                    )
+                    resolved["edge_crispness"] = round(float(rng.uniform(0.55, 0.90)), 4)
+                    resolved["ink_mass"] = round(float(rng.uniform(0.32, 0.72)), 4)
+                elif u_reg < 0.56:
+                    # Aged oxidized sepia archival
+                    resolved = apply_sepia_archival_profile(resolved, mode="aged")
+                    resolved["edge_crispness"] = round(float(rng.uniform(0.35, 0.75)), 4)
+                    resolved["ink_mass"] = round(float(rng.uniform(0.25, 0.60)), 4)
+                elif u_reg < 0.82:
+                    # Light / faded graphite pencil sketch
+                    g_val = float(rng.uniform(0.24, 0.38))
+                    resolved["ink_rgb"] = (round(g_val, 4), round(g_val + 0.01, 4), round(g_val + 0.02, 4))
+                    resolved["staff_ink_rgb"] = (round(g_val + 0.09, 4), round(g_val + 0.08, 4), round(g_val + 0.07, 4))
+                    resolved["grain_strength"] = round(float(rng.uniform(0.30, 0.52)), 4)
+                    resolved["ink_dropout"] = round(float(rng.uniform(0.14, 0.28)), 4)
+                    resolved["eraser_smudge_prob"] = round(float(rng.uniform(0.25, 0.65)), 4)
+                    resolved["edge_crispness"] = round(float(rng.uniform(0.15, 0.45)), 4)
+                    resolved["ink_mass"] = round(float(rng.uniform(0.08, 0.26)), 4)
+                else:
+                    # v0.9.2 faint iron-gall sepia + verso bleed-through (~18% share)
+                    resolved = apply_hairline_ink_profile(resolved, mode="faint_sepia_bleed")
+
+                resolved["nib_angle_deg"] = round(float(rng.uniform(25.0, 55.0)), 2)
+                resolved["nib_anisotropy"] = round(float(rng.uniform(0.30, 0.85)), 4)
+                resolved["rastrum_curve_var"] = round(float(rng.uniform(0.05, 0.24)), 4)
+
+                if not self.dense_landscape and not self.dense_archival and self.archival_layout is None:
+                    from .profile_resolver import COMPACT_ARCHIVAL_LAYOUT_PROFILES, DENSE_ARCHIVAL_LAYOUT_PROFILES
+
+                    if float(rng.random()) < 0.38:
+                        lay_choice = str(
+                            DENSE_ARCHIVAL_LAYOUT_PROFILES[int(rng.integers(0, len(DENSE_ARCHIVAL_LAYOUT_PROFILES)))]
+                        )
+                    else:
+                        std_pool = ARCHIVAL_LAYOUT_PROFILES + COMPACT_ARCHIVAL_LAYOUT_PROFILES
+                        lay_choice = str(std_pool[int(rng.integers(0, len(std_pool)))])
+                    resolved = apply_dense_archival_profile(
+                        resolved,
+                        layout_profile=lay_choice,
+                        scanner_margin_frac=self.scanner_margin_frac,
+                    )
+                elif self.archival_preset == "dense_archival" and self.archival_layout is None:
+                    from .profile_resolver import DENSE_ARCHIVAL_LAYOUT_PROFILES
+
                     lay_choice = str(
                         DENSE_ARCHIVAL_LAYOUT_PROFILES[int(rng.integers(0, len(DENSE_ARCHIVAL_LAYOUT_PROFILES)))]
                     )
-                else:
-                    std_pool = ARCHIVAL_LAYOUT_PROFILES + COMPACT_ARCHIVAL_LAYOUT_PROFILES
-                    lay_choice = str(std_pool[int(rng.integers(0, len(std_pool)))])
-                resolved = apply_dense_archival_profile(
-                    resolved,
-                    layout_profile=lay_choice,
-                    scanner_margin_frac=self.scanner_margin_frac,
-                )
-            elif self.archival_preset == "dense_archival" and self.archival_layout is None:
-                from .profile_resolver import DENSE_ARCHIVAL_LAYOUT_PROFILES
+                    resolved = apply_dense_archival_profile(
+                        resolved,
+                        layout_profile=lay_choice,
+                        scanner_margin_frac=self.scanner_margin_frac,
+                    )
 
-                lay_choice = str(
-                    DENSE_ARCHIVAL_LAYOUT_PROFILES[int(rng.integers(0, len(DENSE_ARCHIVAL_LAYOUT_PROFILES)))]
-                )
-                resolved = apply_dense_archival_profile(
-                    resolved,
-                    layout_profile=lay_choice,
-                    scanner_margin_frac=self.scanner_margin_frac,
-                )
+                if self.verso_bleed is None and resolved.get("verso_bleed_alpha") is None and float(rng.random()) < 0.55:
+                    vb_amt = round(float(rng.uniform(0.08, 0.26)), 4)
+                    resolved["verso_bleed_alpha"] = vb_amt
+                    resolved["verso_bleed_invert"] = True
 
-            if self.verso_bleed is None and resolved.get("verso_bleed_alpha") is None and float(rng.random()) < 0.55:
-                vb_amt = round(float(rng.uniform(0.08, 0.26)), 4)
-                resolved["verso_bleed_alpha"] = vb_amt
-                resolved["verso_bleed_invert"] = True
-
-            # Enable in-bar crossouts (0.06-0.20) on non-fair-copy draft/sketch archival regimes
-            if u_reg >= 0.30 and float(rng.random()) < 0.40:
-                resolved["in_bar_crossout_prob"] = max(
-                    float(resolved.get("in_bar_crossout_prob", 0.0)),
-                    round(float(rng.uniform(0.06, 0.20)), 4),
-                )
+                # Enable in-bar crossouts (0.06-0.20) on non-fair-copy draft/sketch archival regimes
+                if u_reg >= 0.30 and float(rng.random()) < 0.40:
+                    resolved["in_bar_crossout_prob"] = max(
+                        float(resolved.get("in_bar_crossout_prob", 0.0)),
+                        round(float(rng.uniform(0.06, 0.20)), 4),
+                    )
 
         eff_ink_mode = self.ink_contrast_mode
-        if eff_ink_mode is None and self.scan_ink:
+        if is_archival_era and eff_ink_mode is None and self.scan_ink:
             eff_ink_mode = "mixed" if self.archival_diversity else "bold"
 
         if eff_ink_mode == "bold":
@@ -899,7 +916,7 @@ class ScribeSampler:
             from .profile_resolver import apply_hairline_ink_profile
 
             resolved = apply_hairline_ink_profile(resolved, mode=eff_ink_mode)
-        elif eff_ink_mode == "mixed":
+        elif is_archival_era and eff_ink_mode == "mixed":
             from .profile_resolver import apply_hairline_ink_profile, apply_scan_ink_profile
 
             u_ic = float(rng.random())
@@ -929,25 +946,26 @@ class ScribeSampler:
             else:
                 resolved = apply_scan_ink_profile(resolved, bold=float(rng.uniform(0.05, 0.95)))
 
-        eff_border_p = self.scanner_border_prob if self.scanner_border_prob is not None else (0.28 if self.archival_diversity else 0.0)
-        eff_blank_p = self.bottom_blank_staves_prob if self.bottom_blank_staves_prob is not None else (0.28 if self.archival_diversity else 0.0)
-        if eff_border_p > 0.0 or eff_blank_p > 0.0:
-            from .profile_resolver import apply_archival_border_and_staves_profile
+        if is_archival_era:
+            eff_border_p = self.scanner_border_prob if self.scanner_border_prob is not None else (0.28 if self.archival_diversity else 0.0)
+            eff_blank_p = self.bottom_blank_staves_prob if self.bottom_blank_staves_prob is not None else (0.28 if self.archival_diversity else 0.0)
+            if eff_border_p > 0.0 or eff_blank_p > 0.0:
+                from .profile_resolver import apply_archival_border_and_staves_profile
 
-            b_mode: Optional[str] = None
-            n_blank: Optional[int] = None
-            if eff_border_p > 0.0 and float(rng.random()) < eff_border_p:
-                b_choices = ("subtle_edge", "asymmetric_dark", "parchment_mount")
-                b_mode = b_choices[int(rng.integers(0, len(b_choices)))]
-            if eff_blank_p > 0.0 and float(rng.random()) < eff_blank_p:
-                n_blank = int(rng.integers(1, 3))
-            if b_mode is not None or n_blank is not None:
-                resolved = apply_archival_border_and_staves_profile(
-                    resolved,
-                    scanner_border_mode=b_mode,
-                    scanner_margin_frac=self.scanner_margin_frac,
-                    bottom_blank_staves=n_blank,
-                )
+                b_mode: Optional[str] = None
+                n_blank: Optional[int] = None
+                if eff_border_p > 0.0 and float(rng.random()) < eff_border_p:
+                    b_choices = ("subtle_edge", "asymmetric_dark", "parchment_mount")
+                    b_mode = b_choices[int(rng.integers(0, len(b_choices)))]
+                if eff_blank_p > 0.0 and float(rng.random()) < eff_blank_p:
+                    n_blank = int(rng.integers(1, 3))
+                if b_mode is not None or n_blank is not None:
+                    resolved = apply_archival_border_and_staves_profile(
+                        resolved,
+                        scanner_border_mode=b_mode,
+                        scanner_margin_frac=self.scanner_margin_frac,
+                        bottom_blank_staves=n_blank,
+                    )
 
         if self.verso_bleed is not None:
             resolved["verso_bleed_alpha"] = self.verso_bleed

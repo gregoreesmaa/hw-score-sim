@@ -5967,7 +5967,13 @@ def render_score_handwritten(
     braced_parts = select_parts_with_brace_guard(score.parts, max_parts)
     page_w, page_h = resolve_conductor_page_size(max(1, len(braced_parts)), page_w, page_h)
     raw_style = styles.get_style(style_name) if hasattr(styles, "get_style") else styles.SCRIBE_STYLES[style_name]
-    display_style_name = style_name if isinstance(style_name, str) else str(raw_style.get("name", "custom_style"))
+    _has_source_style_name = isinstance(style_name, str) or bool(raw_style.get("_source_style_name"))
+    if isinstance(style_name, str):
+        display_style_name = style_name
+    elif raw_style.get("_source_style_name"):
+        display_style_name = str(raw_style["_source_style_name"])
+    else:
+        display_style_name = str(raw_style.get("name", "custom_style"))
     eff_hist_clean = bool(historical_clean or raw_style.get("historical_clean", False))
     eff_hist_era = bool(historical_era or raw_style.get("historical_era", False))
     eff_sepia_mode = sepia_mode if sepia_mode is not None else raw_style.get("sepia_mode")
@@ -5997,12 +6003,11 @@ def render_score_handwritten(
             calibrated_preset=calibrated_preset,
             raw_anchor_prob=raw_anchor_prob,
             calibration_seed=seed,
-            calibrated_override_existing=isinstance(style_name, str),
+            calibrated_override_existing=_has_source_style_name,
         )
     )
-    _cal_override_set = set(style.get("_calibrated_keys") or ()) if isinstance(style_name, str) else set()
     for _rk, _rv in raw_style.items():
-        if _rk not in _cal_override_set:
+        if _rk not in style:
             style[_rk] = _rv
     style["_explicit_beam_mode_override"] = ("beam_grouping_mode" in raw_style)
     if not allow_decorative_overlays or export_train_dir is not None:

@@ -393,10 +393,9 @@ def apply_historical_era_profile(
         ink = ink + (0.065 - ink_lum)
     elif ink_lum > 0.18:
         ink = ink * (0.16 / max(ink_lum, 1e-4))
-    out["stroke_opacity"] = round(float(max(float(out.get("stroke_opacity", 0.94)), 0.94)), 4)
     ink = np.clip(ink, 0.10, 0.32)
     out["ink_rgb"] = tuple(round(float(c), 4) for c in ink)
-    out["stroke_opacity"] = round(float(np.clip(out.get("stroke_opacity", 0.85), 0.76, 0.92)), 4)
+    out["stroke_opacity"] = round(float(np.clip(max(float(out.get("stroke_opacity", 0.92)), 0.92), 0.92, 0.94)), 4)
 
     rastrum_warm = np.array([0.56, 0.47, 0.37], dtype=np.float64)
     staff_ink = np.clip(0.25 * ink + 0.75 * rastrum_warm, 0.38, 0.64)
@@ -2176,16 +2175,17 @@ def resolve_page_and_expressive_profile(
             ("crisp_printed_pre_ruled", 0.45), ("rastrum_coherent_quill", 0.35), ("independent_lines", 0.20),
         ])
     sr = _set("staff_ruling_mode", sr_def)
-    lr_fade_def = _jitter(0.28, 0.12, 0.45, 0.16, "lrf", name, raw_era) if sr == "rastrum_coherent_quill" else (0.10 if sr == "freehand_rulerless_sketch" else 0.0)
+    _is_rastrum = sr in ("rastrum_coherent", "rastrum_coherent_quill")
+    lr_fade_def = _jitter(0.28, 0.12, 0.45, 0.16, "lrf", name, raw_era) if _is_rastrum else (0.10 if sr == "freehand_rulerless_sketch" else 0.0)
     _set("staff_lr_fade", lr_fade_def)
     swp_def = (
-        "alternating_worn_rastrum" if sr == "rastrum_coherent_quill"
+        "alternating_worn_rastrum" if _is_rastrum
         else "outer_heavy" if sr == "bold_marker_heavy_outer"
         else "uniform"
     )
     _set("staff_line_weight_profile", swp_def)
-    _set("staff_end_stagger_sp", 0.35 if sr in ("rastrum_coherent_quill", "freehand_rulerless_sketch") else 0.0)
-    _set("staff_dry_skip_prob", 0.28 if sr in ("faint_ghost_staff", "freehand_rulerless_sketch") else (0.12 if sr == "rastrum_coherent_quill" else 0.0))
+    _set("staff_end_stagger_sp", 0.35 if (_is_rastrum or sr == "freehand_rulerless_sketch") else 0.0)
+    _set("staff_dry_skip_prob", 0.28 if sr in ("faint_ghost_staff", "freehand_rulerless_sketch") else (0.12 if _is_rastrum else 0.0))
 
     # Page furniture
     if medium == "jazz_lead_sheet":

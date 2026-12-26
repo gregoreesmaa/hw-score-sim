@@ -959,6 +959,8 @@ def render_sample(
     # §5.2 Zero decorative non-GT text overlays for ML training exports unless caller opts in
     if not allow_decorative_overlays:
         sanitized_style = copy.deepcopy(resolved_style)
+        if isinstance(scribe, str):
+            sanitized_style["_source_style_name"] = scribe
         sanitized_style["overlay_density"] = 0.0
         sanitized_style["margin_annotations_prob"] = 0.0
         sanitized_style["chord_symbols_prob"] = 0.0

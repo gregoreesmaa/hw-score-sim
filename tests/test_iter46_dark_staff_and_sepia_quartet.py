@@ -437,3 +437,104 @@ def test_19c_sepia_quartet_renders_4staff_quartet_deterministically(tmp_path: Pa
         ]
     )
     assert rc == 0
+
+
+def test_r1_fixes_opacity_override_rastrum_sampler_and_historical_clean() -> None:
+    """Regression checks for Round-1 hw-score-sim fixes."""
+    from hw_score_sim.profile_resolver import sanitize_historical_clean_style
+    from hw_score_sim.stroke_engine import _perturb_ink_color
+    from hw_score_sim.structural_glyphs import _keysig_params
+    from hw_score_sim.styles import sample_random_scribe
+
+    # 1. hairline_needle_acc and opacity_override must not be clobbered by note_ink_alpha
+    base = dict(get_style("baroque_quill_neat"), note_ink_alpha=0.95, stroke_opacity=0.95, ink_var=0.0)
+    local, _ = _keysig_params("hairline_needle_acc", base)
+    assert local.get("note_ink_alpha") is None
+    assert float(local["opacity_override"]) <= 0.78
+    _, eff_op = _perturb_ink_color((0.1, 0.1, 0.1), local, np.random.default_rng(1))
+    assert eff_op <= 0.78 + 1e-6
+
+    # 2. rastrum_coherent and rastrum_coherent_quill resolve identically in profile_resolver,
+    #    and sample_random_scribe emits rastrum_coherent_quill
+    s_a = dict(get_style("baroque_quill_neat"), staff_ruling_mode="rastrum_coherent")
+    s_b = dict(get_style("baroque_quill_neat"), staff_ruling_mode="rastrum_coherent_quill")
+    for k in ("staff_lr_fade", "staff_line_weight_profile", "staff_end_stagger_sp", "staff_dry_skip_prob"):
+        s_a.pop(k, None)
+        s_b.pop(k, None)
+    r_a = resolve_page_and_expressive_profile(s_a)
+    r_b = resolve_page_and_expressive_profile(s_b)
+    for k in ("staff_lr_fade", "staff_line_weight_profile", "staff_end_stagger_sp", "staff_dry_skip_prob"):
+        assert r_a[k] == r_b[k]
+    for seed_i in range(10):
+        sampled = sample_random_scribe(np.random.default_rng(seed_i))
+        assert sampled["staff_ruling_mode"] != "rastrum_coherent"
+
+    # 3. Modern ScribeSampler path runs shared verso_bleed & v65 style hooks
+    mod_sampler = ScribeSampler(master_seed=99, era="20c_21c", verso_bleed=0.11)
+    st_mod, _ = mod_sampler.sample("mod_piece", variant_idx=0)
+    assert st_mod["verso_bleed_alpha"] == 0.11
+    assert st_mod["margin_annotations_prob"] == 0.0
+    assert "wavy_tacet_prob" in st_mod
+    assert "winged_repeat_prob" in st_mod
+
+    # 4. sanitize_historical_clean_style respects stroke_opacity=0.80 instead of forcing 0.92
+    hc = sanitize_historical_clean_style(dict(get_style("baroque_quill_neat"), stroke_opacity=0.80))
+    assert abs(float(hc["stroke_opacity"]) - 0.80) < 1e-6
+
+
+def test_r2_fixes_tool_rest_palette_and_sampler() -> None:
+    """Regression checks for Round-2 hw-score-sim fixes."""
+    from hw_score_sim.manuscript_marks import _tool_style
+    from hw_score_sim.real_hw_calibration import sample_calibrated_style_overrides
+    from hw_score_sim.rest_variants import _local_style
+
+    # 1. _tool_style sets opacity_override and clears note_ink_alpha so highlighters stay translucent
+    base = dict(get_style("baroque_quill_neat"), note_ink_alpha=0.95, opacity_override=0.95)
+    tool_st, _ = _tool_style(base, "highlighter_yellow")
+    assert "note_ink_alpha" not in tool_st
+    assert abs(float(tool_st["opacity_override"]) - 0.26) < 1e-6
+
+    # 2. _local_style sets opacity_override and clears note_ink_alpha when stroke_opacity is overridden
+    rest_st = _local_style(base, stroke_opacity=0.61)
+    assert "note_ink_alpha" not in rest_st
+    assert abs(float(rest_st["opacity_override"]) - 0.61) < 1e-6
+
+    # 3. preserve_preset_palette skips paper_rgb and ink_rgb calibrated overrides
+    sepia = get_19c_sepia_quartet_preset()
+    preset = {
+        "knobs": {"wobble_px": {"mean": 0.4, "std": 0.05, "min": 0.1, "max": 1.0}},
+        "color_stats": {
+            "paper_rgb": {"mean": [0.98, 0.98, 0.98], "std": [0.01, 0.01, 0.01]},
+            "ink_rgb": {"mean": [0.05, 0.05, 0.05], "std": [0.01, 0.01, 0.01]},
+        },
+    }
+    for s_i in range(20):
+        ov, _ = sample_calibrated_style_overrides(sepia, preset, seed=s_i, raw_anchor_prob=0.25)
+        assert "paper_rgb" not in ov
+        assert "ink_rgb" not in ov
+
+    # 4. ScribeSampler respects explicit style_pool even with era='modern', and recognizes modern_classic
+    pool_sampler = ScribeSampler(master_seed=17, era="modern", style_pool=("fountain_pen_calligraphy",), scanner_border_prob=1.0)
+    assert pool_sampler.modern_era_ratio == 0.0
+    sampled, _ = pool_sampler.sample("modern_calligraphy", variant_idx=0)
+    assert sampled["era"] == "modern_classic"
+    assert sampled.get("scanner_border_mode") is None
+
+
+def test_r3_renderer_preserves_profile_resolver_calibrations(tmp_path: Path) -> None:
+    """Round-3 F2#1: renderer must not clobber resolve_page_and_expressive_profile calibrations with raw_style."""
+    raw = dict(get_style("baroque_quill_neat"))
+    resolved = resolve_page_and_expressive_profile(raw)
+    assert float(resolved["stroke_scale"]) > float(raw["stroke_scale"]) + 0.1
+
+    xml_path = tmp_path / "r3_solo.musicxml"
+    xml_path.write_text(_MINI_SOLO_XML, encoding="utf-8")
+    gt = render_score_handwritten(
+        xml_path,
+        "baroque_quill_neat",
+        tmp_path / "r3_out.png",
+        seed=46,
+        page_w=900,
+        page_h=700,
+    )
+    assert abs(float(gt["style_metadata"]["stroke_scale"]) - float(resolved["stroke_scale"])) < 1e-3

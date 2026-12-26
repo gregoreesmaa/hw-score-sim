@@ -1524,7 +1524,15 @@ def _keysig_params(archetype: str, style: dict) -> Tuple[dict, dict]:
         local["nib_min_ratio"] = 0.88
     elif archetype == "hairline_needle_acc":
         cfg.update(sx=0.92, sy=1.14, slant=3.0, w_mult=0.46, spacing_sp=0.90, crossbar_mult=1.25)
-        local["stroke_opacity"] = min(float(local.get("stroke_opacity", 0.92)), 0.78)
+        _base_op = float(
+            local["note_ink_alpha"]
+            if local.get("note_ink_alpha") is not None
+            else local.get("stroke_opacity", 0.92)
+        )
+        _needle_op = min(_base_op, 0.78)
+        local["stroke_opacity"] = _needle_op
+        local["opacity_override"] = _needle_op
+        local.pop("note_ink_alpha", None)
     elif archetype == "jagged_zigzag_acc":
         cfg.update(sx=1.06, sy=1.04, slant=4.0, w_mult=1.06, spacing_sp=1.02, jagged=True)
     elif archetype == "flat_sharp_lookalike_hardneg":
@@ -2131,7 +2139,15 @@ def _barline_params(archetype: str, style: dict) -> Tuple[dict, dict]:
         local["nib_min_ratio"] = 0.90
     elif archetype == "hairline_faint":
         cfg.update(w_mult=0.45, thick_mult=0.58, dot_r_sp=0.14)
-        local["stroke_opacity"] = 0.56
+        _base_op = float(
+            local["note_ink_alpha"]
+            if local.get("note_ink_alpha") is not None
+            else local.get("stroke_opacity", 0.92)
+        )
+        _hf_op = min(_base_op, 0.56)
+        local["stroke_opacity"] = _hf_op
+        local["opacity_override"] = _hf_op
+        local.pop("note_ink_alpha", None)
     elif archetype == "tapered_quill_bar":
         cfg.update(w_mult=1.35, over_top_sp=0.22, over_bot_sp=0.28, tapered_quill=True)
         local["ink_pooling"] = 0.65
