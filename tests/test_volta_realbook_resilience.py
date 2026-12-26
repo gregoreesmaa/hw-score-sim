@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from hw_score_sim import expressive_glyphs, modern_presets, musescore_compat, renderer, styles
@@ -315,3 +316,66 @@ def test_jazz_volta_diversity_defaults_and_presets() -> None:
     styles.validate_style(st_rand)
     assert st_rand["volta_stub_prob"] >= 0.50
     assert st_rand["volta_hook_style"] in expressive_glyphs.VOLTA_HOOK_STYLES
+
+
+@pytest.mark.parametrize(
+    "ending_num,ending_label,chord_text,hook_style",
+    [
+        ("1", "1.", "B7", "vertical_realbook"),
+        ("2", "2.", "F#-7b5", "angled"),
+        ("1, 2", "1, 2", "Cmaj7", "classic"),
+    ],
+)
+def test_realbook_stub_volta_chord_nesting_parameterized(
+    tmp_path: Path,
+    ending_num: str,
+    ending_label: str,
+    chord_text: str,
+    hook_style: str,
+) -> None:
+    """Open-right stub voltas nest chord symbols cleanly underneath across labels and hook styles."""
+    root_step = chord_text[0]
+    root_alt = "1" if "#" in chord_text[:2] else "0"
+    kind_map = {"B7": "dominant", "F#-7b5": "half-diminished", "Cmaj7": "major-seventh"}
+    kind = kind_map[chord_text]
+    kind_attr = {"B7": "7", "F#-7b5": "m7b5", "Cmaj7": "maj7"}[chord_text]
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Lead</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+    <measure number="2">
+      <barline location="left"><ending number="{ending_num}" type="start">{ending_label}</ending></barline>
+      <harmony><root><root-step>{root_step}</root-step><root-alter>{root_alt}</root-alter></root><kind text="{kind_attr}">{kind}</kind></harmony>
+      <note><pitch><step>B</step><octave>4</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type></note>
+      <barline location="right"><ending number="{ending_num}" type="discontinue"/></barline>
+    </measure>
+  </part>
+</score-partwise>
+"""
+    xp = tmp_path / "stub_param.musicxml"
+    xp.write_text(xml, encoding="utf-8")
+    st = modern_presets.get_jazz_leadsheet_preset(seed=13, jitter=False)
+    st["volta_archetype"] = "classic_open_right"
+    st["volta_hook_style"] = hook_style
+    st["volta_stub_prob"] = 1.0
+    st["volta_open_right_prob"] = 1.0
+    st["chord_shorthand_dialect"] = "realbook_minus"
+
+    out_png = tmp_path / "stub_param.png"
+    gt = render_score_handwritten(xp, st, out_png, seed=13, page_w=1300, page_h=800, clean_paper=True)
+    vbs = [b for b in gt.get("prose_boxes", []) if b.get("class_name") == "volta_label"]
+    cbs = [b for b in gt.get("prose_boxes", []) if b.get("class_name") == "chord_symbol"]
+    assert len(vbs) == 1 and vbs[0]["text"] == ending_label
+    assert len(cbs) == 1 and cbs[0]["text"] == chord_text
+    assert not _boxes_overlap(vbs[0], cbs[0])
+
+    img = np.asarray(Image.open(out_png).convert("RGB"), dtype=np.float32) / 255.0
+    sp = float(gt["systems"][int(vbs[0]["sys_idx"])]["staves"][0]["sp"])
+    cx_mid = int(round(0.5 * (float(cbs[0]["x0"]) + float(cbs[0]["x1"]))))
+    y0 = max(0, int(round(float(vbs[0]["y0"]) - 1.5 * sp)))
+    y1 = max(y0 + 1, int(round(float(cbs[0]["y0"]) - 1.0)))
+    assert float(img[y0:y1, max(0, cx_mid - 2):cx_mid + 3].min()) < 0.70

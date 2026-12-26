@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from hw_score_sim import modern_presets, musescore_compat, renderer, stroke_engine, unicode_text
@@ -71,6 +72,24 @@ def test_unicase_fonts_excluded_from_chord_symbol_role() -> None:
 
         res_jazz = unicode_text.resolve_jazz_font_for_text(
             "Eb", strict_open_fonts=True, seed=200 + s
+        )
+        assert res_jazz is not None
+        assert Path(res_jazz[0]).name.lower() not in excluded
+
+
+@pytest.mark.parametrize("chord_text", ["Bb7", "F#ø7", "E-7", "Cmaj7", "G7b9"])
+@pytest.mark.parametrize("tier", ["jazz_copyist", "legible", "cursive"])
+def test_unicase_fonts_excluded_across_chords_and_tiers(chord_text: str, tier: str) -> None:
+    excluded = {"amaticsc-regular.ttf", "goldenage.otf", "permanentmarker-regular.ttf"}
+    for s in range(10):
+        res_hw = unicode_text.resolve_handwriting_font(
+            chord_text, tier=tier, role="chord", seed=400 + s, strict_open_fonts=True
+        )
+        assert res_hw is not None
+        assert Path(res_hw["font_path"]).name.lower() not in excluded
+
+        res_jazz = unicode_text.resolve_jazz_font_for_text(
+            chord_text, strict_open_fonts=True, seed=500 + s
         )
         assert res_jazz is not None
         assert Path(res_jazz[0]).name.lower() not in excluded

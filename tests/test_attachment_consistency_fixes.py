@@ -5,6 +5,8 @@ from __future__ import annotations
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import pytest
+
 from hw_score_sim.musescore_compat import export_score_to_musicxml, parse_score
 from hw_score_sim.renderer import render_score_handwritten
 
@@ -256,3 +258,178 @@ def test_octave_shift_placement_and_below_nav_above_pedal(tmp_path: Path) -> Non
     ped_boxes = [pb for pb in gt.get("prose_boxes", []) if pb.get("class_name") == "pedal_text"]
     assert nav_boxes and float(nav_boxes[0]["y0"]) > staff_yc
     assert ped_boxes and float(ped_boxes[0]["y1"]) < staff_yc
+
+
+@pytest.mark.parametrize(
+    "part1_name,part2_name,p2_staves,expect_braced",
+    [
+        ("Voice", "Piano", 2, False),
+        ("Soprano", "Klavier", 2, False),
+        ("Flute", "Harpsichord", 1, False),
+        ("Cello", "Organ", 1, False),
+        ("Violin", "Piano", 1, False),
+        ("Piano RH", "Piano LH", 1, True),
+        ("Right Hand", "Keyboard", 1, True),
+        ("Harp Upper", "Harp Lower", 1, True),
+    ],
+)
+def test_keyboard_soloist_brace_exclusion_parameterized(
+    tmp_path: Path,
+    part1_name: str,
+    part2_name: str,
+    p2_staves: int,
+    expect_braced: bool,
+) -> None:
+    """Only split single-staff keyboard pairs share a heuristic brace; soloist+keyboard never bleeds."""
+    p2_clefs = (
+        '<clef number="1"><sign>G</sign><line>2</line></clef>'
+        '<clef number="2"><sign>F</sign><line>4</line></clef>'
+        if p2_staves == 2
+        else '<clef><sign>F</sign><line>4</line></clef>'
+    )
+    p2_notes = (
+        '<note><pitch><step>E</step><octave>4</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type><staff>1</staff></note>'
+        '<backup><duration>16</duration></backup>'
+        '<note><pitch><step>C</step><octave>3</octave></pitch><duration>16</duration><voice>2</voice><type>whole</type><staff>2</staff></note>'
+        if p2_staves == 2
+        else '<note><pitch><step>C</step><octave>3</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type></note>'
+    )
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list>
+    <score-part id="P1"><part-name>{part1_name}</part-name></score-part>
+    <score-part id="P2"><part-name>{part2_name}</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type></note>
+    </measure>
+  </part>
+  <part id="P2">
+    <measure number="1">
+      <attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>{p2_staves}</staves>{p2_clefs}</attributes>
+      {p2_notes}
+    </measure>
+  </part>
+</score-partwise>
+"""
+    p = tmp_path / "brace_param.musicxml"
+    p.write_text(xml, encoding="utf-8")
+    sc = parse_score(p)
+    if expect_braced:
+        assert len(sc.parts) == 2
+        assert sc.parts[0].brace_group is not None
+        assert sc.parts[0].brace_group == sc.parts[1].brace_group
+    else:
+        assert sc.parts[0].brace_group is None
+        if p2_staves == 2:
+            assert sc.parts[1].brace_group is not None
+            assert sc.parts[1].brace_group == sc.parts[2].brace_group
+        else:
+            assert sc.parts[1].brace_group is None
+
+
+@pytest.mark.parametrize("start_staff,end_type", [(1, "stop"), (2, "stop"), (2, "discontinue")])
+def test_pedal_omit_staff_fallback_parameterized(
+    tmp_path: Path,
+    start_staff: int,
+    end_type: str,
+) -> None:
+    """Pedal change/stop/discontinue omitting <staff> always closes the open pedal on start_staff."""
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time>
+        <staves>2</staves>
+        <clef number="1"><sign>G</sign><line>2</line></clef>
+        <clef number="2"><sign>F</sign><line>4</line></clef>
+      </attributes>
+      <direction placement="below"><direction-type><pedal type="start" line="yes"/></direction-type><staff>{start_staff}</staff></direction>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>16</duration></backup>
+      <note><pitch><step>C</step><octave>3</octave></pitch><duration>8</duration><voice>2</voice><type>half</type><staff>2</staff></note>
+      <direction placement="below"><direction-type><pedal type="change" line="yes"/></direction-type></direction>
+      <note><pitch><step>G</step><octave>2</octave></pitch><duration>8</duration><voice>2</voice><type>half</type><staff>2</staff></note>
+    </measure>
+    <measure number="2">
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type><staff>1</staff></note>
+      <backup><duration>16</duration></backup>
+      <note><pitch><step>D</step><octave>3</octave></pitch><duration>16</duration><voice>2</voice><type>whole</type><staff>2</staff></note>
+      <direction placement="below"><direction-type><pedal type="{end_type}" line="yes"/></direction-type></direction>
+    </measure>
+  </part>
+</score-partwise>
+"""
+    p = tmp_path / "ped_param.musicxml"
+    p.write_text(xml, encoding="utf-8")
+    sc = parse_score(p)
+    target_idx = start_staff - 1
+    other_idx = 1 - target_idx
+    assert sc.parts[other_idx].pedals == []
+    assert len(sc.parts[target_idx].pedals) == 2
+
+    out_xml = export_score_to_musicxml(sc, tmp_path / "ped_param_out.musicxml")
+    root = ET.fromstring(out_xml.read_text(encoding="utf-8"))
+    ped_staves = [
+        d.findtext("staff")
+        for d in root.findall("part/measure/direction")
+        if d.find("direction-type/pedal") is not None
+    ]
+    assert ped_staves == [str(start_staff), str(start_staff), str(start_staff)]
+
+
+@pytest.mark.parametrize(
+    "ending_num,start_m,end_m,split_m,closed_right",
+    [
+        ("1", 2, 5, 4, True),
+        ("1, 2", 1, 4, 3, True),
+        ("2", 2, 4, 3, False),
+    ],
+)
+def test_volta_mid_break_discontinue_parameterized(
+    tmp_path: Path,
+    ending_num: str,
+    start_m: int,
+    end_m: int,
+    split_m: int,
+    closed_right: bool,
+) -> None:
+    """Any multi-bar volta split across a measure_range boundary emits type='discontinue' on the pre-break tail."""
+    close_type = "stop" if closed_right else "discontinue"
+    bars = []
+    for m in range(1, 7):
+        attr = (
+            "<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time>"
+            "<clef><sign>G</sign><line>2</line></clef></attributes>"
+            if m == 1
+            else ""
+        )
+        bl_l = f'<barline location="left"><ending number="{ending_num}" type="start">{ending_num}.</ending></barline>' if m == start_m else ""
+        bl_r = f'<barline location="right"><ending number="{ending_num}" type="{close_type}"/></barline>' if m == end_m else ""
+        bars.append(
+            f'<measure number="{m}">{attr}{bl_l}'
+            '<note><pitch><step>C</step><octave>5</octave></pitch><duration>16</duration><voice>1</voice><type>whole</type></note>'
+            f"{bl_r}</measure>"
+        )
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1">'
+        '<part-list><score-part id="P1"><part-name>Solo</part-name></score-part></part-list>'
+        f'<part id="P1">{"".join(bars)}</part></score-partwise>'
+    )
+    p = tmp_path / "volta_param.musicxml"
+    p.write_text(xml, encoding="utf-8")
+    sc = parse_score(p)
+
+    s0_xml = export_score_to_musicxml(sc, tmp_path / "s0.musicxml", measure_range=(0, split_m))
+    r0 = ET.fromstring(s0_xml.read_text(encoding="utf-8"))
+    e0 = [(e.attrib.get("type"), e.attrib.get("number")) for e in r0.findall("part/measure/barline/ending")]
+    assert e0 == [("start", ending_num), ("discontinue", ending_num)]
+
+    s1_xml = export_score_to_musicxml(sc, tmp_path / "s1.musicxml", measure_range=(split_m, 6))
+    r1 = ET.fromstring(s1_xml.read_text(encoding="utf-8"))
+    e1 = [(e.attrib.get("type"), e.attrib.get("number")) for e in r1.findall("part/measure/barline/ending")]
+    assert e1 == [("start", ending_num), (close_type, ending_num)]

@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
+import pytest
 from PIL import Image
 
 from hw_score_sim import modern_presets, musescore_compat, renderer, stroke_engine, styles, unicode_text
@@ -335,3 +336,140 @@ def test_horizontal_bar_slash_stacked_alt_and_parenthesized_rendering(tmp_path: 
             if b.get("class_name") == "chord_symbol":
                 patch = img[int(b["y0"]):int(b["y1"]) + 1, int(b["x0"]):int(b["x1"]) + 1]
                 assert float(patch.min()) < 0.70
+
+
+ALL_CHORD_UNICODE_GLYPHS = NEW_CHORD_GLYPHS + ("Δ", "∆", "♭", "♯", "♮", "°", "ø", "Ø")
+
+
+@pytest.mark.parametrize("glyph", ALL_CHORD_UNICODE_GLYPHS)
+def test_unicode_glyph_fallbacks_all_music_symbols_parameterized(glyph: str) -> None:
+    """Every chord/accidental Unicode glyph routes to latin, renders non-empty fallback mask, and has stroke glyphs."""
+    assert unicode_text.detect_script(glyph) == "latin"
+    assert unicode_text.segment_text_runs(f"C{glyph}7") == [("latin", f"C{glyph}7")]
+    rng = np.random.default_rng(101)
+    mask_hi, top_rel, _left_rel, adv = unicode_text._render_symbol_fallback_mask_hi(glyph, 36, False, rng)
+    assert mask_hi.ndim == 2 and float(mask_hi.max()) > 0.5 and float(mask_hi.sum()) > 5.0
+    assert adv > 0.0 and top_rel < 0.0
+    mask_word, adv_w, bbox = unicode_text.render_handwritten_word_mask(f"C{glyph}7", None, 22.0, seed=19)
+    assert float(mask_word.max()) > 0.2 and adv_w > 0.0
+    assert bbox[2] > bbox[0] and bbox[3] > bbox[1]
+
+
+@pytest.mark.parametrize(
+    "chord_text,via_attr",
+    [
+        ("D7", True),
+        ("(F#m7b5)", False),
+        ("B7b9/D#", True),
+        ("(Cmaj7)", False),
+    ],
+)
+def test_parenthesized_harmonies_parameterized(chord_text: str, via_attr: bool) -> None:
+    """Parenthesized harmonies record '(...)' GT and draw visible '(' and ')' ink beyond inner chord bounds."""
+    sp = 16.0
+    st = modern_presets.get_jazz_leadsheet_preset(seed=31, jitter=False)
+    st["chord_shorthand_dialect"] = "realbook_minus"
+    inner = chord_text.strip("()")
+
+    c_plain = stroke_engine.StrokeCanvas(260, 110, (1.0, 1.0, 1.0), rng=np.random.default_rng(7))
+    boxes_plain: list = []
+    renderer._draw_harmony_symbol(
+        c_plain, stroke_engine, inner, 50.0, 62.0, sp, (0.0, 0.0, 0.0), st, np.random.default_rng(8),
+        prose_boxes=boxes_plain, parentheses=False,
+    )
+
+    c_paren = stroke_engine.StrokeCanvas(260, 110, (1.0, 1.0, 1.0), rng=np.random.default_rng(7))
+    boxes_paren: list = []
+    renderer._draw_harmony_symbol(
+        c_paren, stroke_engine, chord_text, 50.0, 62.0, sp, (0.0, 0.0, 0.0), st, np.random.default_rng(8),
+        prose_boxes=boxes_paren, parentheses=via_attr,
+    )
+    assert len(boxes_paren) == 1
+    assert boxes_paren[0]["text"].startswith("(") and boxes_paren[0]["text"].endswith(")")
+    # Wider bounding box and additional right-edge ink from closing parenthesis
+    assert float(boxes_paren[0]["x1"]) - float(boxes_paren[0]["x0"]) > (
+        float(boxes_plain[0]["x1"]) - float(boxes_plain[0]["x0"]) + 0.35 * sp
+    )
+    arr_par = c_paren.buf.mean(axis=2)
+    px0, py0, px1, py1 = (int(boxes_paren[0][k]) for k in ("x0", "y0", "x1", "y1"))
+    assert float(arr_par[py0:py1 + 1, px0:min(px1 + 1, px0 + max(3, int(0.45 * sp)))].min()) < 0.70
+    assert float(arr_par[py0:py1 + 1, max(px0, px1 - max(3, int(0.45 * sp))):px1 + 1].min()) < 0.70
+
+
+@pytest.mark.parametrize("slash_chord", ["C/E", "F#-7b5/C", "Bbmaj7/D", "G7sus4/D"])
+def test_horizontal_fraction_bar_slash_chords_parameterized(slash_chord: str) -> None:
+    """Horizontal fraction-bar slash chords stack numerator, horizontal bar, and bass in 3 vertical bands."""
+    sp = 16.0
+    st = modern_presets.get_jazz_leadsheet_preset(seed=29, jitter=False)
+    st["chord_slash_layout"] = "horizontal_bar"
+    st["chord_superscript_prob"] = 1.0
+
+    canvas = stroke_engine.StrokeCanvas(260, 130, (1.0, 1.0, 1.0), rng=np.random.default_rng(11))
+    boxes: list = []
+    renderer._draw_harmony_symbol(
+        canvas, stroke_engine, slash_chord, 45.0, 58.0, sp, (0.0, 0.0, 0.0), st, np.random.default_rng(13),
+        prose_boxes=boxes,
+    )
+    assert len(boxes) == 1 and boxes[0]["text"] == renderer._format_chord_shorthand_dialect(
+        slash_chord, st["chord_shorthand_dialect"]
+    )
+    arr = canvas.buf.mean(axis=2)
+    ys, xs = np.where(arr < 0.80)
+    assert float(ys.max() - ys.min()) > 1.35 * sp
+    # Mid-band horizontal bar: row with wide horizontal ink coverage near vertical middle
+    y_top, y_bot = int(ys.min()), int(ys.max())
+    y_mid_lo = y_top + int(0.32 * (y_bot - y_top))
+    y_mid_hi = y_top + int(0.72 * (y_bot - y_top))
+    mid_row_ink = (arr[y_mid_lo:y_mid_hi, int(xs.min()):int(xs.max()) + 1] < 0.80).sum(axis=1)
+    assert int(mid_row_ink.max()) >= int(0.35 * (int(xs.max()) - int(xs.min()) + 1))
+
+
+@pytest.mark.parametrize(
+    "alt_chord",
+    [
+        "G7(b9/#11)",
+        "C7(#9,b13)",
+        "F#7(b9)(#11)",
+        "Bb7b9#11",
+    ],
+)
+def test_stacked_two_row_alterations_parameterized(alt_chord: str) -> None:
+    """Stacked alteration chords render two vertically separated ink rows vs single-row inline."""
+    sp = 16.0
+    st_stack = modern_presets.get_jazz_leadsheet_preset(seed=41, jitter=False)
+    st_stack["chord_alt_layout"] = "stacked"
+    st_stack["chord_stacked_alt_prob"] = 1.0
+    st_stack["chord_superscript_prob"] = 1.0
+
+    st_inline = dict(st_stack)
+    st_inline["chord_alt_layout"] = "inline"
+    st_inline["chord_stacked_alt_prob"] = 0.0
+
+    c_stack = stroke_engine.StrokeCanvas(280, 130, (1.0, 1.0, 1.0), rng=np.random.default_rng(15))
+    b_stack: list = []
+    renderer._draw_harmony_symbol(
+        c_stack, stroke_engine, alt_chord, 30.0, 66.0, sp, (0.0, 0.0, 0.0), st_stack, np.random.default_rng(17),
+        prose_boxes=b_stack,
+    )
+    c_inline = stroke_engine.StrokeCanvas(280, 130, (1.0, 1.0, 1.0), rng=np.random.default_rng(15))
+    b_inline: list = []
+    renderer._draw_harmony_symbol(
+        c_inline, stroke_engine, alt_chord, 30.0, 66.0, sp, (0.0, 0.0, 0.0), st_inline, np.random.default_rng(17),
+        prose_boxes=b_inline,
+    )
+    assert len(b_stack) == 1 and b_stack[0]["text"] == alt_chord
+    assert len(b_inline) == 1
+    w_stack = float(b_stack[0]["x1"]) - float(b_stack[0]["x0"])
+    w_inline = float(b_inline[0]["x1"]) - float(b_inline[0]["x0"])
+    assert w_stack < w_inline - 0.35 * sp, (
+        f"Expected stacked {alt_chord} width ({w_stack:.1f}) < inline width ({w_inline:.1f})"
+    )
+
+    # Verify stacked layout places ink in BOTH upper and lower vertical rows in the right alteration half
+    y_base = 66.0
+    arr_s = c_stack.buf.mean(axis=2)
+    x0, x1 = int(b_stack[0]["x0"]), int(b_stack[0]["x1"])
+    x_alt = x0 + int(0.55 * (x1 - x0))
+    patch_s = arr_s[:, x_alt : x1 + 1]
+    assert float(patch_s[: int(y_base - 0.25 * sp), :].min()) < 0.80, "Missing upper alteration row ink"
+    assert float(patch_s[int(y_base - 0.10 * sp) :, :].min()) < 0.80, "Missing lower alteration row ink"
