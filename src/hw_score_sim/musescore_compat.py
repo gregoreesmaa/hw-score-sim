@@ -5077,8 +5077,26 @@ def export_score_to_musicxml(
                                         k_txt = "half-diminished"
                                     elif q_low in ("-7", "m7", "min7", "mi7"):
                                         k_txt = "minor-seventh"
+                                    elif q_low in ("-6", "m6", "min6", "mi6"):
+                                        k_txt = "minor-sixth"
+                                    elif q_low.startswith(("-9", "m9", "min9", "mi9")):
+                                        k_txt = "minor-ninth"
+                                    elif q_low.startswith(("-11", "m11", "min11", "mi11")):
+                                        k_txt = "minor-11th"
+                                    elif q_low.startswith(("-13", "m13", "min13", "mi13")):
+                                        k_txt = "minor-13th"
                                     elif q_low in ("maj7", "m7+", "7m", "ma7", "Δ7", "∆7", "△7", "▲7", "Δ", "∆", "△", "▲") or q_str == "M7":
                                         k_txt = "major-seventh"
+                                    elif q_low.startswith(("maj9", "ma9", "Δ9", "∆9", "△9", "▲9")) or q_str.startswith("M9"):
+                                        k_txt = "major-ninth"
+                                    elif q_low.startswith(("maj11", "ma11", "Δ11", "∆11", "△11", "▲11")) or q_str.startswith("M11"):
+                                        k_txt = "major-11th"
+                                    elif q_low.startswith(("maj13", "ma13", "Δ13", "∆13", "△13", "▲13")) or q_str.startswith("M13"):
+                                        k_txt = "major-13th"
+                                    elif q_low in ("6", "6/9", "69"):
+                                        k_txt = "major-sixth"
+                                        if q_low in ("6/9", "69") and not degs_out:
+                                            degs_out.append(("9", 0, "add"))
                                     elif q_low.startswith(("dim7", "°7", "º7", "o7")):
                                         k_txt = "diminished-seventh"
                                     elif q_low.startswith(("dim", "°", "º", "o")):
@@ -5089,11 +5107,18 @@ def export_score_to_musicxml(
                                         k_txt = "suspended-fourth"
                                     elif "sus2" in q_low:
                                         k_txt = "suspended-second"
-                                    elif q_low.startswith("7"):
-                                        k_txt = "dominant"
+                                    elif q_low.startswith(("7", "9", "11", "13", "alt")):
+                                        if q_low.startswith("9"):
+                                            k_txt = "dominant-ninth"
+                                        elif q_low.startswith("11"):
+                                            k_txt = "dominant-11th"
+                                        elif q_low.startswith("13"):
+                                            k_txt = "dominant-13th"
+                                        else:
+                                            k_txt = "dominant"
                                         if not degs_out:
-                                            for m_alt in re.finditer(r"([#b♯♭])(5|9|11|13)", q_low):
-                                                da_val = 1 if m_alt.group(1) in ("#", "♯") else -1
+                                            for m_alt in re.finditer(r"([#b♯♭+-])(5|9|11|13)", q_low):
+                                                da_val = 1 if m_alt.group(1) in ("#", "♯", "+") else -1
                                                 degs_out.append((m_alt.group(2), da_val, "alter"))
                                     elif q_low in ("ped", "pedal"):
                                         k_txt = "pedal"

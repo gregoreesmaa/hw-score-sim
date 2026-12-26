@@ -497,6 +497,8 @@ JAZZ_LEADSHEET_PRESET: Dict[str, Any] = {
     "chord_font_style": "jazz",
     "chord_shorthand_dialect": "realbook_minus",
     "chord_superscript_prob": 0.85,
+    "chord_stacked_alt_prob": 0.55,
+    "chord_root_acc_superscript_prob": 0.45,
     "use_scorestroke_vectors": True,
     "scorestroke_blend": 0.35,
 }
@@ -637,6 +639,8 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
             rng.choice(["realbook_minus", "realbook_minus", "realbook_symbol", "berklee_jazz", "studio_compact", "standard"])
         )
         out["chord_superscript_prob"] = round(float(rng.uniform(0.65, 0.92)), 3)
+        out["chord_stacked_alt_prob"] = round(float(rng.uniform(0.35, 0.75)), 3)
+        out["chord_root_acc_superscript_prob"] = round(float(rng.uniform(0.25, 0.65)), 3)
         out["volta_archetype"] = str(
             rng.choice(["classic_open_right", "angled_hook_jazz", "slanted_roof_hurried", "classic_open_right"])
         )
@@ -974,6 +978,8 @@ def _jitter_jazz_leadsheet(
         )
     )
     out["chord_superscript_prob"] = round(float(rng.uniform(0.70, 0.95)), 3)
+    out["chord_stacked_alt_prob"] = round(float(rng.uniform(0.40, 0.78)), 3)
+    out["chord_root_acc_superscript_prob"] = round(float(rng.uniform(0.28, 0.65)), 3)
     out["volta_archetype"] = str(
         rng.choice(["classic_open_right", "angled_hook_jazz", "slanted_roof_hurried", "classic_open_right"])
     )

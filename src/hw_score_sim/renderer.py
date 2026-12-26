@@ -1159,6 +1159,8 @@ def layout_score_pages(
                 max_key_fifths = 0
                 has_time_sig = (m_i == 0)
                 has_left_barline = False
+                max_harm_w_sp = 0.0
+                max_n_harm = 0
 
                 for p in sys_parts:
                     if m_i < len(p.measures):
@@ -1168,6 +1170,15 @@ def layout_score_pages(
                         n_grace = len(pm.events) - len(non_grace)
                         ev_eff = float(len(non_grace)) + 0.35 * float(n_grace)
                         max_ev = max(max_ev, ev_eff)
+                        harms_m = getattr(pm, "harmonies", ()) or ()
+                        if harms_m:
+                            max_n_harm = max(max_n_harm, len(harms_m))
+                            harm_w_m = sum(
+                                0.85 if str(getattr(h, "text", "") or "").strip() == "/"
+                                else max(1.6, min(6.0, len(str(getattr(h, "text", "") or "").strip()) * 0.62 + 0.55))
+                                for h in harms_m
+                            ) + 0.45 * max(0, len(harms_m) - 1)
+                            max_harm_w_sp = max(max_harm_w_sp, harm_w_m)
 
                         num_ts, den_ts = pm.time_sig
                         bar_cap = max(0.5, float(num_ts) * (4.0 / max(1.0, float(den_ts))))
@@ -1212,11 +1223,14 @@ def layout_score_pages(
                     elif is_sparse_final:
                         shrink_f = float(np.clip(0.46 + 0.24 * min(1.0, max_fill_ratio), 0.44, 0.72))
                         density_w *= shrink_f
+                if max_harm_w_sp > 0.0:
+                    density_w = max(density_w, 0.45 + 0.175 * max_harm_w_sp)
 
                 # Monotonic system-level right-margin cramming pacing envelope
-                if n_bars_sys >= 2 and sys_cram > 1e-4:
+                eff_cram_m = sys_cram * (0.40 if max_n_harm >= 3 else (0.65 if max_n_harm == 2 else 1.0))
+                if n_bars_sys >= 2 and eff_cram_m > 1e-4:
                     u_k = float(rel_k) / float(n_bars_sys - 1)
-                    pacing_w = 1.0 + 0.18 * sys_cram - 0.42 * sys_cram * (u_k ** 1.6)
+                    pacing_w = 1.0 + 0.18 * eff_cram_m - 0.42 * eff_cram_m * (u_k ** 1.6)
                 else:
                     pacing_w = 1.0
 
@@ -3869,6 +3883,20 @@ def _split_stacked_chord_alterations(ext: str) -> Optional[Tuple[str, str, str, 
     )
     if m_adj and m_adj.group(1):
         return m_adj.group(1), m_adj.group(2), m_adj.group(3), False
+    # Form 4: C7#5(b9), C7b5(b9), C7#9(b13), C9#5(b9) (unparenthesized + parenthesized alt)
+    m_mix_r = re.match(
+        r"^(.*?)([#b♯♭+-](?:5|9|11|13))\s*\(\s*([#b♯♭+-](?:5|9|11|13))\s*\)$",
+        ext,
+    )
+    if m_mix_r and m_mix_r.group(1):
+        return m_mix_r.group(1), m_mix_r.group(2), f"({m_mix_r.group(3)})", False
+    # Form 5: C7(#5)b9, C7(b9)#11 (parenthesized + unparenthesized alt)
+    m_mix_l = re.match(
+        r"^(.*?)\(\s*([#b♯♭+-](?:5|9|11|13))\s*\)\s*([#b♯♭+-](?:5|9|11|13))$",
+        ext,
+    )
+    if m_mix_l and m_mix_l.group(1):
+        return m_mix_l.group(1), f"({m_mix_l.group(2)})", m_mix_l.group(3), False
     return None
 
 
@@ -3915,6 +3943,45 @@ def _draw_realbook_minus_bar(
     return x1
 
 
+def _draw_realbook_continuation_slash(
+    canvas: Any,
+    stroke_mod: Any,
+    x_start: float,
+    y_baseline: float,
+    sz_px: float,
+    ink_rgb: Any,
+    style: Dict[str, Any],
+    np_rng: np.random.Generator,
+    sub_boxes: Optional[List[Dict[str, Any]]] = None,
+) -> float:
+    """Draw a bold Real Book handwritten diagonal chord-continuation slash ('/')."""
+    w_sl = sz_px * float(np_rng.uniform(0.36, 0.48))
+    h_sl = sz_px * float(np_rng.uniform(0.76, 0.88))
+    x0 = float(x_start)
+    x1 = x0 + w_sl
+    y_bot = float(y_baseline) + sz_px * float(np_rng.uniform(0.01, 0.05))
+    y_top = float(y_baseline) - h_sl
+    xm = 0.5 * (x0 + x1) + float(np_rng.uniform(-0.04, 0.04)) * sz_px
+    ym = 0.5 * (y_top + y_bot) + float(np_rng.uniform(-0.03, 0.03)) * sz_px
+    lw = max(1.5, sz_px * float(np_rng.uniform(0.120, 0.155)))
+    pts = np.array([[x1, y_top], [xm, ym], [x0, y_bot]], dtype=np.float64)
+    stroke_mod.draw_calligraphic_polyline(canvas, pts, ink_rgb, float(lw), style, kind="text")
+    pad_hw = 0.5 * float(lw)
+    if sub_boxes is not None:
+        sub_boxes.append(
+            {
+                "x0": round(float(pts[:, 0].min() - pad_hw), 2),
+                "y0": round(float(pts[:, 1].min() - pad_hw), 2),
+                "x1": round(float(pts[:, 0].max() + pad_hw), 2),
+                "y1": round(float(pts[:, 1].max() + pad_hw), 2),
+                "class_name": "chord_symbol",
+                "orientation_deg": 0.0,
+                "text": "/",
+            }
+        )
+    return x1 + sz_px * 0.10
+
+
 def _draw_harmony_symbol(
     canvas: Any,
     stroke_mod: Any,
@@ -3930,10 +3997,12 @@ def _draw_harmony_symbol(
     measure_idx: Optional[int] = None,
     part_index: Optional[int] = None,
     parentheses: bool = False,
+    size_scale: float = 1.0,
 ) -> float:
     """Render a handwritten chord symbol (<harm>) above/below the staff with Real Book typography."""
     if not text:
         return x
+    eff_scale = float(np.clip(size_scale, 0.70, 1.15))
     dialect = str(style.get("chord_shorthand_dialect") or "standard").strip().lower()
     variant = str(style.get("chord_shorthand_variant") or "canonical").strip().lower()
     disp_text = _format_chord_shorthand_dialect(text, dialect, variant=variant)
@@ -3961,7 +4030,7 @@ def _draw_harmony_symbol(
         script_mode_c == "jazz_copyist"
         or str(style.get("chord_font_style") or "").strip().lower() == "jazz"
     )
-    base_sz = sp * (1.22 if is_jazz_chord else 1.12)
+    base_sz = sp * (1.22 if is_jazz_chord else 1.12) * eff_scale
     chord_style = dict(style)
     chord_style["stroke_opacity"] = max(
         float(style.get("stroke_opacity", style.get("opacity", 0.90))),
@@ -3970,8 +4039,10 @@ def _draw_harmony_symbol(
 
     sup_prob = float(np.clip(style.get("chord_superscript_prob", 0.0) or 0.0, 0.0, 1.0))
     use_sup = sup_prob > 0.0 and float(np_rng.random()) < sup_prob
+    root_acc_sup_prob = float(np.clip(style.get("chord_root_acc_superscript_prob", 0.0) or 0.0, 0.0, 1.0))
     base, ext, bass = _split_chord_superscript(inner_disp)
     has_minus_qual = base.endswith("-")
+    is_cont_slash = inner_disp.strip() == "/"
 
     slash_layout = str(style.get("chord_slash_layout") or "inline").strip().lower()
     use_horiz_slash = (slash_layout == "horizontal_bar") and bool(bass) and bass.startswith("/")
@@ -3987,12 +4058,28 @@ def _draw_harmony_symbol(
         )
     )
 
-    if not (has_minus_qual or (use_sup and ext) or use_horiz_slash or use_stacked_alt or is_paren):
+    root_part_raw = base[:-1] if has_minus_qual else base
+    m_root_acc = re.match(r"^([A-Ga-g])([#b♯♭𝄪𝄫]{1,2})$", root_part_raw)
+    use_raised_root_acc = bool(
+        m_root_acc is not None
+        and root_acc_sup_prob > 0.0
+        and float(np_rng.random()) < root_acc_sup_prob
+    )
+
+    if not (
+        is_cont_slash
+        or has_minus_qual
+        or use_raised_root_acc
+        or (use_sup and ext)
+        or use_horiz_slash
+        or use_stacked_alt
+        or is_paren
+    ):
         return _draw_handwritten_text(
             canvas,
             stroke_mod,
             final_gt_text,
-            x - sp * 0.25,
+            x - sp * 0.25 * eff_scale,
             y_baseline,
             base_sz,
             ink_rgb,
@@ -4011,38 +4098,107 @@ def _draw_harmony_symbol(
         )
 
     sub_boxes: List[Dict[str, Any]] = []
-    cur_x = x - sp * 0.25
+    cur_x = x - sp * 0.25 * eff_scale
 
     def _draw_chord_body(x_in: float, y_in: float, sz_in: float) -> float:
+        if is_cont_slash:
+            return _draw_realbook_continuation_slash(
+                canvas,
+                stroke_mod,
+                x_in,
+                y_in,
+                sz_in,
+                ink_rgb,
+                chord_style,
+                np_rng,
+                sub_boxes=sub_boxes,
+            )
         root_part = base[:-1] if has_minus_qual else base
-        cx = _draw_handwritten_text(
-            canvas,
-            stroke_mod,
-            root_part,
-            x_in,
-            y_in,
-            sz_in,
-            ink_rgb,
-            chord_style,
-            np_rng,
-            italic=False,
-            bold=True,
-            preserve_case=True,
-            sp=sp,
-            prose_boxes=sub_boxes,
-            prose_class="chord_symbol",
-            allow_word_dy=False,
-        )
-        last_x1 = sub_boxes[-1]["x1"] if sub_boxes else cx
-        root_y0 = sub_boxes[-1]["y0"] if sub_boxes else (y_in - sz_in * 0.78)
-        root_cap_h = max(sz_in * 0.68, y_in - float(root_y0))
+        root_ends_flat = root_part.endswith(("b", "♭", "𝄫"))
+        if use_raised_root_acc and m_root_acc is not None:
+            r_let, r_acc = m_root_acc.group(1), m_root_acc.group(2)
+            cx = _draw_handwritten_text(
+                canvas,
+                stroke_mod,
+                r_let,
+                x_in,
+                y_in,
+                sz_in,
+                ink_rgb,
+                chord_style,
+                np_rng,
+                italic=False,
+                bold=True,
+                preserve_case=True,
+                sp=sp,
+                prose_boxes=sub_boxes,
+                prose_class="chord_symbol",
+                allow_word_dy=False,
+            )
+            let_x1 = sub_boxes[-1]["x1"] if sub_boxes else cx
+            let_y0 = sub_boxes[-1]["y0"] if sub_boxes else (y_in - sz_in * 0.78)
+            root_cap_h = max(sz_in * 0.68, y_in - float(let_y0))
+            acc_x = max(cx, float(let_x1) + sp * float(np_rng.uniform(0.03, 0.08)) * eff_scale)
+            acc_sz = sz_in * float(np_rng.uniform(0.68, 0.76))
+            acc_y = max(sp * 0.90, y_in - root_cap_h * float(np_rng.uniform(0.24, 0.34)))
+            cx = _draw_handwritten_text(
+                canvas,
+                stroke_mod,
+                r_acc,
+                acc_x,
+                acc_y,
+                acc_sz,
+                ink_rgb,
+                chord_style,
+                np_rng,
+                italic=False,
+                bold=True,
+                preserve_case=True,
+                sp=sp,
+                prose_boxes=sub_boxes,
+                prose_class="chord_symbol",
+                allow_word_dy=False,
+            )
+            last_x1 = sub_boxes[-1]["x1"] if sub_boxes else cx
+        else:
+            cx = _draw_handwritten_text(
+                canvas,
+                stroke_mod,
+                root_part,
+                x_in,
+                y_in,
+                sz_in,
+                ink_rgb,
+                chord_style,
+                np_rng,
+                italic=False,
+                bold=True,
+                preserve_case=True,
+                sp=sp,
+                prose_boxes=sub_boxes,
+                prose_class="chord_symbol",
+                allow_word_dy=False,
+            )
+            last_x1 = sub_boxes[-1]["x1"] if sub_boxes else cx
+            root_y0 = sub_boxes[-1]["y0"] if sub_boxes else (y_in - sz_in * 0.78)
+            root_cap_h = max(sz_in * 0.68, y_in - float(root_y0))
 
         if has_minus_qual:
-            m_x0 = max(cx - sp * 0.02, float(last_x1) + sp * float(np_rng.uniform(0.08, 0.14)))
-            m_w = sz_in * float(np_rng.uniform(0.40, 0.52))
-            m_frac = float(np_rng.uniform(0.50, 0.62)) if ext else float(np_rng.uniform(0.44, 0.54))
+            gap_pre = sp * float(
+                np_rng.uniform(0.13, 0.20) if root_ends_flat else np_rng.uniform(0.09, 0.15)
+            ) * eff_scale
+            m_x0 = max(cx, float(last_x1) + gap_pre)
+            m_w = sz_in * float(np_rng.uniform(0.44, 0.56))
+            if use_raised_root_acc and root_ends_flat:
+                m_frac = float(np_rng.uniform(0.38, 0.48))
+            elif ext and not use_sup:
+                m_frac = float(np_rng.uniform(0.38, 0.48))
+            elif ext:
+                m_frac = float(np_rng.uniform(0.48, 0.58))
+            else:
+                m_frac = float(np_rng.uniform(0.44, 0.54))
             m_y = y_in - root_cap_h * m_frac
-            m_lw = max(1.4, sz_in * float(np_rng.uniform(0.115, 0.150)))
+            m_lw = max(1.5, sz_in * float(np_rng.uniform(0.125, 0.158)))
             cx = _draw_realbook_minus_bar(
                 canvas,
                 stroke_mod,
@@ -4060,7 +4216,8 @@ def _draw_harmony_symbol(
         if use_stacked_alt and stacked_parts is not None:
             pref_ext, alt_top, alt_bot, had_alt_p = stacked_parts
             if pref_ext:
-                pref_x = max(cx + sp * 0.01, float(last_x1) + sp * float(np_rng.uniform(0.05, 0.11)))
+                pref_gap = float(np_rng.uniform(0.08, 0.14) if has_minus_qual else np_rng.uniform(0.05, 0.11))
+                pref_x = max(cx + sp * 0.01, float(last_x1) + sp * pref_gap * eff_scale)
                 if use_sup:
                     pref_sz = sz_in * float(np_rng.uniform(0.66, 0.74))
                     pref_dy = root_cap_h * (
@@ -4180,7 +4337,8 @@ def _draw_harmony_symbol(
                     allow_word_dy=False,
                 )
         elif ext:
-            ext_x = max(cx + sp * 0.01, float(last_x1) + sp * float(np_rng.uniform(0.05, 0.11)))
+            ext_gap = float(np_rng.uniform(0.08, 0.14) if has_minus_qual else np_rng.uniform(0.05, 0.11))
+            ext_x = max(cx + sp * 0.01, float(last_x1) + sp * ext_gap * eff_scale)
             if use_sup:
                 if ext.lower().startswith("maj") or ext.startswith(("Δ", "∆", "△", "▲")):
                     sup_sz = sz_in * float(np_rng.uniform(0.66, 0.74))
@@ -9265,6 +9423,8 @@ def render_score_handwritten(
             _chord_dialect_s = str(style.get("chord_shorthand_dialect") or "standard").strip().lower()
             _chord_variant_s = str(style.get("chord_shorthand_variant") or "canonical").strip().lower()
             _chord_slash_layout_s = str(style.get("chord_slash_layout") or "inline").strip().lower()
+            _chord_alt_layout_s = str(style.get("chord_alt_layout") or "auto").strip().lower()
+            _chord_stack_prob_s = float(np.clip(style.get("chord_stacked_alt_prob", 0.0) or 0.0, 0.0, 1.0))
             _script_mode_s = _resolve_l3_script_style(style)
             _case_adv_mult_s = (
                 1.12
@@ -9279,6 +9439,142 @@ def render_score_handwritten(
                     else raw_txt
                 )
                 return text_layout.estimate_text_width(eff_t, sz_px) * (1.0 if preserve_case else _case_adv_mult_s)
+
+            def _estimate_harmony_box_width_px(
+                disp_h_in: str,
+                inner_h_in: str,
+                sz_px: float,
+                has_fr_in: bool,
+                is_horiz_slash_in: bool,
+            ) -> float:
+                if inner_h_in.strip() == "/":
+                    w_core = sz_px * 0.56 + sp * 0.18
+                elif is_horiz_slash_in:
+                    main_h, bass_h = _split_trailing_chord_bass(inner_h_in)
+                    w_core = max(
+                        _est_txt_width(main_h, sz_px * 0.84, preserve_case=True),
+                        _est_txt_width(bass_h.lstrip("/"), sz_px * 0.82, preserve_case=True),
+                    ) + sp * 0.25
+                else:
+                    b_h, e_h, bass_h = _split_chord_superscript(inner_h_in)
+                    sp_stk = _split_stacked_chord_alterations(e_h) if e_h else None
+                    if sp_stk is not None and (
+                        _chord_alt_layout_s == "stacked"
+                        or (_chord_alt_layout_s != "inline" and _chord_stack_prob_s >= 0.45)
+                    ):
+                        pref_e, top_a, bot_a, had_p_a = sp_stk
+                        compact_str = f"{b_h}{pref_e}{'(' if had_p_a else ''}{top_a if len(top_a) >= len(bot_a) else bot_a}{')' if had_p_a else ''}{bass_h}"
+                        w_core = _est_txt_width(compact_str, sz_px * 0.92, preserve_case=True) + sp * 0.32
+                    else:
+                        w_core = _est_txt_width(disp_h_in, sz_px * 0.95, preserve_case=True) + sp * 0.28
+                    if b_h.endswith("-"):
+                        w_core += sp * 0.45
+                    if len(b_h.rstrip("-")) >= 2:
+                        w_core += sp * 0.14
+                if has_fr_in:
+                    w_core = max(w_core, sp * 2.6)
+                return max(sp * 0.65 if inner_h_in.strip() == "/" else sp * 1.25, w_core)
+
+            def _layout_system_chords_single_row(items_list: List[Dict[str, Any]]) -> None:
+                harm_slots = [idx for idx, it in enumerate(items_list) if it.get("kind") == "harmony"]
+                if not harm_slots:
+                    return
+                harm_items = [items_list[idx] for idx in harm_slots]
+                harm_items.sort(
+                    key=lambda it: (
+                        int(it["m_idx"]),
+                        float(getattr(it["harm"], "beat_offset", 0.0) or 0.0),
+                        float(it["x"]),
+                    )
+                )
+                for idx, it in zip(harm_slots, harm_items):
+                    items_list[idx] = it
+
+                _is_jazz_l = (
+                    _script_mode_s == "jazz_copyist"
+                    or str(style.get("chord_font_style") or "").strip().lower() == "jazz"
+                )
+                _base_sz_l = sp * (1.22 if _is_jazz_l else 1.12)
+                min_gap = sp * 0.34
+
+                for it in harm_items:
+                    harm_i = it["harm"]
+                    h_par = bool(getattr(harm_i, "parentheses", False))
+                    disp_i = _format_chord_shorthand_dialect(harm_i.text, _chord_dialect_s, variant=_chord_variant_s)
+                    inner_i = disp_i[1:-1].strip() if (disp_i.startswith("(") and disp_i.endswith(")") and len(disp_i) > 2) else disp_i
+                    disp_est_i = f"({inner_i})" if (h_par and not (disp_i.startswith("(") and disp_i.endswith(")"))) else disp_i
+                    has_fr_i = getattr(harm_i, "frame", None) is not None
+                    is_hs_i = (_chord_slash_layout_s == "horizontal_bar") and bool(_TRAILING_BASS_RE.search(disp_i))
+                    it["harm_disp"] = disp_i
+                    it["harm_disp_est"] = disp_est_i
+                    it["harm_inner"] = inner_i
+                    it["harm_has_fr"] = has_fr_i
+                    it["harm_is_hs"] = is_hs_i
+                    it["harm_scale"] = 1.0
+                    it["harm_w_px"] = _estimate_harmony_box_width_px(disp_est_i, inner_i, _base_sz_l, has_fr_i, is_hs_i)
+
+                # Group by measure to fit 2-4 chords/bar inside each bar without barline spillover
+                by_meas: Dict[int, List[Dict[str, Any]]] = {}
+                for it in harm_items:
+                    by_meas.setdefault(int(it["m_idx"]), []).append(it)
+
+                for m_i_l, m_list in by_meas.items():
+                    rel_m_l = m_i_l - sys_lay.measure_start
+                    if not (0 <= rel_m_l < len(staff_bar_x[s_idx])):
+                        continue
+                    bx0_m_l = staff_bar_x[s_idx][rel_m_l - 1] if rel_m_l > 0 else sys_lay.bar_x_bounds[rel_m_l][0]
+                    bx1_m_l = staff_bar_x[s_idx][rel_m_l]
+                    left_off = 0.25 * sp
+                    min_x0_m = min(float(m_list[0]["x"]) - left_off, bx0_m_l + sp * 0.25)
+                    max_x1_m = bx1_m_l - sp * 0.16
+                    avail_m = max(sp * 1.5, max_x1_m - min_x0_m)
+                    sum_w_m = sum(float(it["harm_w_px"]) for it in m_list)
+                    req_m = sum_w_m + min_gap * max(0, len(m_list) - 1)
+                    if req_m > avail_m and sum_w_m > 1e-3:
+                        sc = float(np.clip((avail_m - min_gap * max(0, len(m_list) - 1)) / sum_w_m, 0.76, 1.0))
+                        for it in m_list:
+                            it["harm_scale"] = sc
+                            it["harm_w_px"] = _estimate_harmony_box_width_px(
+                                it["harm_disp_est"], it["harm_inner"], _base_sz_l * sc,
+                                it["harm_has_fr"], it["harm_is_hs"],
+                            )
+
+                    # Forward non-overlapping pass inside measure
+                    cur_x0s = [float(it["x"]) - 0.25 * sp * float(it["harm_scale"]) for it in m_list]
+                    cur_x0s[0] = max(cur_x0s[0], min_x0_m)
+                    for idx_c in range(1, len(m_list)):
+                        prev_end = cur_x0s[idx_c - 1] + float(m_list[idx_c - 1]["harm_w_px"]) + min_gap
+                        if cur_x0s[idx_c] < prev_end:
+                            cur_x0s[idx_c] = prev_end
+                    # Backward pull inside measure if right edge overflows bx1_m_l
+                    overflow_r = (cur_x0s[-1] + float(m_list[-1]["harm_w_px"])) - max_x1_m
+                    if overflow_r > 0.0:
+                        cur_x0s[-1] -= overflow_r
+                        for idx_c in range(len(m_list) - 2, -1, -1):
+                            max_allowed = cur_x0s[idx_c + 1] - float(m_list[idx_c]["harm_w_px"]) - min_gap
+                            if cur_x0s[idx_c] > max_allowed:
+                                cur_x0s[idx_c] = max_allowed
+                        if cur_x0s[0] < min_x0_m:
+                            cur_x0s[0] = min_x0_m
+                            for idx_c in range(1, len(m_list)):
+                                cur_x0s[idx_c] = max(
+                                    cur_x0s[idx_c],
+                                    cur_x0s[idx_c - 1] + float(m_list[idx_c - 1]["harm_w_px"]) + min_gap,
+                                )
+                    for it, nx0 in zip(m_list, cur_x0s):
+                        it["x"] = nx0 + 0.25 * sp * float(it["harm_scale"])
+
+                # Cross-bar monotonic clearance pass across the whole system
+                prev_end_sys: Optional[float] = None
+                for it in harm_items:
+                    sc = float(it["harm_scale"])
+                    x0_cur = float(it["x"]) - 0.25 * sp * sc
+                    if prev_end_sys is not None and x0_cur < prev_end_sys + min_gap:
+                        x0_cur = prev_end_sys + min_gap
+                        it["x"] = x0_cur + 0.25 * sp * sc
+                    prev_end_sys = x0_cur + float(it["harm_w_px"])
+
+            _layout_system_chords_single_row(pending_above_items)
 
             def _abv_min_y(x0_s: float, x1_s: float) -> float:
                 if not _use_sys0_hdr_boxes or not _hdr_prose_boxes:
@@ -9612,19 +9908,18 @@ def render_score_handwritten(
                 elif ik == "harmony":
                     hx, harm, m_i_h = item["x"], item["harm"], item["m_idx"]
                     h_parens_s = bool(getattr(harm, "parentheses", False))
-                    disp_h = _format_chord_shorthand_dialect(harm.text, _chord_dialect_s, variant=_chord_variant_s)
-                    if h_parens_s and not (disp_h.startswith("(") and disp_h.endswith(")")):
-                        disp_h_est = f"({disp_h})"
-                    else:
-                        disp_h_est = disp_h
+                    disp_h = item.get("harm_disp") or _format_chord_shorthand_dialect(harm.text, _chord_dialect_s, variant=_chord_variant_s)
+                    inner_h = item.get("harm_inner") or (disp_h[1:-1].strip() if (disp_h.startswith("(") and disp_h.endswith(")") and len(disp_h) > 2) else disp_h)
+                    disp_h_est = item.get("harm_disp_est") or (f"({disp_h})" if (h_parens_s and not (disp_h.startswith("(") and disp_h.endswith(")"))) else disp_h)
+                    h_scale_s = float(item.get("harm_scale", 1.0))
                     _is_jazz_h = (
                         _script_mode_s == "jazz_copyist"
                         or str(style.get("chord_font_style") or "").strip().lower() == "jazz"
                     )
-                    _h_sz_est = sp * (1.22 if _is_jazz_h else 1.12)
-                    w_h = max(sp * 1.4, _est_txt_width(disp_h_est, _h_sz_est, preserve_case=True) + sp * 0.55)
-                    has_fr = getattr(harm, "frame", None) is not None
-                    is_horiz_slash_h = (_chord_slash_layout_s == "horizontal_bar") and bool(_TRAILING_BASS_RE.search(disp_h))
+                    _h_sz_est = sp * (1.22 if _is_jazz_h else 1.12) * h_scale_s
+                    has_fr = bool(item.get("harm_has_fr", getattr(harm, "frame", None) is not None))
+                    is_horiz_slash_h = bool(item.get("harm_is_hs", (_chord_slash_layout_s == "horizontal_bar") and bool(_TRAILING_BASS_RE.search(disp_h))))
+                    w_h = float(item.get("harm_w_px") or _estimate_harmony_box_width_px(disp_h_est, inner_h, _h_sz_est, has_fr, is_horiz_slash_h))
                     vm_h = volta_meta_by_m.get(m_i_h) if s_idx == 0 else None
                     is_nested_h = bool(
                         vm_h is not None
@@ -9634,7 +9929,7 @@ def render_score_handwritten(
                     if is_nested_h and vm_h is not None and m_i_h == vm_h["vb"].start_measure:
                         v_lbl_w_h = max(sp * 0.85, _est_txt_width(str(vm_h["vb"].text or "1."), sp * 0.78, preserve_case=True) + sp * 0.22)
                         v_lbl_x1_h = vm_h["vx0"] + sp * 0.45 + v_lbl_w_h
-                        if hx - sp * 0.25 < v_lbl_x1_h + sp * 0.35:
+                        if hx - sp * 0.25 * h_scale_s < v_lbl_x1_h + sp * 0.35:
                             next_h_xs = [
                                 float(it2["x"])
                                 for it2 in pending_above_items
@@ -9650,12 +9945,12 @@ def render_score_handwritten(
                             if target_hx > hx and target_hx <= max_hx:
                                 hx = target_hx
 
-                    hx0_b = min(hx - sp * 0.35, hx + sp * 0.5 - sp * 1.3) if has_fr else (hx - sp * 0.35)
-                    hx1_b = max(hx - sp * 0.25 + w_h, hx + sp * 0.5 + sp * 1.3) if has_fr else (hx - sp * 0.25 + w_h)
+                    hx0_b = min(hx - sp * 0.35, hx + sp * 0.5 - sp * 1.3) if has_fr else (hx - sp * 0.25 * h_scale_s)
+                    hx1_b = max(hx - sp * 0.25 * h_scale_s + w_h, hx + sp * 0.5 + sp * 1.3) if has_fr else (hx0_b + w_h)
                     h_box_h = sp * (5.60 if (has_fr and is_horiz_slash_h) else (5.10 if has_fr else (2.55 if is_horiz_slash_h else 1.85)))
                     base_y_bot_h = float(y_fn_2(hx, staff_top_off_s)) - sp * (1.42 if is_nested_h else 1.55)
                     y_bot_h = skyline.place_above(
-                        hx0_b, hx1_b, h_box_h, base_y_bot_h, pad=sp * 0.12, min_y=_abv_min_y(hx0_b, hx1_b), vpad=sp * 0.25
+                        hx0_b, hx1_b, h_box_h, base_y_bot_h, pad=sp * 0.08, min_y=_abv_min_y(hx0_b, hx1_b), vpad=sp * 0.25
                     )
                     if is_nested_h and vm_h is not None:
                         vm_h["nested_chords"].append((hx0_b, hx1_b, y_bot_h - h_box_h, y_bot_h))
@@ -9665,7 +9960,7 @@ def render_score_handwritten(
                     _draw_harmony_symbol(
                         canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng,
                         prose_boxes=prose_boxes, sys_idx=sys_lay.system_index, measure_idx=m_i_h, part_index=st_lay.part_index,
-                        parentheses=h_parens_s,
+                        parentheses=h_parens_s, size_scale=h_scale_s,
                     )
                     layer3_counts["harmonies"] += 1
                     if has_fr:
@@ -9862,6 +10157,7 @@ def render_score_handwritten(
                 [it for it in pending_below_items if it["kind"] in _below_late_order],
                 key=lambda it: _below_late_order[it["kind"]],
             )
+            _layout_system_chords_single_row(late_below)
 
             def _render_below_item(item: Dict[str, Any], tempo_end_map: Dict[Tuple[int, Tuple[str, float]], float]) -> None:
                 ik = item["kind"]
@@ -9987,31 +10283,30 @@ def render_score_handwritten(
                 elif ik == "harmony":
                     hx, harm, m_i_h = item["x"], item["harm"], item["m_idx"]
                     h_parens_s = bool(getattr(harm, "parentheses", False))
-                    disp_h = _format_chord_shorthand_dialect(harm.text, _chord_dialect_s, variant=_chord_variant_s)
-                    if h_parens_s and not (disp_h.startswith("(") and disp_h.endswith(")")):
-                        disp_h_est = f"({disp_h})"
-                    else:
-                        disp_h_est = disp_h
+                    disp_h = item.get("harm_disp") or _format_chord_shorthand_dialect(harm.text, _chord_dialect_s, variant=_chord_variant_s)
+                    inner_h = item.get("harm_inner") or (disp_h[1:-1].strip() if (disp_h.startswith("(") and disp_h.endswith(")") and len(disp_h) > 2) else disp_h)
+                    disp_h_est = item.get("harm_disp_est") or (f"({disp_h})" if (h_parens_s and not (disp_h.startswith("(") and disp_h.endswith(")"))) else disp_h)
+                    h_scale_s = float(item.get("harm_scale", 1.0))
                     _is_jazz_h = (
                         _script_mode_s == "jazz_copyist"
                         or str(style.get("chord_font_style") or "").strip().lower() == "jazz"
                     )
-                    _h_sz_est = sp * (1.22 if _is_jazz_h else 1.12)
-                    w_h = max(sp * 1.4, _est_txt_width(disp_h_est, _h_sz_est, preserve_case=True) + sp * 0.55)
-                    has_fr = getattr(harm, "frame", None) is not None
-                    is_horiz_slash_h = (_chord_slash_layout_s == "horizontal_bar") and bool(_TRAILING_BASS_RE.search(disp_h))
-                    hx0_b = min(hx - sp * 0.35, hx + sp * 0.5 - sp * 1.3) if has_fr else (hx - sp * 0.35)
-                    hx1_b = max(hx - sp * 0.25 + w_h, hx + sp * 0.5 + sp * 1.3) if has_fr else (hx - sp * 0.25 + w_h)
+                    _h_sz_est = sp * (1.22 if _is_jazz_h else 1.12) * h_scale_s
+                    has_fr = bool(item.get("harm_has_fr", getattr(harm, "frame", None) is not None))
+                    is_horiz_slash_h = bool(item.get("harm_is_hs", (_chord_slash_layout_s == "horizontal_bar") and bool(_TRAILING_BASS_RE.search(disp_h))))
+                    w_h = float(item.get("harm_w_px") or _estimate_harmony_box_width_px(disp_h_est, inner_h, _h_sz_est, has_fr, is_horiz_slash_h))
+                    hx0_b = min(hx - sp * 0.35, hx + sp * 0.5 - sp * 1.3) if has_fr else (hx - sp * 0.25 * h_scale_s)
+                    hx1_b = max(hx - sp * 0.25 * h_scale_s + w_h, hx + sp * 0.5 + sp * 1.3) if has_fr else (hx0_b + w_h)
                     h_box_h = sp * (5.50 if (has_fr and is_horiz_slash_h) else (5.00 if has_fr else (2.55 if is_horiz_slash_h else 1.60)))
                     base_y_top_h = float(y_fn_2(hx, staff_bot_off_s)) + sp * 1.25
                     y_top_h = skyline.place_below(
-                        hx0_b, hx1_b, h_box_h, base_y_top_h, pad=sp * 0.15, max_y=sky_max_y, vpad=sp * 0.20
+                        hx0_b, hx1_b, h_box_h, base_y_top_h, pad=sp * 0.08, max_y=sky_max_y, vpad=sp * 0.20
                     )
                     hy = y_top_h + sp * (1.70 if is_horiz_slash_h else 1.15)
                     _draw_harmony_symbol(
                         canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng,
                         prose_boxes=prose_boxes, sys_idx=sys_lay.system_index, measure_idx=m_i_h, part_index=st_lay.part_index,
-                        parentheses=h_parens_s,
+                        parentheses=h_parens_s, size_scale=h_scale_s,
                     )
                     layer3_counts["harmonies"] += 1
                     if has_fr:

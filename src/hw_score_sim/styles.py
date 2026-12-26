@@ -1313,6 +1313,7 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "volta_open_right_prob": (0.0, 1.0),
     "chord_superscript_prob": (0.0, 1.0),
     "chord_stacked_alt_prob": (0.0, 1.0),
+    "chord_root_acc_superscript_prob": (0.0, 1.0),
     # Biomechanical motor-coupling & multi-knot B-spline staff wander knobs
     "use_bspline_staff_prob": (0.0, 1.0),
     "staff_bspline_knots": (2.0, 16.0),
@@ -1402,6 +1403,7 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "volta_open_right_prob": 0.0,
     "chord_superscript_prob": 0.0,
     "chord_stacked_alt_prob": 0.0,
+    "chord_root_acc_superscript_prob": 0.0,
     "colla_parte_prob": 0.0,
     "ditto_repeat_prob": 0.0,
     "whiteout_pasteover_prob": 0.0,
@@ -2563,6 +2565,8 @@ def sample_random_scribe(
         scribe["chord_superscript_prob"] = 0.75 if _is_jazz else 0.25
     if "chord_stacked_alt_prob" not in scribe:
         scribe["chord_stacked_alt_prob"] = 0.50 if _is_jazz else 0.20
+    if "chord_root_acc_superscript_prob" not in scribe:
+        scribe["chord_root_acc_superscript_prob"] = 0.42 if _is_jazz else 0.12
 
     from .expressive_glyphs import VOLTA_ARCHETYPES, VOLTA_HOOK_STYLES
 
