@@ -783,16 +783,17 @@ class ScribeSampler:
             resolved["manifold_mode"] = active_manifold
             resolved["archetype_id"] = archetype_id
 
-        _MODERN_ERAS = {
-            "20c_21c",
-            "modern",
-            "contemporary",
-            "modern_classic",
-            "mid_century",
-            "1970s_jazz",
-            "modern_20c_21c",
-        }
-        is_archival_era = str(resolved.get("era") or "").strip().lower() not in _MODERN_ERAS
+        from .ml_export import normalize_canonical_era
+
+        is_archival_era = (
+            normalize_canonical_era(resolved.get("era"), resolved) in ("<=18c", "19c")
+            or (
+                not is_modern_draw
+                and str(resolved.get("era") or "").strip().lower() == "archival"
+                and not bool(resolved.get("modern_preset"))
+                and not bool(resolved.get("is_tablet_stylus"))
+            )
+        )
         if is_archival_era:
             if self.historical_clean:
                 from .profile_resolver import sanitize_historical_clean_style
@@ -897,11 +898,19 @@ class ScribeSampler:
                     resolved["verso_bleed_alpha"] = vb_amt
                     resolved["verso_bleed_invert"] = True
 
-                # Enable in-bar crossouts (0.06-0.20) on non-fair-copy draft/sketch archival regimes
+                # Enable in-bar crossouts (<= 0.06) on non-fair-copy draft/sketch archival regimes
                 if u_reg >= 0.30 and float(rng.random()) < 0.40:
-                    resolved["in_bar_crossout_prob"] = max(
-                        float(resolved.get("in_bar_crossout_prob", 0.0)),
-                        round(float(rng.uniform(0.06, 0.20)), 4),
+                    resolved["in_bar_crossout_prob"] = round(
+                        float(
+                            min(
+                                0.06,
+                                max(
+                                    float(resolved.get("in_bar_crossout_prob", 0.0) or 0.0),
+                                    float(rng.uniform(0.03, 0.06)),
+                                ),
+                            )
+                        ),
+                        4,
                     )
 
         eff_ink_mode = self.ink_contrast_mode

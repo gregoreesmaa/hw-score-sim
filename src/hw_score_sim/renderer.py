@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 from PIL import Image
 
-from . import _substrate_cal, catalog, expressive_glyphs, glyph_variants, layout_quirks, manuscript_marks, profile_resolver, stroke_engine, structural_glyphs, styles, text_layout
+from . import _substrate_cal, catalog, expressive_glyphs, glyph_variants, layout_quirks, manuscript_marks, profile_resolver, real_hw_calibration, stroke_engine, structural_glyphs, styles, text_layout
 from .musescore_compat import (
     NoteEvent,
     ParsedScore,
@@ -1282,6 +1282,7 @@ def layout_score_pages(
                 bow_lim = float(np.clip(bow_cfg_abs * 0.55, 0.6, 3.2)) if bow_cfg_abs > 1e-4 else 0.0
                 sys_bow_px = float(np.clip(rng.uniform(-bow_lim, bow_lim), -3.2, 3.2)) if bow_lim > 1e-4 else 0.0
 
+            eff_x_right = float(bar_bounds[-1][1]) if bar_bounds else float(x_right_sys)
             staves: List[StaffLayout] = []
             sp_drift_per_sys = float(np.clip(style.get("sp_drift_per_system", 0.0) or 0.0, -0.08, 0.08))
             sp_nyquist_floor = max(sp_floor_1024, min(float(sp), max(8.2, sp_floor_1024)))
@@ -1297,7 +1298,7 @@ def layout_score_pages(
                         part_name=p.name,
                         brace_group=p.brace_group,
                         x_left=x_left,
-                        x_right=x_right,
+                        x_right=eff_x_right,
                         y_center=yc,
                         sp=sp_staff,
                         staff_lines=max(1, min(8, int(getattr(p, "staff_lines", 5) or 5))),
@@ -1315,7 +1316,7 @@ def layout_score_pages(
                     measure_start=m_start,
                     measure_end=m_end,
                     x_left=x_left,
-                    x_right=x_right,
+                    x_right=eff_x_right,
                     bar_x_bounds=bar_bounds,
                     staves=staves,
                     is_blank_prerule=False,
@@ -1468,6 +1469,8 @@ def _wrap_staff_line_aperiodic(
     p2 = np_rng.uniform(0.0, 2.0 * math.pi, size=5)
     a1 = np_rng.uniform(0.022, 0.052, size=5) * float(sp_out)
     a2 = np_rng.uniform(0.012, 0.032, size=5) * float(sp_out)
+    a1[2] = 0.0
+    a2[2] = 0.0
     x_span = max(1.0, float(x_right - x_left))
 
     def _line_off(u: Any, k: int) -> Any:
@@ -3252,7 +3255,7 @@ def _draw_handwritten_text(
                         tier=font_tier,
                         role=hw_role,
                         seed=font_seed,
-                        strict_open_fonts=True if strict_open is None else bool(strict_open),
+                        strict_open_fonts=strict_open,
                     )
                 if resolved_hw is not None:
                     phys_tier = eff_phys_tier if eff_phys_tier not in ("", "auto") else resolved_hw["tier"]
@@ -3268,6 +3271,7 @@ def _draw_handwritten_text(
                         slant_deg=slant_deg,
                         bold=bold,
                         fallback_font_path=resolved_hw.get("fallback_map"),
+                        strict_open_fonts=strict_open,
                     )
                     tx0, ty0, tx1, ty1 = tight_bbox
                     if tx1 > tx0 and ty1 > ty0:
@@ -5872,10 +5876,36 @@ def _compute_safe_content_bbox_and_margins(
             continue
         for st_lay in sys_lay.staves:
             sp = float(st_lay.sp)
-            x0 = min(x0, float(st_lay.x_left) - 2.0 * sp)
-            x1 = max(x1, float(st_lay.x_right) + 1.0 * sp)
-            y0 = min(y0, float(st_lay.y_center) - 3.5 * sp)
-            y1 = max(y1, float(st_lay.y_center) + 3.5 * sp)
+            n_staff_lines = max(1, min(8, int(getattr(st_lay, "staff_lines", 5) or 5)))
+            half_span_sp = 1.0 if n_staff_lines == 1 else 0.5 * float(n_staff_lines - 1)
+            ctrl_pts = getattr(st_lay, "ctrl_pts", None) or []
+            x_left = float(st_lay.x_left)
+            x_right = float(st_lay.x_right)
+            if ctrl_pts:
+                x_c0 = float(ctrl_pts[0][0])
+                x_c1 = float(ctrl_pts[-1][0])
+                ys = [
+                    _eval_cubic_bezier_y(
+                        ctrl_pts,
+                        x_c0 + (x_c1 - x_c0) * (i / 32.0),
+                    )
+                    for i in range(33)
+                ]
+                xs = [float(pt[0]) for pt in ctrl_pts]
+                y_min_c = min(ys)
+                y_max_c = max(ys)
+                st_x0 = min(x_left, min(xs))
+                st_x1 = max(x_right, max(xs))
+            else:
+                yc = float(st_lay.y_center)
+                y_min_c = yc
+                y_max_c = yc
+                st_x0 = x_left
+                st_x1 = x_right
+            x0 = min(x0, st_x0 - 2.5 * sp)
+            x1 = max(x1, st_x1 + 1.5 * sp)
+            y0 = min(y0, y_min_c - (half_span_sp + 3.2) * sp)
+            y1 = max(y1, y_max_c + (half_span_sp + 3.2) * sp)
 
     for pb in prose_boxes:
         try:
@@ -5987,6 +6017,13 @@ def render_score_handwritten(
     eff_verso_bleed = verso_bleed if verso_bleed is not None else raw_style.get("verso_bleed_alpha")
     eff_scan_margin = scanner_margin_frac if scanner_margin_frac is not None else raw_style.get("scanner_margin_frac")
     # Merge deterministic v0.3.0 Layers 1–4 profile (explicit keys in raw_style always win)
+    _cal_override_existing = bool(
+        _has_source_style_name
+        or (
+            calibrated_preset is not False
+            and real_hw_calibration.load_calibrated_preset(calibrated_preset) is not None
+        )
+    )
     style = dict(
         profile_resolver.resolve_page_and_expressive_profile(
             raw_style,
@@ -6003,41 +6040,24 @@ def render_score_handwritten(
             calibrated_preset=calibrated_preset,
             raw_anchor_prob=raw_anchor_prob,
             calibration_seed=seed,
-            calibrated_override_existing=_has_source_style_name,
+            calibrated_override_existing=_cal_override_existing,
         )
     )
     for _rk, _rv in raw_style.items():
         if _rk not in style:
             style[_rk] = _rv
+    if raw_style.get("_calibration_mode") == "calibrated":
+        for _ck in raw_style.get("_calibrated_keys", ()):
+            if _ck in raw_style:
+                style[_ck] = raw_style[_ck]
+    _cal_restore: Dict[str, Any] = {}
+    if not clean_paper and style.get("_calibration_mode") == "calibrated":
+        for _ck in style.get("_calibrated_keys", ()):
+            if _ck in style:
+                _cal_restore[_ck] = style[_ck]
     style["_explicit_beam_mode_override"] = ("beam_grouping_mode" in raw_style)
     if not allow_decorative_overlays or export_train_dir is not None:
         style["margin_annotations_prob"] = 0.0
-    if eff_hist_clean:
-        style = profile_resolver.sanitize_historical_clean_style(style, clean_paper=clean_paper)
-    if eff_hist_era:
-        style = profile_resolver.apply_historical_era_profile(style, clean_paper=clean_paper)
-    if eff_sepia_mode is not None:
-        style = profile_resolver.apply_sepia_archival_profile(
-            style,
-            mode=eff_sepia_mode,
-            chroma=raw_style.get("sepia_paper_chroma"),
-            clean_paper=clean_paper,
-        )
-    if eff_dense_landscape:
-        style = profile_resolver.apply_dense_landscape_profile(
-            style,
-            target_staves=int(raw_style.get("target_staves_per_page", 12)),
-            scanner_margin_frac=eff_scan_margin,
-            clean_paper=clean_paper,
-        )
-    if eff_dense_archival:
-        style = profile_resolver.apply_dense_archival_profile(
-            style,
-            layout_profile=str(eff_arch_layout) if eff_arch_layout is not None else None,
-            target_staves=int(raw_style["target_staves_per_page"]) if "target_staves_per_page" in raw_style and raw_style["target_staves_per_page"] is not None else None,
-            scanner_margin_frac=eff_scan_margin,
-            clean_paper=clean_paper,
-        )
     eff_ink_contrast = (
         ink_contrast_mode
         if ink_contrast_mode is not None
@@ -6056,6 +6076,9 @@ def render_score_handwritten(
         style = profile_resolver.apply_scan_ink_profile(style, bold=bold_arg)
         if clean_paper:
             style["scanner_margin_frac"] = 0.0
+    if _cal_restore and not clean_paper:
+        for _ck, _cv in _cal_restore.items():
+            style[_ck] = _cv
     eff_border_mode = scanner_border_mode if scanner_border_mode is not None else raw_style.get("scanner_border_mode")
     eff_bottom_blank = bottom_blank_staves if bottom_blank_staves is not None else raw_style.get("bottom_blank_staves_count")
     if eff_border_mode is not None or eff_bottom_blank is not None:
@@ -6456,6 +6479,7 @@ def render_score_handwritten(
         (s.system_index for s in systems if not s.is_blank_prerule and s.staves),
         None,
     )
+    resolved_time_symbols: Dict[Tuple[int, int], Optional[str]] = {}
 
     for sys_lay in systems:
         sys_gt_staves: List[Dict[str, Any]] = []
@@ -6561,28 +6585,31 @@ def render_score_handwritten(
                 )
             n_staff_lines = max(1, min(8, int(getattr(st_lay, "staff_lines", 5) or 5)))
             line_offsets = _staff_line_offsets(n_staff_lines)
-            part_obj_s = score.parts[st_lay.part_index]
-            any_staff_hidden_sys = any(
-                _mi_s < len(part_obj_s.measures) and bool(getattr(part_obj_s.measures[_mi_s], "staff_hidden", False))
-                for _mi_s in range(sys_lay.measure_start, sys_lay.measure_end)
-            )
-            if not any_staff_hidden_sys:
+            if sys_lay.is_blank_prerule or not (0 <= st_lay.part_index < len(score.parts)):
                 visible_x_spans = [(float(st_lay.x_left), float(st_lay.x_right))]
             else:
-                visible_x_spans = []
-                for _rm_s, _mi_s in enumerate(range(sys_lay.measure_start, sys_lay.measure_end)):
-                    _is_hid_s = (
-                        _mi_s < len(part_obj_s.measures)
-                        and bool(getattr(part_obj_s.measures[_mi_s], "staff_hidden", False))
-                    )
-                    if not _is_hid_s and _rm_s < len(sys_lay.bar_x_bounds):
-                        _bx0_s, _bx1_s = sys_lay.bar_x_bounds[_rm_s]
-                        if _rm_s == 0:
-                            _bx0_s = float(st_lay.x_left)
-                        if visible_x_spans and abs(visible_x_spans[-1][1] - _bx0_s) <= 2.0:
-                            visible_x_spans[-1] = (visible_x_spans[-1][0], float(_bx1_s))
-                        else:
-                            visible_x_spans.append((float(_bx0_s), float(_bx1_s)))
+                part_obj_s = score.parts[st_lay.part_index]
+                any_staff_hidden_sys = any(
+                    _mi_s < len(part_obj_s.measures) and bool(getattr(part_obj_s.measures[_mi_s], "staff_hidden", False))
+                    for _mi_s in range(sys_lay.measure_start, sys_lay.measure_end)
+                )
+                if not any_staff_hidden_sys:
+                    visible_x_spans = [(float(st_lay.x_left), float(st_lay.x_right))]
+                else:
+                    visible_x_spans = []
+                    for _rm_s, _mi_s in enumerate(range(sys_lay.measure_start, sys_lay.measure_end)):
+                        _is_hid_s = (
+                            _mi_s < len(part_obj_s.measures)
+                            and bool(getattr(part_obj_s.measures[_mi_s], "staff_hidden", False))
+                        )
+                        if not _is_hid_s and _rm_s < len(sys_lay.bar_x_bounds):
+                            _bx0_s, _bx1_s = sys_lay.bar_x_bounds[_rm_s]
+                            if _rm_s == 0:
+                                _bx0_s = float(st_lay.x_left)
+                            if visible_x_spans and abs(visible_x_spans[-1][1] - _bx0_s) <= 2.0:
+                                visible_x_spans[-1] = (visible_x_spans[-1][0], float(_bx1_s))
+                            else:
+                                visible_x_spans.append((float(_bx0_s), float(_bx1_s)))
 
             for _sx0, _sx1 in visible_x_spans:
                 if staff_contrast_info["staff_contrast_mode"] == "ghosted" and n_staff_lines == 5:
@@ -7298,23 +7325,28 @@ def render_score_handwritten(
 
                 # Time signature on measure 0 or on time change
                 if (m_idx == 0 or meas.time_change) and not omit_time_here and not is_staff_hidden_m:
+                    cur_ts_sym = resolved_time_symbols.get(
+                        (st_lay.part_index, m_idx),
+                        getattr(meas, "time_symbol", None),
+                    )
                     eff_ts_sym = expressive_glyphs.resolve_time_sig_symbol(
                         meas.time_sig[0],
                         meas.time_sig[1],
                         style,
-                        time_symbol=getattr(meas, "time_symbol", None),
+                        time_symbol=cur_ts_sym,
                     )
                     is_2digit_ts = (eff_ts_sym is None) and (int(meas.time_sig[0]) >= 10 or int(meas.time_sig[1]) >= 10)
                     eff_time_adv_sp = time_adv_sp + (0.40 if is_2digit_ts else 0.0)
                     tx = cursor_x + sp * (eff_time_adv_sp * 0.42 if is_2digit_ts else eff_time_adv_sp * 0.38)
-                    if eff_ts_sym is not None and getattr(meas, "time_symbol", None) is None:
-                        meas.time_symbol = eff_ts_sym
+                    if eff_ts_sym is not None and cur_ts_sym is None:
+                        resolved_time_symbols[(st_lay.part_index, m_idx)] = eff_ts_sym
                         # Propagate effective symbol to subsequent measures until next time change
-                        for fwd_m in part.measures[m_idx + 1:]:
+                        for fwd_offset, fwd_m in enumerate(part.measures[m_idx + 1:], start=1):
                             if fwd_m.time_change:
                                 break
-                            if getattr(fwd_m, "time_symbol", None) is None:
-                                fwd_m.time_symbol = eff_ts_sym
+                            fwd_key = (st_lay.part_index, m_idx + fwd_offset)
+                            if fwd_key not in resolved_time_symbols and getattr(fwd_m, "time_symbol", None) is None:
+                                resolved_time_symbols[fwd_key] = eff_ts_sym
                     _ts_num_only_p = float(np.clip(style.get("timesig_numerator_only_prob", 0.0) or 0.0, 0.0, 0.50))
                     _use_ts_num_only = (
                         eff_ts_sym is None
@@ -7394,7 +7426,12 @@ def render_score_handwritten(
                             vx0 = max(bx0 + sp * 0.15, min_post_hdr_x - sp * 0.30)
                         elif meas.left_barline == "repeat_left":
                             vx0 = max(bx0 + sp * 0.35, min_post_hdr_x - sp * 0.30)
-                        elif rel_m > 0 and str(bar_styles_sys[rel_m - 1] or "").lower() in ("repeat_right", "repeat-right", "repeat_both", "repeat-both", "double", "final"):
+                        elif (
+                            rel_m > 0
+                            and m_idx > 0
+                            and str(part.measures[m_idx - 1].barline or "").lower()
+                            in ("repeat_right", "repeat-right", "repeat_both", "repeat-both", "double", "final")
+                        ):
                             vx0 = bx0 + sp * 0.32
                         else:
                             vx0 = bx0 + sp * 0.15
@@ -7496,6 +7533,7 @@ def render_score_handwritten(
                     )
                     skyline.reserve(cursor_x, bx1 - sp * 0.4, _yc_mbr - sp * 2.4, _yc_mbr + sp * 2.2)
                     measure_beat_to_x[m_idx] = (lambda _b, x=0.5 * (cursor_x + bx1): x)
+                    _queue_measure_annotations(meas, m_idx, measure_beat_to_x[m_idx], bx0, fixed_x=0.5 * (cursor_x + bx1))
                 elif mrep_bars > 0:
                     # Measure-repeat shorthand ('%' / '//' / '4'): skip drawing notes & render repeat symbol
                     # once per multi-bar repeat block (on the center barline for 2-bar/4-bar repeats).
@@ -7670,22 +7708,36 @@ def render_score_handwritten(
                         ) & 0x7FFFFFFF
                         _mt_rng = np.random.default_rng(_mt_seed)
                         ev_xs = list(ev_xs)
-                        _n_ev_m = len(ev_xs)
-                        for _i_mt in range(_n_ev_m):
-                            _cur_x = float(ev_xs[_i_mt])
-                            _lo_x = (
-                                float(ev_xs[_i_mt - 1]) + max(0.90 * sp, 0.35 * (_cur_x - float(ev_xs[_i_mt - 1])))
-                                if _i_mt > 0
-                                else (float(cursor_x) + 0.35 * sp)
-                            )
-                            _hi_x = (
-                                float(ev_xs[_i_mt + 1]) - max(0.90 * sp, 0.35 * (float(ev_xs[_i_mt + 1]) - _cur_x))
-                                if _i_mt + 1 < _n_ev_m
-                                else (float(bx1) - 0.55 * sp)
-                            )
-                            if _lo_x < _hi_x:
-                                _cand_x = _cur_x + float(_mt_rng.uniform(-0.14, 0.14)) * sp
-                                ev_xs[_i_mt] = float(np.clip(_cand_x, _lo_x, _hi_x))
+                        _beat_groups_mt: Dict[int, List[int]] = {}
+                        for _i_mt, _ev_mt in enumerate(meas.events):
+                            if isinstance(_ev_mt, NoteEvent) and _ev_mt.is_grace:
+                                continue
+                            _bk_mt = int(round(float(getattr(_ev_mt, "beat_offset", 0.0)) * 96.0))
+                            _beat_groups_mt.setdefault(_bk_mt, []).append(_i_mt)
+                        _sorted_bks_mt = sorted(_beat_groups_mt.keys())
+                        if len(_sorted_bks_mt) >= 2:
+                            for _pos_mt, _bk_mt in enumerate(_sorted_bks_mt):
+                                _idxs_col = _beat_groups_mt[_bk_mt]
+                                _col_min_x = min(float(ev_xs[_ic]) for _ic in _idxs_col)
+                                _col_max_x = max(float(ev_xs[_ic]) for _ic in _idxs_col)
+                                if _pos_mt > 0:
+                                    _prev_max = max(
+                                        float(ev_xs[_ip]) for _ip in _beat_groups_mt[_sorted_bks_mt[_pos_mt - 1]]
+                                    )
+                                    _dx_lo = (_prev_max + max(0.90 * sp, 0.35 * (_col_min_x - _prev_max))) - _col_min_x
+                                else:
+                                    _dx_lo = (float(cursor_x) + 0.35 * sp) - _col_min_x
+                                if _pos_mt + 1 < len(_sorted_bks_mt):
+                                    _next_min = min(
+                                        float(ev_xs[_in]) for _in in _beat_groups_mt[_sorted_bks_mt[_pos_mt + 1]]
+                                    )
+                                    _dx_hi = (_next_min - max(0.90 * sp, 0.35 * (_next_min - _col_max_x))) - _col_max_x
+                                else:
+                                    _dx_hi = (float(bx1) - 0.55 * sp) - _col_max_x
+                                if _dx_lo < _dx_hi:
+                                    _dx_mt = float(np.clip(float(_mt_rng.uniform(-0.14, 0.14)) * sp, _dx_lo, _dx_hi))
+                                    for _ic in _idxs_col:
+                                        ev_xs[_ic] = float(ev_xs[_ic]) + _dx_mt
                     measure_beat_to_x[m_idx] = beat_to_x
 
                     # Mid-measure clef / key / time changes
@@ -7875,7 +7927,7 @@ def render_score_handwritten(
                                 _spatial_dx_dt.append((_dx_sp, _dt_sp))
                         _last_v_x[_v_sp] = (float(_ex_sp), _bt_sp)
 
-                    beam_groups: Dict[int, List[Tuple[float, float, float, int, str]]] = {}
+                    beam_groups: Dict[int, List[Tuple[float, float, float, int, str, float]]] = {}
                     beam_group_motor_gaps: Dict[int, List[float]] = {}
                     beam_group_rests: Dict[int, List[Tuple[float, float, str]]] = {}
                     tuplet_groups: Dict[int, List[Tuple[float, float, float, int, int, Optional[int], bool]]] = {}
@@ -8412,19 +8464,19 @@ def render_score_handwritten(
                                 )
 
                             if ev.dots > 0 and not ev.is_grace:
-                                dot_y = ny - (sp * 0.28 if st_step % 2 == 0 else 0.0)
-                                dot_base_x = max(ex, hx) + sp * 0.95
+                                dot_y = ny - (eff_sp * 0.28 if st_step % 2 == 0 else 0.0)
+                                dot_base_x = max(ex, hx) + eff_sp * 0.95
                                 dot_style_ev = ev_style
                                 if abs(ev_pressure - 1.0) > 1e-4:
                                     dot_style_ev = dict(ev_style)
                                     dot_style_ev["stroke_scale"] = float(ev_style.get("stroke_scale", 1.0)) * ev_pressure
                                 for d_i in range(ev.dots):
-                                    dx = dot_base_x + d_i * sp * 0.45
+                                    dx = dot_base_x + d_i * eff_sp * 0.45
                                     expressive_glyphs.draw_augmentation_dot_variant(
                                         canvas=canvas,
                                         cx=dx,
                                         cy=dot_y,
-                                        sp=sp,
+                                        sp=eff_sp,
                                         color_rgb=ev_ink_rgb,
                                         style=dot_style_ev,
                                         rng=np_rng,
@@ -8583,7 +8635,7 @@ def render_score_handwritten(
                                 )
                             elif eff_bg is not None:
                                 beam_groups.setdefault(eff_bg, []).append(
-                                    (stem_x, far_y, tip_y, stem_dir, ev.duration_kind)
+                                    (stem_x, far_y, tip_y, stem_dir, ev.duration_kind, float(eff_sp))
                                 )
                                 _ev_bm_gap = (
                                     float(motor_ev["beam_junction_gap_sp"]) * motor_coupling_strength
@@ -8637,7 +8689,7 @@ def render_score_handwritten(
                                         x=stem_x,
                                         y0=far_y,
                                         y1=tip_y,
-                                        sp=sp,
+                                        sp=eff_sp,
                                         flags=n_flags,
                                         stem_up=(stem_dir == 1),
                                         color_rgb=ev_ink_rgb,
@@ -8890,15 +8942,17 @@ def render_score_handwritten(
                         else:
                             grp_items = sorted(grp_items, key=lambda it: it[0])
                             grp_gaps = [0.0] * len(grp_items)
-                        if len(grp_items) == 1 or (grp_items[-1][0] - grp_items[0][0]) < sp * 0.25:
-                            for sx, fy, ty, sdir, dk in grp_items:
+                        bm_sp = float(min(it[5] for it in grp_items)) if len(grp_items[0]) >= 6 else sp
+                        if len(grp_items) == 1 or (grp_items[-1][0] - grp_items[0][0]) < bm_sp * 0.25:
+                            for sx, fy, ty, sdir, dk, *rest_sp in grp_items:
+                                it_sp = float(rest_sp[0]) if rest_sp else bm_sp
                                 n_flags = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}.get(dk, 1)
                                 glyph_variants.draw_stem_and_flag(
                                     canvas=canvas,
                                     x=sx,
                                     y0=fy,
                                     y1=ty,
-                                    sp=sp,
+                                    sp=it_sp,
                                     flags=n_flags,
                                     stem_up=(sdir == 1),
                                     color_rgb=ink_rgb,
@@ -8908,17 +8962,18 @@ def render_score_handwritten(
                                 )
                             continue
 
-                        x0, _, _, sdir, _ = grp_items[0]
+                        x0, _, _, sdir, _ = grp_items[0][:5]
                         x1 = grp_items[-1][0]
-                        dx_span = max(sp * 0.25, x1 - x0)
-                        geom = glyph_variants.compute_beam_geometry(grp_items, sp, style, rng=np_rng)
+                        dx_span = max(bm_sp * 0.25, x1 - x0)
+                        grp_items_5 = [it[:5] for it in grp_items]
+                        geom = glyph_variants.compute_beam_geometry(grp_items_5, bm_sp, style, rng=np_rng)
                         y0 = geom["y0"]
                         y1 = geom["y1"]
                         curve_sag_px = geom["curve_sag_px"]
                         bc_px = float(np.clip(style.get("beam_curve_px", 0.0) or 0.0, 0.0, 4.0))
-                        if bc_px > 1e-4 and abs(curve_sag_px) < 1e-3 and dx_span > 1.5 * sp:
+                        if bc_px > 1e-4 and abs(curve_sag_px) < 1e-3 and dx_span > 1.5 * bm_sp:
                             # Span-proportional bow: subtle on 2-note beams, organic on 3-6+ note beams
-                            span_sc = min(1.0, dx_span / max(1.0, 7.5 * sp))
+                            span_sc = min(1.0, dx_span / max(1.0, 7.5 * bm_sp))
                             sign_b = 1.0 if float(np_rng.random()) < 0.5 else -1.0
                             curve_sag_px = sign_b * bc_px * span_sc * float(np_rng.uniform(0.55, 1.15))
                         secondary_tilt_px = geom["secondary_tilt_px"]
@@ -8943,11 +8998,12 @@ def render_score_handwritten(
                             {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}.get(it[4], 1) for it in grp_items
                         ]
                         n_beams = max(beam_levels)
-                        beam_step = glyph_variants.get_beam_spacing_sp(style) * sp
+                        beam_step = glyph_variants.get_beam_spacing_sp(style) * bm_sp
                         use_french_beaming = glyph_variants.resolve_french_beaming(style)
                         sub_beam_thin = glyph_variants.resolve_sub_beam_thinning(style)
 
-                        for idx_st_g, (sx, fy, _, _, _) in enumerate(grp_items):
+                        for idx_st_g, (sx, fy, _, _, _, *rest_sp) in enumerate(grp_items):
+                            it_sp = float(rest_sp[0]) if rest_sp else bm_sp
                             t = float(np.clip((sx - x0) / dx_span, 0.0, 1.0))
                             by = _beam_y(t)
                             # M1 French beaming: interior stems stop at innermost sub-beam instead of crossing to primary beam
@@ -8956,13 +9012,13 @@ def render_score_handwritten(
                                 by = by + (inner_lv - 1) * beam_step * sdir
                             gap_sp_ev = grp_gaps[idx_st_g] if idx_st_g < len(grp_gaps) else 0.0
                             if gap_sp_ev > 1e-4:
-                                by = by + float(np.clip(gap_sp_ev, 0.0, 0.28)) * sp * sdir
+                                by = by + float(np.clip(gap_sp_ev, 0.0, 0.28)) * it_sp * sdir
                             glyph_variants.draw_stem_and_flag(
                                 canvas=canvas,
                                 x=sx,
                                 y0=fy,
                                 y1=by,
-                                sp=sp,
+                                sp=it_sp,
                                 flags=0,
                                 stem_up=(sdir == 1),
                                 color_rgb=ink_rgb,
@@ -8979,15 +9035,15 @@ def render_score_handwritten(
                                 if x0 < rx_st < x1 and float(np_rng.random()) < _stemlet_prob:
                                     t_rst = float(np.clip((rx_st - x0) / dx_span, 0.02, 0.98))
                                     by_rst = _beam_y(t_rst)
-                                    avail_rst = abs(ry_st - by_rst) - sp * 0.72
-                                    slen_rst = min(max(sp * 0.45, avail_rst), sp * float(np_rng.uniform(0.65, 1.05)))
-                                    if slen_rst >= sp * 0.35:
+                                    avail_rst = abs(ry_st - by_rst) - bm_sp * 0.72
+                                    slen_rst = min(max(bm_sp * 0.45, avail_rst), bm_sp * float(np_rng.uniform(0.65, 1.05)))
+                                    if slen_rst >= bm_sp * 0.35:
                                         glyph_variants.draw_stem_and_flag(
                                             canvas=canvas,
                                             x=rx_st,
                                             y0=by_rst + sdir * slen_rst,
                                             y1=by_rst,
-                                            sp=sp,
+                                            sp=bm_sp,
                                             flags=0,
                                             stem_up=(sdir == 1),
                                             color_rgb=ink_rgb,
@@ -9005,7 +9061,7 @@ def render_score_handwritten(
                             beam_draw_style["_motor_ev_idx"] = int(m_idx * 1000 + grp_ord)
                             beam_draw_style["_beam_level"] = 0
                         if n_beams >= 4:
-                            beam_step = min(beam_step, sp * 0.44)
+                            beam_step = min(beam_step, bm_sp * 0.44)
                             beam_draw_style["beam_thickness_scale"] = (
                                 float(beam_draw_style.get("beam_thickness_scale", 1.0)) * 0.72
                             )
@@ -9017,15 +9073,15 @@ def render_score_handwritten(
                                 float(style.get("beam_thickness_scale", 1.0)) * float(_bg_rng.uniform(0.90, 1.12)) * bm_pressure
                             )
                             if n_beams >= 2:
-                                beam_step = max(sp * 0.68, beam_step * float(_bg_rng.uniform(0.96, 1.16)))
+                                beam_step = max(bm_sp * 0.68, beam_step * float(_bg_rng.uniform(0.96, 1.16)))
                                 beam_draw_style["_multi_beam"] = True
                         elif n_beams >= 2:
-                            beam_step = max(beam_step, sp * 0.68)
+                            beam_step = max(beam_step, bm_sp * 0.68)
                             beam_draw_style["_multi_beam"] = True
                         splay_out = (grp_ord % 2 == 0)
                         for b_i in range(n_beams):
                             b_off = b_i * beam_step * sdir
-                            sub_dx = beam_dx * max(0.5, 1.0 - (b_i * beam_step) / max(1.5 * sp, abs(mean_dy)))
+                            sub_dx = beam_dx * max(0.5, 1.0 - (b_i * beam_step) / max(1.5 * bm_sp, abs(mean_dy)))
                             if b_i == 0:
                                 primary_jts = [
                                     float(np.clip((it[0] - x0) / dx_span, 0.02, 0.98))
@@ -9038,7 +9094,7 @@ def render_score_handwritten(
                                     y0=y0 + b_off,
                                     x1=x1 + beam_dx,
                                     y1=y1 + b_off,
-                                    sp=sp,
+                                    sp=bm_sp,
                                     color_rgb=bm_ink_rgb,
                                     style=beam_draw_style,
                                     rng=np_rng,
@@ -9053,10 +9109,10 @@ def render_score_handwritten(
                                     # sub-beams so tiny stubs don't create ink-splatter confetti.
                                     min_dx_g = min(
                                         (grp_items[k + 1][0] - grp_items[k][0] for k in range(len(grp_items) - 1)),
-                                        default=sp * 2.0,
+                                        default=bm_sp * 2.0,
                                     )
                                     all_req_dense = len(grp_items) >= 4 and all(lv >= req for lv in beam_levels)
-                                    if min_dx_g >= sp * 1.60 and not all_req_dense:
+                                    if min_dx_g >= bm_sp * 1.60 and not all_req_dense:
                                         for idx_g, lv in enumerate(beam_levels):
                                             if lv < req:
                                                 continue
@@ -9068,12 +9124,12 @@ def render_score_handwritten(
                                             else:
                                                 point_right = (idx_g % 2 == 0)
                                             if point_right and idx_g + 1 < len(grp_items):
-                                                local_dx = max(sp * 0.6, grp_items[idx_g + 1][0] - sx_i)
-                                                stub = min(sp * 0.92, local_dx * 0.45)
+                                                local_dx = max(bm_sp * 0.6, grp_items[idx_g + 1][0] - sx_i)
+                                                stub = min(bm_sp * 0.92, local_dx * 0.45)
                                                 bx_a, bx_b = sx_i, sx_i + stub
                                             else:
-                                                local_dx = max(sp * 0.6, sx_i - grp_items[max(0, idx_g - 1)][0])
-                                                stub = min(sp * 0.92, local_dx * 0.45)
+                                                local_dx = max(bm_sp * 0.6, sx_i - grp_items[max(0, idx_g - 1)][0])
+                                                stub = min(bm_sp * 0.92, local_dx * 0.45)
                                                 bx_a, bx_b = sx_i - stub, sx_i
                                             ta = (bx_a - x0) / dx_span
                                             tb = (bx_b - x0) / dx_span
@@ -9087,7 +9143,7 @@ def render_score_handwritten(
                                                 y0=_beam_y(ta) + b_off + tilt_a,
                                                 x1=bx_b + sub_dx,
                                                 y1=_beam_y(tb) + b_off + tilt_b,
-                                                sp=sp,
+                                                sp=bm_sp,
                                                 color_rgb=ink_rgb,
                                                 style=sub_beam_style,
                                                 rng=np_rng,
@@ -9105,7 +9161,7 @@ def render_score_handwritten(
                                         if run_start == run_end:
                                             # Partial stub beam pointing inward toward group center
                                             sx_i = grp_items[run_start][0]
-                                            stub_len = min(sp * 0.95, dx_span * 0.35)
+                                            stub_len = min(bm_sp * 0.95, dx_span * 0.35)
                                             if run_start == len(grp_items) - 1:
                                                 bx_a, bx_b = sx_i - stub_len, sx_i
                                             else:
@@ -9142,7 +9198,7 @@ def render_score_handwritten(
                                             y0=_beam_y(ta) + off_a,
                                             x1=bx_b + sub_dx,
                                             y1=_beam_y(tb) + off_b,
-                                            sp=sp,
+                                            sp=bm_sp,
                                             color_rgb=ink_rgb,
                                             style=sub_beam_style,
                                             rng=np_rng,
@@ -9151,11 +9207,11 @@ def render_score_handwritten(
                                         )
                                         run_start = None
 
-                        _bm_min_y = min(y0, y1, _beam_y(0.5)) - sp * 0.45
-                        _bm_max_y = max(y0, y1, _beam_y(0.5)) + sp * 0.45
-                        skyline.reserve(x0 + beam_dx - sp * 0.35, x1 + beam_dx + sp * 0.35, _bm_min_y, _bm_max_y)
+                        _bm_min_y = min(y0, y1, _beam_y(0.5)) - bm_sp * 0.45
+                        _bm_max_y = max(y0, y1, _beam_y(0.5)) + bm_sp * 0.45
+                        skyline.reserve(x0 + beam_dx - bm_sp * 0.35, x1 + beam_dx + bm_sp * 0.35, _bm_min_y, _bm_max_y)
                         if sdir == -1:
-                            staff_lowest_music_y = max(staff_lowest_music_y, _bm_max_y + sp * 0.70)
+                            staff_lowest_music_y = max(staff_lowest_music_y, _bm_max_y + bm_sp * 0.70)
 
                     # Draw Tuplet Brackets (with optional Wave C simile unmarked-tuplet omission after first 1-2 same-ratio tuplets)
                     for t_items in tuplet_groups.values():
@@ -9503,7 +9559,7 @@ def render_score_handwritten(
                     if b_h.endswith("-"):
                         w_core += sp * 0.45
                     if len(b_h.rstrip("-")) >= 2:
-                        w_core += sp * 0.14
+                        w_core += sp * (0.30 if e_h else 0.16)
                 if has_fr_in:
                     w_core = max(w_core, sp * 2.6)
                 return max(sp * 0.65 if inner_h_in.strip() == "/" else sp * 1.25, w_core)

@@ -18,6 +18,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import tempfile
 import unicodedata
 import uuid
@@ -487,19 +488,54 @@ def normalize_canonical_era(
     Returns one of: ``'<=18c'``, ``'19c'``, ``'20c_21c'``, ``'unknown'``.
     """
     st = style_dict or {}
-    if st.get("modern_preset"):
+    if st.get("modern_preset") or st.get("is_tablet_stylus"):
         return "20c_21c"
-    txt = str(raw_era or st.get("era") or "").strip().lower()
+    txt = str(raw_era or st.get("era") or st.get("subera") or st.get("era_bucket") or "").strip().lower()
+    if (not txt or txt == "unknown") and (st.get("subera") or st.get("era_bucket")):
+        txt = str(st.get("subera") or st.get("era_bucket") or "").strip().lower()
     if not txt or txt == "unknown":
         return "unknown"
     if txt in ("<=18c", "19c", "20c_21c"):
         return txt
-    if any(k in txt for k in ("20c", "21c", "modern", "jazz", "contemporary", "student", "film", "pop", "everyday", "vernacular", "studio")):
-        return "20c_21c"
-    if any(k in txt for k in ("19c", "romantic", "impressionist")):
+
+    kw_20c = (
+        "20c", "21c", "modern", "jazz", "contemporary", "student", "film",
+        "pop", "everyday", "vernacular", "studio", "mid_century", "avant_garde",
+        "hollywood", "broadway", "tango", "bebop", "hardbop", "hard_bop",
+        "blues", "funk", "folk_traditional",
+    )
+    kw_19c = ("19c", "19th", "romantic", "impressionist")
+    kw_le18c = ("18c", "18th", "17c", "17th", "16c", "16th", "baroque", "classical", "renaissance", "early", "medieval")
+
+    if txt == "archival":
+        ancestry_parts: List[str] = []
+        for field in ("subera", "era_bucket", "tags", "ancestry", "parent", "base_style", "pack", "name", "description", "paleography_notes"):
+            val = st.get(field)
+            if isinstance(val, (list, tuple, set)):
+                ancestry_parts.extend(str(x) for x in val)
+            elif val:
+                ancestry_parts.append(str(val))
+        blob = " ".join(ancestry_parts).lower()
+        if re.search(r"(?:19|20)[0-9]0s", blob) or any(k in blob for k in kw_20c + ("wild_extreme", "coffee_stain")):
+            return "20c_21c"
+        if any(k in blob for k in kw_19c):
+            return "19c"
+        if any(k in blob for k in kw_le18c):
+            return "<=18c"
         return "19c"
-    if any(k in txt for k in ("18c", "17c", "16c", "baroque", "classical", "renaissance", "early")):
+
+    if re.search(r"(?:19|20)[0-9]0s", txt) or any(k in txt for k in kw_20c):
+        return "20c_21c"
+    if any(k in txt for k in kw_19c):
+        return "19c"
+    if any(k in txt for k in kw_le18c):
         return "<=18c"
+    for fallback_field in ("subera", "era_bucket"):
+        fb_val = str(st.get(fallback_field) or "").strip().lower()
+        if fb_val and fb_val != txt:
+            res = normalize_canonical_era(fb_val, None)
+            if res != "unknown":
+                return res
     return "unknown"
 
 
@@ -683,8 +719,10 @@ def _compute_staff_bbox_xyxy(
     page_h: int,
     n_samples: int = 33,
 ) -> List[float]:
-    """Compute `[x0, y0, x1, y1]` enclosing the 5-line curved staff."""
+    """Compute `[x0, y0, x1, y1]` enclosing the curved 1..8-line staff."""
     sp = float(staff.get("sp", 16.0))
+    n_staff_lines = max(1, min(8, int(staff.get("staff_lines", 5) or 5)))
+    half_span_sp = 1.0 if n_staff_lines == 1 else 0.5 * float(n_staff_lines - 1)
     ctrl_pts = staff.get("ctrl_pts") or []
     x_left = float(staff.get("x_left", ctrl_pts[0][0] if ctrl_pts else 0.0))
     x_right = float(staff.get("x_right", ctrl_pts[-1][0] if ctrl_pts else float(page_w)))
@@ -708,8 +746,8 @@ def _compute_staff_bbox_xyxy(
 
     x0_c = _clamp(x0, 0.0, float(page_w))
     x1_c = _clamp(x1, 0.0, float(page_w))
-    y0_c = _clamp(y_min_c - 2.0 * sp, 0.0, float(page_h))
-    y1_c = _clamp(y_max_c + 2.0 * sp, 0.0, float(page_h))
+    y0_c = _clamp(y_min_c - half_span_sp * sp, 0.0, float(page_h))
+    y1_c = _clamp(y_max_c + half_span_sp * sp, 0.0, float(page_h))
     if x1_c <= x0_c:
         x1_c = min(float(page_w), x0_c + 1.0)
     if y1_c <= y0_c:

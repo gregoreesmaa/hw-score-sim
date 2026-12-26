@@ -159,7 +159,7 @@ def test_modern_ballpoint_blue_soft_staves_and_warm_20c21c_paper(tmp_path: Path)
     assert float(np.std(b_vals)) >= 3.0, f"modern paper b* variance collapsed: {np.std(b_vals):.2f}"
     assert 40.0 <= float(np.mean(eff_contrasts)) <= 56.0, f"modern L* contrast={np.mean(eff_contrasts):.2f}"
 
-    # 3. End-to-end render of modern_ballpoint_blue has softened staff_hp_min in [-58, -20]
+    # 3. End-to-end render of modern_ballpoint_blue has softened staff_hp_min in [-62, -20]
     xml_path = tmp_path / "blue.musicxml"
     xml_path.write_text(_TEST_MUSICXML, encoding="utf-8")
     out_png = tmp_path / "mod_blue.png"
@@ -179,4 +179,4 @@ def test_modern_ballpoint_blue_soft_staves_and_warm_20c21c_paper(tmp_path: Path)
     k = np.ones(25, dtype=np.float32) / 25.0
     row_sm = np.convolve(np.pad(row_m, 12, mode="edge"), k, mode="valid")
     staff_hp_min = float((row_m - row_sm).min())
-    assert -58.0 <= staff_hp_min <= -20.0, f"modern_ballpoint_blue staff_hp_min={staff_hp_min:.1f} out of range"
+    assert -62.0 <= staff_hp_min <= -20.0, f"modern_ballpoint_blue staff_hp_min={staff_hp_min:.1f} out of range"

@@ -2200,46 +2200,47 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                     notations = child.find("notations")
                     t_pos: Optional[str] = None
                     t_id: Optional[int] = None
-                    if notations is not None:
-                        tup_el = notations.find("tuplet")
-                        if tup_el is not None:
-                            ttype = (tup_el.attrib.get("type") or "").lower()
-                            if ttype == "start":
-                                t_id = tuplet_counter
-                                tuplet_counter += 1
-                                tuplet_active[(s, voice)] = (t_id, t_actual or 3, t_normal or 2, False)
-                                t_pos = "start"
-                            elif ttype == "stop":
-                                cur = tuplet_active.pop((s, voice), None)
-                                if cur is not None:
-                                    t_id, t_actual, t_normal, _ = cur
-                                t_pos = "stop"
-                    if t_id is None and (s, voice) in tuplet_active and tuplet_active[(s, voice)] is not None:
-                        cur_tid, ta, tn, is_imp = tuplet_active[(s, voice)]  # type: ignore[misc]
-                        if is_imp and (not t_actual or not t_normal or t_actual == t_normal or (t_actual, t_normal) != (ta, tn)):
-                            # Auto-close implicit <time-modification> tuplet when time-modification ends or changes
-                            tuplet_active.pop((s, voice), None)
-                            for prev_ev in reversed(events_by_staff[s]):
-                                if getattr(prev_ev, "tuplet_id", None) == cur_tid:
-                                    if getattr(prev_ev, "tuplet_pos", None) != "start":
-                                        prev_ev.tuplet_pos = "stop"
-                                    break
-                            if t_actual and t_normal and t_actual != t_normal:
-                                t_id = tuplet_counter
-                                tuplet_counter += 1
-                                tuplet_active[(s, voice)] = (t_id, t_actual, t_normal, True)
-                                t_pos = "start"
-                        else:
-                            t_id = cur_tid
-                            t_actual = t_actual or ta
-                            t_normal = t_normal or tn
-                            t_pos = "middle"
-                    elif t_id is None and t_actual and t_normal and t_actual != t_normal:
-                        # Implicit tuplet via time-modification only
-                        t_id = tuplet_counter
-                        tuplet_counter += 1
-                        tuplet_active[(s, voice)] = (t_id, t_actual, t_normal, True)
-                        t_pos = "start"
+                    if not (is_grace or is_chord):
+                        if notations is not None:
+                            tup_el = notations.find("tuplet")
+                            if tup_el is not None:
+                                ttype = (tup_el.attrib.get("type") or "").lower()
+                                if ttype == "start":
+                                    t_id = tuplet_counter
+                                    tuplet_counter += 1
+                                    tuplet_active[(s, voice)] = (t_id, t_actual or 3, t_normal or 2, False)
+                                    t_pos = "start"
+                                elif ttype == "stop":
+                                    cur = tuplet_active.pop((s, voice), None)
+                                    if cur is not None:
+                                        t_id, t_actual, t_normal, _ = cur
+                                    t_pos = "stop"
+                        if t_id is None and (s, voice) in tuplet_active and tuplet_active[(s, voice)] is not None:
+                            cur_tid, ta, tn, is_imp = tuplet_active[(s, voice)]  # type: ignore[misc]
+                            if is_imp and (not t_actual or not t_normal or t_actual == t_normal or (t_actual, t_normal) != (ta, tn)):
+                                # Auto-close implicit <time-modification> tuplet when time-modification ends or changes
+                                tuplet_active.pop((s, voice), None)
+                                for prev_ev in reversed(events_by_staff[s]):
+                                    if getattr(prev_ev, "tuplet_id", None) == cur_tid:
+                                        if getattr(prev_ev, "tuplet_pos", None) != "start":
+                                            prev_ev.tuplet_pos = "stop"
+                                        break
+                                if t_actual and t_normal and t_actual != t_normal:
+                                    t_id = tuplet_counter
+                                    tuplet_counter += 1
+                                    tuplet_active[(s, voice)] = (t_id, t_actual, t_normal, True)
+                                    t_pos = "start"
+                            else:
+                                t_id = cur_tid
+                                t_actual = t_actual or ta
+                                t_normal = t_normal or tn
+                                t_pos = "middle"
+                        elif t_id is None and t_actual and t_normal and t_actual != t_normal:
+                            # Implicit tuplet via time-modification only
+                            t_id = tuplet_counter
+                            tuplet_counter += 1
+                            tuplet_active[(s, voice)] = (t_id, t_actual, t_normal, True)
+                            t_pos = "start"
 
                     # Rest
                     rest_el = child.find("rest")
@@ -2884,7 +2885,33 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                 _apply_ottava_visual_transposition(staff_measures[s], staff_ottavas[s], staff_glissandos[s])
                 for md in staff_measures[s]:
                     resolve_polyphony_and_collisions(md)
-            staff_measures[s] = _collapse_multi_bar_rests(staff_measures[s])
+            staff_measures[s], old_to_new_idx = _collapse_multi_bar_rests(staff_measures[s])
+            if old_to_new_idx:
+                for sp_list in (
+                    staff_hairpins[s],
+                    staff_ottavas[s],
+                    staff_pedals[s],
+                    staff_tremolo_spans[s],
+                    staff_trill_lines[s],
+                    staff_glissandos[s],
+                ):
+                    for sp_obj in sp_list:
+                        sp_obj.start_measure = old_to_new_idx.get(sp_obj.start_measure, sp_obj.start_measure)
+                        sp_obj.end_measure = old_to_new_idx.get(sp_obj.end_measure, sp_obj.end_measure)
+                vb_remapped: Dict[int, VoltaBracket] = {}
+                for md in staff_measures[s]:
+                    vb = md.volta
+                    if vb is not None:
+                        vb_id = id(vb)
+                        if vb_id not in vb_remapped:
+                            vb_remapped[vb_id] = VoltaBracket(
+                                text=vb.text,
+                                start_measure=old_to_new_idx.get(vb.start_measure, vb.start_measure),
+                                end_measure=old_to_new_idx.get(vb.end_measure, vb.end_measure),
+                                closed_right=vb.closed_right,
+                                number=vb.number,
+                            )
+                        md.volta = vb_remapped[vb_id]
             if staff_has_unpitched.get(s, False):
                 for md in staff_measures[s]:
                     if md.clef == "G-2":
@@ -2926,20 +2953,24 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
     )
 
 
-def _collapse_multi_bar_rests(measures: List[MeasureData]) -> List[MeasureData]:
+def _collapse_multi_bar_rests(measures: List[MeasureData]) -> Tuple[List[MeasureData], Dict[int, int]]:
     """Collapse ``N - 1`` trailing whole-rest measures after a ``<multiple-rest>N</multiple-rest>`` bar.
 
     Preserves tempo markings, rehearsal marks, and terminal/double/repeat barlines from
-    the collapsed trailing bars onto the multi-bar rest measure.
+    the collapsed trailing bars onto the multi-bar rest measure, and returns an
+    ``old_to_new_idx`` mapping for remapping measure-indexed spanners.
     """
     if not measures:
-        return measures
+        return measures, {}
     collapsed: List[MeasureData] = []
+    old_to_new_idx: Dict[int, int] = {}
     i = 0
     n = len(measures)
     while i < n:
         md = measures[i]
+        new_idx = len(collapsed)
         collapsed.append(md)
+        old_to_new_idx[i] = new_idx
         mr_n = int(getattr(md, "multi_bar_rest", 0) or 0)
         if mr_n > 1:
             to_skip = mr_n - 1
@@ -2969,12 +3000,13 @@ def _collapse_multi_bar_rests(measures: List[MeasureData]) -> List[MeasureData]:
                             md.rehearsals.append(r)
                 if nxt.barline and nxt.barline != "single":
                     md.barline = nxt.barline
+                old_to_new_idx[j] = new_idx
                 j += 1
                 to_skip -= 1
             i = j
         else:
             i += 1
-    return collapsed
+    return collapsed, old_to_new_idx
 
 
 def _resolve_mxl_rootfile(zf: zipfile.ZipFile) -> Optional[str]:
@@ -3604,6 +3636,9 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
 
                         elif stype == "Volta":
                             if has_next and not has_prev:
+                                if open_volta is not None and m_idx > open_volta.start_measure:
+                                    open_volta.end_measure = m_idx - 1
+                                    open_volta.closed_right = False
                                 v_el = child.find("Volta")
                                 v_txt = _strip_xml_tags(
                                     (v_el.findtext("beginText") if v_el is not None else None) or "1."
@@ -3621,7 +3656,13 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                                 )
                                 volta_for_m = open_volta
                             elif has_prev and not has_next and open_volta is not None:
-                                open_volta.end_measure = max(open_volta.start_measure, m_idx - 1)
+                                if beat_cursor > 1e-4:
+                                    open_volta.end_measure = m_idx
+                                    volta_for_m = open_volta
+                                else:
+                                    open_volta.end_measure = max(open_volta.start_measure, m_idx - 1)
+                                    if volta_for_m is open_volta and m_idx > open_volta.start_measure:
+                                        volta_for_m = None
                                 open_volta = None
 
                     elif tag == "Rest":
@@ -3630,6 +3671,8 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                         dots = int(child.findtext("dots") or "0")
                         is_mr = raw_dur.strip().lower() == "measure"
                         dur_kind = "whole" if is_mr else _normalize_duration_kind(raw_dur)
+                        small_el_r = child.find("small")
+                        is_cue_r = small_el_r is not None and (small_el_r.text or "").strip().lower() not in ("0", "false", "no")
 
                         t_id: Optional[int] = None
                         t_act: Optional[int] = None
@@ -3657,6 +3700,7 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                             tuplet_actual=t_act,
                             tuplet_normal=t_norm,
                             tuplet_pos=t_pos,
+                            is_cue=is_cue_r,
                         )
                         events.append(ev_r)
                         beat_cursor += (
@@ -3668,6 +3712,8 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                         raw_dur = child.findtext("durationType") or "quarter"
                         dots = int(child.findtext("dots") or "0")
                         dur_kind = _normalize_duration_kind(raw_dur)
+                        small_el_c = child.find("small")
+                        is_cue_c = small_el_c is not None and (small_el_c.text or "").strip().lower() not in ("0", "false", "no")
 
                         is_acciaccatura = child.find("acciaccatura") is not None
                         is_appoggiatura = child.find("appoggiatura") is not None
@@ -3743,6 +3789,9 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                         note_tuples: List[Tuple[int, Optional[str], bool, bool, bool, Tuple[str, int, int], Optional[str]]] = []
                         chord_unpitched = False
                         for note_el in child.findall("Note"):
+                            note_small_el = note_el.find("small")
+                            if note_small_el is not None and (note_small_el.text or "").strip().lower() not in ("0", "false", "no"):
+                                is_cue_c = True
                             p_txt = note_el.findtext("pitch")
                             t_txt = note_el.findtext("tpc")
                             if p_txt is None:
@@ -3815,6 +3864,7 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                                 pitches_info=[nt[5] for nt in note_tuples],
                                 noteheads=[nt[6] for nt in note_tuples],
                                 unpitched=chord_unpitched,
+                                is_cue=is_cue_c,
                                 sticking=chord_sticking,
                                 lyric_syllabics=lyric_syllabics_c,
                             )
@@ -3850,6 +3900,14 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
             )
             resolve_polyphony_and_collisions(md)
             measures_out.append(md)
+
+        if open_volta is not None:
+            open_volta.end_measure = open_volta.start_measure
+            open_volta.closed_right = False
+            for mi_v in range(open_volta.start_measure + 1, len(measures_out)):
+                if measures_out[mi_v].volta is open_volta:
+                    measures_out[mi_v].volta = None
+            open_volta = None
 
         if open_pedal is not None and measures_out:
             okind, sm, sb, oline, osign, opl, otext = open_pedal

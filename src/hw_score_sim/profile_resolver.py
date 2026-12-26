@@ -382,7 +382,12 @@ def apply_historical_era_profile(
         ],
         dtype=np.float64,
     )
-    ink = np.asarray(out.get("ink_rgb", target_gall), dtype=np.float64)
+    def _out_float(key: str, default: float) -> float:
+        val = out.get(key)
+        return float(default if val is None else val)
+
+    ink_raw = out.get("ink_rgb")
+    ink = np.asarray(target_gall if ink_raw is None else ink_raw, dtype=np.float64)
     # Pull any bright/blue/red/neutral-black modern ink toward authentic warm iron-gall/sepia
     if float(np.max(ink) - np.min(ink)) > 0.16 or ink[2] > ink[0] + 0.02 or float(np.mean(ink)) > 0.24:
         ink = 0.25 * ink + 0.75 * target_gall
@@ -395,15 +400,15 @@ def apply_historical_era_profile(
         ink = ink * (0.16 / max(ink_lum, 1e-4))
     ink = np.clip(ink, 0.10, 0.32)
     out["ink_rgb"] = tuple(round(float(c), 4) for c in ink)
-    out["stroke_opacity"] = round(float(np.clip(max(float(out.get("stroke_opacity", 0.92)), 0.92), 0.92, 0.94)), 4)
+    out["stroke_opacity"] = round(float(np.clip(max(_out_float("stroke_opacity", 0.92), 0.92), 0.92, 0.94)), 4)
 
     rastrum_warm = np.array([0.56, 0.47, 0.37], dtype=np.float64)
     staff_ink = np.clip(0.25 * ink + 0.75 * rastrum_warm, 0.38, 0.64)
     out["staff_ink_rgb"] = tuple(round(float(c), 4) for c in staff_ink)
 
-    out["ink_var"] = float(np.clip(max(float(out.get("ink_var", 0.22)), 0.18), 0.18, 0.34))
-    out["ink_pooling"] = float(np.clip(max(float(out.get("ink_pooling", 0.26)), 0.20), 0.20, 0.42))
-    out["ink_feather"] = float(np.clip(max(float(out.get("ink_feather", 0.16)), 0.12), 0.12, 0.28))
+    out["ink_var"] = float(np.clip(max(_out_float("ink_var", 0.22), 0.18), 0.18, 0.34))
+    out["ink_pooling"] = float(np.clip(max(_out_float("ink_pooling", 0.26), 0.20), 0.20, 0.42))
+    out["ink_feather"] = float(np.clip(max(_out_float("ink_feather", 0.16), 0.12), 0.12, 0.28))
     if "nib_anisotropy" not in out or out["nib_anisotropy"] is None:
         out["nib_anisotropy"] = round(float(0.38 + 0.42 * _u01("he_aniso", name, era)), 4)
     if "edge_crispness" not in out or out["edge_crispness"] is None:
@@ -414,8 +419,8 @@ def apply_historical_era_profile(
         out["rastrum_curve_var"] = round(float(0.06 + 0.16 * _u01("he_rcurv", name, era)), 4)
 
     # 3. In-bar cross-outs / ink corrections, inline struck-out bars & colla parte (18c-19c archival)
-    out["scratch_out_prob"] = float(np.clip(max(float(out.get("scratch_out_prob", 0.0)), 0.03), 0.0, 0.06))
-    out["in_bar_crossout_prob"] = float(np.clip(max(float(out.get("in_bar_crossout_prob", 0.0)), 0.03), 0.0, 0.06))
+    out["scratch_out_prob"] = float(np.clip(max(_out_float("scratch_out_prob", 0.0), 0.03), 0.0, 0.06))
+    out["in_bar_crossout_prob"] = float(np.clip(max(_out_float("in_bar_crossout_prob", 0.0), 0.03), 0.0, 0.06))
     cur_inline = float(out.get("inline_bar_crossout_prob", 0.0) or 0.0)
     if cur_inline > 0.0:
         out["inline_bar_crossout_prob"] = round(float(np.clip(cur_inline, 0.0, 0.06)), 4)
@@ -505,11 +510,15 @@ def apply_sepia_archival_profile(
     out["sepia_mode"] = norm_mode
     out["sepia_paper_chroma"] = round(float(r_p - b_p), 4)
 
+    def _out_float(key: str, default: float) -> float:
+        val = out.get(key)
+        return float(default if val is None else val)
+
     if not clean_paper:
         out["paper_type"] = "aged_rag" if target_chroma >= 0.14 else "cream_manuscript"
-        out["paper_grain"] = float(np.clip(max(float(out.get("paper_grain", 0.08)), 0.06), 0.05, 0.13))
-        out["paper_mottle"] = float(np.clip(max(float(out.get("paper_mottle", 0.11)), 0.08), 0.06, 0.18))
-        out["iron_gall_corrosion_prob"] = min(0.08, max(float(out.get("iron_gall_corrosion_prob", 0.0)), 0.06))
+        out["paper_grain"] = float(np.clip(max(_out_float("paper_grain", 0.08), 0.06), 0.05, 0.13))
+        out["paper_mottle"] = float(np.clip(max(_out_float("paper_mottle", 0.11), 0.08), 0.06, 0.18))
+        out["iron_gall_corrosion_prob"] = min(0.08, max(_out_float("iron_gall_corrosion_prob", 0.0), 0.06))
     if str(out.get("paper_binding_mode") or "none").strip().lower() in ("three_hole_punch", "wire_spiral_left", "wire_spiral_top", "two_hole_euro"):
         out["paper_binding_mode"] = "none"
     out.setdefault("l3_script_style", "cursive_kurrent")
@@ -536,9 +545,9 @@ def apply_sepia_archival_profile(
         ink_g = float(0.13 + 0.065 * u_ink)
         ink_b = float(0.095 + 0.045 * u_ink)
         out["ink_rgb"] = (round(ink_r, 4), round(ink_g, 4), round(ink_b, 4))
-        out["stroke_opacity"] = round(float(np.clip(out.get("stroke_opacity", 0.87), 0.83, 0.91)), 4)
-        out["stroke_scale"] = round(float(max(float(out.get("stroke_scale") or 0.98), 0.98)), 4)
-        out["ink_dropout"] = round(float(min(float(out.get("ink_dropout") or 0.06), 0.08)), 4)
+        out["stroke_opacity"] = round(float(np.clip(_out_float("stroke_opacity", 0.87), 0.83, 0.91)), 4)
+        out["stroke_scale"] = round(float(max(_out_float("stroke_scale", 0.98), 0.98)), 4)
+        out["ink_dropout"] = round(float(min(_out_float("ink_dropout", 0.06), 0.08)), 4)
         staff_r = float(np.clip(0.32 * ink_r + 0.68 * 0.54, 0.38, 0.58))
         staff_g = float(np.clip(0.32 * ink_g + 0.68 * 0.45, 0.32, 0.50))
         staff_b = float(np.clip(0.32 * ink_b + 0.68 * 0.35, 0.25, 0.42))
@@ -2594,6 +2603,7 @@ def resolve_page_and_expressive_profile(
         and not clean_paper
         and not dense_archival
         and archival_layout is None
+        and st.get("scan_ink_profile") is None
     ):
         # Round 6: Organic hand-ruled rastrum micro-wobble + richer isotropic rag contrast (breaks horizontal
         # staff-mask FFT periodicity in bg_fft_hv_aniso) + crisp nib edge acutance (edge_acutance_95_50 & michelson).
@@ -2857,9 +2867,9 @@ def resolve_page_and_expressive_profile(
     # (e.g. Schubert D.810) actively render unmarked simile triplets when not explicitly set.
     if st.get("simile_unmarked_tuplet_prob") is None and resolved.get("simile_unmarked_tuplet_prob") is None:
         _era_tuplet = str(resolved.get("era") or classify_era(st) or "").lower()
-        if any(k in _era_tuplet for k in ("18c", "19c", "baroque", "classical", "romantic")):
+        if any(k in _era_tuplet for k in ("18c", "19c", "baroque", "classical", "romantic", "impressionist")):
             resolved["simile_unmarked_tuplet_prob"] = 0.30
-        elif "20c" in _era_tuplet:
+        elif any(k in _era_tuplet for k in ("20c", "21c", "modern", "modernist", "mid_century", "contemporary")):
             resolved["simile_unmarked_tuplet_prob"] = 0.15
         else:
             resolved["simile_unmarked_tuplet_prob"] = 0.05

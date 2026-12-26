@@ -22,6 +22,7 @@ import math
 import os
 import struct
 import sys
+import threading
 import unicodedata
 from collections import OrderedDict
 from pathlib import Path
@@ -170,6 +171,7 @@ _JAZZ_FONT_INDEX_CACHE: Dict[Tuple[bool, str, str], Dict[str, str]] = {}
 _HANDWRITING_REGISTRY_CACHE: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
 _PIL_FONT_CACHE_MAX: int = 512
 _PIL_FONT_CACHE: OrderedDict[Tuple[str, int, int], ImageFont.FreeTypeFont] = OrderedDict()
+_PIL_FONT_CACHE_LOCK = threading.Lock()
 _HAS_RAQM: Optional[bool] = None
 
 DEFAULT_OFL_MUSIC_FONTS_ENV: str = "HW_SCORE_SIM_OFL_FONTS_DIR"
@@ -203,7 +205,7 @@ _OPEN_FONT_NAME_HINTS: Tuple[str, ...] = (
     "bravura", "gootville", "gutenberg1939", "leipzig", "eugene", "notomusic",
     "shantellsans", "playpensans", "architectsdaughter", "permanentmarker",
     "herrvonmuellerhoff", "fondamento", "tangerine", "shortstack",
-    "noto", "dejavu", "liberation", "free", "edwin", "libertinus", "urw", "z003",
+    "noto", "dejavu", "liberation", "freesans", "freeserif", "freemono", "edwin", "libertinus", "urw", "z003",
     "amiri", "nanum", "ipa", "takao", "wqy", "droid", "unbatang",
 )
 
@@ -213,7 +215,9 @@ def is_strict_open_fonts(strict_open_fonts: Optional[bool] = None) -> bool:
     if strict_open_fonts is not None:
         return bool(strict_open_fonts)
     val = os.environ.get("HWSIM_STRICT_OPEN_FONTS", "").strip().lower()
-    return val in ("1", "true", "yes", "on")
+    if val in ("0", "false", "no", "off"):
+        return False
+    return True
 
 
 def _bundled_open_font_dirs() -> List[Path]:
@@ -293,6 +297,14 @@ def _jazz_open_font_dirs() -> List[Path]:
     return dirs
 
 
+_PROPRIETARY_FONT_PATH_SEGMENTS: Tuple[str, ...] = (
+    "/windows/fonts/",
+    "/microsoft/windows/fonts/",
+    "/system/library/fonts/",
+    "/library/fonts/",
+)
+
+
 def is_open_font_path(font_path: str | Path) -> bool:
     """Return True iff ``font_path`` is a bundled SIL OFL font or recognized open-license font."""
     p = Path(font_path)
@@ -300,12 +312,12 @@ def is_open_font_path(font_path: str | Path) -> bool:
     if low_name in _PROPRIETARY_OS_FONT_NAMES:
         return False
     norm = str(p).replace("\\", "/").lower()
-    if "/windows/fonts/" in norm or "/system/library/fonts/" in norm or "/library/fonts/" in norm:
+    if any(seg in norm for seg in _PROPRIETARY_FONT_PATH_SEGMENTS):
         return False
     try:
         resolved = p.resolve()
         res_norm = str(resolved).replace("\\", "/").lower()
-        if "/windows/fonts/" in res_norm or "/system/library/fonts/" in res_norm or "/library/fonts/" in res_norm:
+        if any(seg in res_norm for seg in _PROPRIETARY_FONT_PATH_SEGMENTS):
             return False
         for open_dir in _bundled_open_font_dirs():
             if resolved.is_relative_to(open_dir.resolve()):
@@ -952,19 +964,25 @@ def resolve_jazz_font_for_text(
 def _load_pil_font(font_path: str, font_index: int, px_size: int) -> Optional[ImageFont.FreeTypeFont]:
     eff_px = max(6, int(px_size))
     key = (font_path, int(font_index), eff_px)
-    cached = _PIL_FONT_CACHE.get(key)
-    if cached is not None:
-        _PIL_FONT_CACHE.move_to_end(key)
-        return cached
+    with _PIL_FONT_CACHE_LOCK:
+        cached = _PIL_FONT_CACHE.get(key)
+        if cached is not None:
+            _PIL_FONT_CACHE.move_to_end(key)
+            return cached
     try:
         font = ImageFont.truetype(font_path, size=eff_px, index=int(font_index))
+    except Exception:
+        return None
+    with _PIL_FONT_CACHE_LOCK:
+        existing = _PIL_FONT_CACHE.get(key)
+        if existing is not None:
+            _PIL_FONT_CACHE.move_to_end(key)
+            return existing
         _PIL_FONT_CACHE[key] = font
         _PIL_FONT_CACHE.move_to_end(key)
         while len(_PIL_FONT_CACHE) > _PIL_FONT_CACHE_MAX:
             _PIL_FONT_CACHE.popitem(last=False)
         return font
-    except Exception:
-        return None
 
 
 def font_covers_text(
@@ -1422,7 +1440,7 @@ def resolve_handwriting_font(
     tier: str = "auto",
     role: str = "prose",
     seed: int = 0,
-    strict_open_fonts: Optional[bool] = True,
+    strict_open_fonts: Optional[bool] = None,
 ) -> Optional[Dict[str, Any]]:
     """Deterministically resolve a handwriting font + per-glyph fallback map for ``text``.
 
@@ -2166,7 +2184,7 @@ def render_handwritten_word_mask(
     slant_deg: float = 0.0,
     bold: bool = False,
     fallback_font_path: Optional[Union[str, Path, Dict[str, Optional[str]]]] = None,
-    strict_open_fonts: Optional[bool] = True,
+    strict_open_fonts: Optional[bool] = None,
 ) -> Tuple[np.ndarray, float, Tuple[float, float, float, float]]:
     """Render handwritten text into a tight float32 ink mask with realistic handwriting physics.
 

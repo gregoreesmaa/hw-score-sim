@@ -1,12 +1,12 @@
-"""30 historical & vernacular handwritten musical pause (rest & fermata) archetypes.
+"""35 historical & vernacular handwritten musical pause (rest & fermata) archetypes.
 
-Standalone module providing 30 brand-new, visually unmistakable pause variations
+Standalone module providing 35 (19 + 8 + 8) brand-new, visually unmistakable pause variations
 with zero overlap against the legacy 10 ``REST_ARCHETYPES`` in ``styles.py`` /
 ``glyph_variants.py``:
 
-- ``NEW_QUARTER_REST_ARCHETYPES`` (18 quarter-rest archetypes)
-- ``FLAGGED_REST_ARCHETYPES`` (6 eighth / 16th / 32nd rest archetypes)
-- ``BAR_REST_ARCHETYPES`` (6 whole / half / multi-bar rest & fermata archetypes)
+- ``NEW_QUARTER_REST_ARCHETYPES`` (19 quarter-rest archetypes)
+- ``FLAGGED_REST_ARCHETYPES`` (8 eighth / 16th / 32nd rest archetypes)
+- ``BAR_REST_ARCHETYPES`` (8 whole / half / multi-bar rest & fermata archetypes)
 
 Every glyph instance is procedurally simulated fresh from Bezier / Catmull-Rom /
 polyline nib strokes with per-instance motor jitter — zero glyph caching or
@@ -30,7 +30,7 @@ from .stroke_engine import (
 
 
 # ---------------------------------------------------------------------------
-# Public Registries (18 + 6 + 6 = 30 brand-new pause archetypes)
+# Public Registries (19 + 8 + 8 = 35 brand-new pause archetypes)
 # ---------------------------------------------------------------------------
 
 NEW_QUARTER_REST_ARCHETYPES: Tuple[str, ...] = (
@@ -82,7 +82,7 @@ ALL_NEW_PAUSE_ARCHETYPES: Tuple[str, ...] = (
 )
 
 PAUSE_ARCHETYPE_DESCRIPTIONS: Dict[str, str] = {
-    # 18 quarter rests
+    # 19 quarter rests
     "baroque_reversed_r": "17th/18th-c. Bach/Handel reversed-r / gamma quarter rest",
     "beethoven_violent_zig": "Sharp slashing downward Z with heavy ink-blot tail",
     "chopin_gossamer_3": "Delicate tiny spider-leg cursive 3",
@@ -230,7 +230,7 @@ def _local_style(style: dict, **overrides: float) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# 1. 18 Brand-New Quarter-Rest Archetypes
+# 1. 19 Brand-New Quarter-Rest Archetypes
 # ---------------------------------------------------------------------------
 
 
@@ -1262,7 +1262,7 @@ def draw_pause_variant(
     rng: np.random.Generator,
     archetype: Optional[str] = None,
 ) -> str:
-    """Draw one of the 30 brand-new handwritten pause/rest variations onto ``canvas``.
+    """Draw one of the 35 (19 + 8 + 8) brand-new handwritten pause/rest variations onto ``canvas``.
 
     Args:
         canvas: Target ``StrokeCanvas``.

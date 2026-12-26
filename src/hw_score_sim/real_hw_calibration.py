@@ -69,67 +69,30 @@ CALIBRATED_STYLE_KEYS: Tuple[str, ...] = (
 
 def normalize_calibration_era(raw_era: Any, year: Any = None) -> str:
     """Normalize arbitrary era or year metadata to ``{'<=18c', '19c', '20c_21c', 'all', 'unknown'}``."""
+    from .ml_export import normalize_canonical_era
+
     if raw_era is not None:
         s = str(raw_era).strip().lower().replace("-", "_").replace(" ", "_")
         if s == "all":
             return "all"
-        if s in (
-            "<=18c",
-            "le_18c",
-            "le18c",
-            "18c",
-            "17c",
-            "16c",
-            "15c",
-            "baroque",
-            "classical",
-            "renaissance",
-            "historical_le18c",
-        ):
+        if re.search(r"(^|_)15c($|_)", s) or s in ("15c", "le_18c", "le18c", "historical_le18c"):
             return "<=18c"
-        if s in (
-            "19c",
-            "romantic",
-            "early_romantic",
-            "late_romantic",
-            "late_romantic_impressionist",
-            "impressionist",
-            "classical_romantic",
-            "historical_19c",
-        ):
-            return "19c"
-        if s in (
-            "20c_21c",
-            "20c",
-            "21c",
-            "modern",
-            "modern_classic",
-            "modernist",
-            "mid_century",
-            "contemporary",
-            "modern_20c_21c",
-            "early_20c_1900_1959",
-            "contemporary_1960_2026",
-        ):
-            return "20c_21c"
-        if re.search(r"(^|_)(15|16|17|18)c($|_)", s):
-            return "<=18c"
-        if re.search(r"(^|_)19c($|_)", s):
-            return "19c"
-        if re.search(r"(^|_)(20|21)c($|_)", s):
-            return "20c_21c"
+        canon = normalize_canonical_era(s)
+        if canon != "unknown":
+            return canon
 
-    if year is not None:
-        try:
-            y = int(str(year).strip()[:4])
+    for candidate in (year, raw_era):
+        if candidate is None:
+            continue
+        m = re.search(r"\b(1[0-9]{3}|20[0-9]{2}|2100)\b", str(candidate))
+        if m:
+            y = int(m.group(1))
             if 1000 <= y <= 1800:
                 return "<=18c"
             if 1801 <= y <= 1900:
                 return "19c"
             if 1901 <= y <= 2100:
                 return "20c_21c"
-        except (TypeError, ValueError):
-            pass
 
     return "unknown"
 
@@ -339,13 +302,13 @@ def sample_calibrated_style_overrides(
         prgb = color_stats.get("paper_rgb")
         if isinstance(prgb, dict) and isinstance(prgb.get("mean"), (list, tuple)) and len(prgb["mean"]) >= 3:
             p_mu = np.asarray(prgb["mean"][:3], dtype=np.float64)
-            p_sd = np.asarray(prgb.get("std", [0.02, 0.02, 0.02])[:3], dtype=np.float64)
+            p_sd = np.asarray((prgb.get("std") or [0.02, 0.02, 0.02])[:3], dtype=np.float64)
             p_sample = np.clip(local_rng.normal(p_mu, np.maximum(p_sd, 0.01)), 0.55, 0.99)
             overrides["paper_rgb"] = tuple(round(float(c), 4) for c in p_sample)
         irgb = color_stats.get("ink_rgb")
         if isinstance(irgb, dict) and isinstance(irgb.get("mean"), (list, tuple)) and len(irgb["mean"]) >= 3:
             i_mu = np.asarray(irgb["mean"][:3], dtype=np.float64)
-            i_sd = np.asarray(irgb.get("std", [0.02, 0.02, 0.02])[:3], dtype=np.float64)
+            i_sd = np.asarray((irgb.get("std") or [0.02, 0.02, 0.02])[:3], dtype=np.float64)
             i_sample = np.clip(local_rng.normal(i_mu, np.maximum(i_sd, 0.01)), 0.02, 0.55)
             overrides["ink_rgb"] = tuple(round(float(c), 4) for c in i_sample)
 

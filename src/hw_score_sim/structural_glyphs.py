@@ -18,7 +18,7 @@ from __future__ import annotations
 from functools import lru_cache
 import hashlib
 import math
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
