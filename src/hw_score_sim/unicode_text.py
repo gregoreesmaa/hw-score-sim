@@ -539,16 +539,23 @@ def get_jazz_font_file_index(*, strict_open_fonts: Optional[bool] = None) -> Dic
     return idx
 
 
+# Unicase/all-caps fonts whose lowercase 'b' is visually indistinguishable from 'B' (unsafe for chord symbols like Bb7, Eb, B7b9).
+_UNICASE_CHORD_EXCLUDED_FONTS: FrozenSet[str] = frozenset({
+    "amaticsc-regular.ttf",
+    "goldenage.otf",
+    "permanentmarker-regular.ttf",
+})
+
 JAZZ_CHORD_FONT_CANDIDATES: Tuple[str, ...] = (
     "petalumascript.otf",
     "musejazztext.otf",
-    "goldenage.otf",
-    "permanentmarker-regular.ttf",
     "architectsdaughter-regular.ttf",
     "playpensans[wght].ttf",
     "shantellsans[bnce,infm,spac,wght].ttf",
     "shantellsans-italic[bnce,infm,spac,wght].ttf",
     "shortstack-regular.ttf",
+    "kalam-regular.ttf",
+    "patrickhand-regular.ttf",
 )
 
 _JAZZ_BUNDLED_FALLBACKS: Tuple[str, ...] = (
@@ -892,10 +899,11 @@ def resolve_jazz_font_for_text(
 ) -> Optional[Tuple[str, int]]:
     """Resolve an OFL-1.1/Apache-2.0 jazz or handwritten font covering all chars in ``text``.
 
-    Prioritizes external/discovered jazz fonts (``PetalumaScript``, ``MuseJazzText``,
-    ``GoldenAge``, ``PermanentMarker``, ``ArchitectsDaughter``, ``PlaypenSans``,
-    ``ShantellSans``, ``ShortStack``) when available, and gracefully falls back to
-    bundled ``fonts_ofl/`` handwriting fonts when absent.
+    Prioritizes true-case external/discovered jazz fonts (``PetalumaScript``, ``MuseJazzText``,
+    ``ArchitectsDaughter``, ``PlaypenSans``, ``ShantellSans``, ``ShortStack``, ``Kalam``,
+    ``PatrickHand``) when available, and gracefully falls back to bundled ``fonts_ofl/``
+    handwriting fonts when absent. Unicase/all-caps fonts are avoided so lowercase
+    flat ``b`` and ``maj`` remain visually distinct from uppercase root letters.
     """
     req_cps = sorted({ord(c) for c in text if not c.isspace()})
     if not req_cps:
@@ -1056,7 +1064,7 @@ _KNOWN_HANDWRITING_FONT_META: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]]
     "patrickhand-regular.ttf": (("legible", "jazz_copyist"), ("prose", "lyric", "tempo", "expression", "chord")),
     "indieflower-regular.ttf": (("legible",), ("prose", "lyric", "expression")),
     "neucha-regular.ttf": (("legible",), ("prose", "lyric", "tempo", "title")),
-    "amaticsc-regular.ttf": (("legible", "jazz_copyist"), ("title", "chord", "tempo", "prose")),
+    "amaticsc-regular.ttf": (("legible", "jazz_copyist"), ("title", "tempo", "prose")),
     "caveat-regular.ttf": (("cursive", "historical_cursive"), ("prose", "lyric", "tempo", "expression")),
     "dancingscript-regular.ttf": (("cursive", "historical_cursive"), ("prose", "lyric", "tempo", "title")),
     "marckscript-regular.ttf": (("cursive", "historical_cursive"), ("prose", "lyric", "expression")),
@@ -1066,7 +1074,7 @@ _KNOWN_HANDWRITING_FONT_META: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]]
     "shortstack-regular.ttf": (("legible", "jazz_copyist"), ("prose", "chord", "lyric")),
     "shantellsans[bnce,infm,spac,wght].ttf": (("legible", "cursive", "jazz_copyist"), ("prose", "lyric", "chord")),
     "shantellsans-italic[bnce,infm,spac,wght].ttf": (("cursive", "jazz_copyist"), ("prose", "expression", "tempo")),
-    "permanentmarker-regular.ttf": (("scrawled", "jazz_copyist"), ("title", "chord", "prose")),
+    "permanentmarker-regular.ttf": (("scrawled", "jazz_copyist"), ("title", "tempo", "prose")),
     "fondamento-regular.ttf": (("historical_cursive", "legible"), ("title", "tempo", "prose")),
     "fondamento-italic.ttf": (("historical_cursive", "cursive"), ("expression", "tempo", "prose")),
     "herrvonmuellerhoff-regular.ttf": (("scrawled", "historical_cursive"), ("prose", "expression", "lyric")),
@@ -1074,7 +1082,7 @@ _KNOWN_HANDWRITING_FONT_META: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]]
     "tangerine-bold.ttf": (("cursive", "historical_cursive"), ("title", "tempo", "prose")),
     "petalumascript.otf": (("jazz_copyist", "legible"), ("chord", "tempo", "prose")),
     "musejazztext.otf": (("jazz_copyist", "legible"), ("chord", "tempo", "prose")),
-    "goldenage.otf": (("jazz_copyist", "legible"), ("chord", "tempo", "prose")),
+    "goldenage.otf": (("jazz_copyist", "legible"), ("title", "tempo", "prose")),
 }
 
 _TIER_NAME_HINTS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
@@ -1435,6 +1443,11 @@ def resolve_handwriting_font(
     candidates = list_handwriting_fonts(tier=effective_tier, strict_open_fonts=strict)
     if not candidates:
         candidates = list_handwriting_fonts(tier=None, strict_open_fonts=strict)
+    if role_norm == "chord" and candidates:
+        # Exclude unicase/all-caps fonts so root/extension 'b' never renders as uppercase 'B'
+        non_unicase = [c for c in candidates if c.get("basename") not in _UNICASE_CHORD_EXCLUDED_FONTS]
+        if non_unicase:
+            candidates = non_unicase
     if not candidates:
         return None
 

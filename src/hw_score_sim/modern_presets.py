@@ -322,6 +322,8 @@ MODERN_PRESETS: Dict[str, Dict[str, Any]] = {
         "measure_number_style": "boxed",
         "l3_script_style": "all_caps_copyist",
         "chord_font_style": "jazz",
+        "chord_shorthand_dialect": "realbook_minus",
+        "chord_superscript_prob": 0.80,
     },
     "modern_rehearsal_annotated": {
         **_MODERN_STATIONERY_BASE,
@@ -493,6 +495,8 @@ JAZZ_LEADSHEET_PRESET: Dict[str, Any] = {
     "volta_open_right_prob": 0.85,
     "l3_script_style": "jazz_copyist",
     "chord_font_style": "jazz",
+    "chord_shorthand_dialect": "realbook_minus",
+    "chord_superscript_prob": 0.85,
     "use_scorestroke_vectors": True,
     "scorestroke_blend": 0.35,
 }
@@ -629,6 +633,10 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         out["notehead_archetype"] = str(rng.choice(["slash", "slash", "heavy_wedge", "oval", "compact"]))
         out["l3_script_style"] = "all_caps_copyist"
         out["chord_font_style"] = "jazz"
+        out["chord_shorthand_dialect"] = str(
+            rng.choice(["realbook_minus", "realbook_minus", "realbook_symbol", "berklee_jazz", "studio_compact", "standard"])
+        )
+        out["chord_superscript_prob"] = round(float(rng.uniform(0.65, 0.92)), 3)
         out["volta_archetype"] = str(
             rng.choice(["classic_open_right", "angled_hook_jazz", "slanted_roof_hurried", "classic_open_right"])
         )

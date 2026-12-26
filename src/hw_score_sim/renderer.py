@@ -2544,8 +2544,34 @@ def _draw_volta_bracket(
     )
 
 
-# Compact vector stroke glyphs (normalized x in [0, 0.7], y in [-0.7, 0.4], baseline at 0)
+# Compact vector stroke glyphs (normalized x in [0, 0.7], y in [-0.95, 0.4], baseline at 0)
 _STROKE_FONT: Dict[str, List[List[Tuple[float, float]]]] = {
+    "A": [[(0.06, 0.02), (0.30, -0.92), (0.56, 0.02)], [(0.14, -0.36), (0.48, -0.36)]],
+    "B": [[(0.10, -0.92), (0.08, 0.02)], [(0.10, -0.92), (0.44, -0.88), (0.48, -0.60), (0.10, -0.46), (0.48, -0.36), (0.50, -0.06), (0.08, 0.02)]],
+    "C": [[(0.54, -0.78), (0.38, -0.94), (0.16, -0.86), (0.06, -0.48), (0.16, -0.08), (0.38, 0.02), (0.56, -0.10)]],
+    "D": [[(0.10, -0.92), (0.08, 0.02)], [(0.10, -0.92), (0.38, -0.88), (0.54, -0.66), (0.54, -0.26), (0.38, -0.02), (0.08, 0.02)]],
+    "E": [[(0.10, -0.92), (0.08, 0.02)], [(0.10, -0.92), (0.52, -0.92)], [(0.10, -0.48), (0.44, -0.48)], [(0.08, 0.02), (0.52, 0.02)]],
+    "F": [[(0.10, -0.92), (0.08, 0.02)], [(0.10, -0.92), (0.52, -0.92)], [(0.10, -0.48), (0.44, -0.48)]],
+    "G": [[(0.52, -0.78), (0.36, -0.94), (0.14, -0.84), (0.06, -0.46), (0.16, -0.06), (0.38, 0.02), (0.54, -0.12), (0.54, -0.44), (0.32, -0.44)]],
+    "H": [[(0.10, -0.92), (0.08, 0.02)], [(0.52, -0.92), (0.50, 0.02)], [(0.09, -0.48), (0.51, -0.48)]],
+    "I": [[(0.30, -0.92), (0.28, 0.02)], [(0.14, -0.92), (0.46, -0.92)], [(0.12, 0.02), (0.46, 0.02)]],
+    "J": [[(0.46, -0.92), (0.44, -0.16), (0.34, 0.00), (0.18, 0.02), (0.08, -0.14)]],
+    "K": [[(0.10, -0.92), (0.08, 0.02)], [(0.52, -0.92), (0.10, -0.44), (0.54, 0.02)]],
+    "L": [[(0.12, -0.92), (0.10, 0.02), (0.52, 0.00)]],
+    "M": [[(0.06, 0.02), (0.08, -0.92), (0.32, -0.36), (0.56, -0.92), (0.58, 0.02)]],
+    "N": [[(0.08, 0.02), (0.10, -0.92), (0.52, 0.02), (0.54, -0.92)]],
+    "O": [[(0.30, -0.94), (0.12, -0.82), (0.06, -0.46), (0.14, -0.08), (0.30, 0.02), (0.48, -0.08), (0.54, -0.46), (0.48, -0.82), (0.30, -0.94)]],
+    "P": [[(0.10, -0.92), (0.08, 0.02)], [(0.10, -0.92), (0.42, -0.88), (0.50, -0.70), (0.44, -0.50), (0.10, -0.46)]],
+    "Q": [[(0.30, -0.94), (0.12, -0.82), (0.06, -0.46), (0.14, -0.08), (0.30, 0.02), (0.48, -0.08), (0.54, -0.46), (0.48, -0.82), (0.30, -0.94)], [(0.34, -0.22), (0.58, 0.08)]],
+    "R": [[(0.10, -0.92), (0.08, 0.02)], [(0.10, -0.92), (0.42, -0.88), (0.50, -0.70), (0.44, -0.50), (0.10, -0.46), (0.54, 0.02)]],
+    "S": [[(0.50, -0.82), (0.34, -0.94), (0.14, -0.84), (0.12, -0.62), (0.48, -0.32), (0.46, -0.08), (0.28, 0.02), (0.08, -0.08)]],
+    "T": [[(0.06, -0.92), (0.54, -0.92)], [(0.30, -0.92), (0.28, 0.02)]],
+    "U": [[(0.08, -0.92), (0.10, -0.20), (0.20, -0.02), (0.38, 0.00), (0.50, -0.18), (0.52, -0.92)]],
+    "V": [[(0.06, -0.92), (0.30, 0.02), (0.54, -0.92)]],
+    "W": [[(0.04, -0.92), (0.18, 0.02), (0.34, -0.52), (0.48, 0.02), (0.62, -0.92)]],
+    "X": [[(0.08, -0.92), (0.52, 0.02)], [(0.52, -0.92), (0.08, 0.02)]],
+    "Y": [[(0.08, -0.92), (0.30, -0.44), (0.52, -0.92)], [(0.30, -0.44), (0.28, 0.02)]],
+    "Z": [[(0.08, -0.92), (0.52, -0.92), (0.08, 0.02), (0.54, 0.02)]],
     "a": [[(0.50, -0.30), (0.20, -0.38), (0.05, -0.15), (0.20, 0.02), (0.50, -0.15)], [(0.52, -0.35), (0.50, 0.02)]],
     "b": [[(0.10, -0.78), (0.08, 0.02)], [(0.09, -0.28), (0.42, -0.36), (0.52, -0.14), (0.36, 0.02), (0.08, -0.02)]],
     "c": [[(0.50, -0.30), (0.22, -0.38), (0.06, -0.16), (0.22, 0.02), (0.52, -0.04)]],
@@ -2584,7 +2610,7 @@ _STROKE_FONT: Dict[str, List[List[Tuple[float, float]]]] = {
     "9": [[(0.46, -0.48), (0.24, -0.72), (0.10, -0.48), (0.46, -0.42), (0.34, 0.02)]],
     ".": [[(0.18, -0.02), (0.22, 0.02)]],
     ",": [[(0.22, -0.02), (0.14, 0.14)]],
-    "-": [[(0.08, -0.20), (0.44, -0.20)]],
+    "-": [[(0.06, -0.34), (0.50, -0.34)]],
     "=": [[(0.06, -0.32), (0.48, -0.32)], [(0.06, -0.14), (0.48, -0.14)]],
     "'": [[(0.22, -0.72), (0.18, -0.52)]],
     "!": [[(0.24, -0.72), (0.24, -0.18)], [(0.24, -0.02), (0.25, 0.02)]],
@@ -2658,9 +2684,14 @@ def _resolve_stroke_glyph(ch: str) -> Tuple[Optional[List[List[Tuple[float, floa
         return None, low, False
     base_ch = base_chars[0]
     base_key = base_ch.lower()
-    base_strokes = _STROKE_FONT.get(base_ch) or _STROKE_FONT.get(base_key)
+    if base_ch in _STROKE_FONT:
+        base_strokes = _STROKE_FONT[base_ch]
+        resolved_key = base_ch
+    else:
+        base_strokes = _STROKE_FONT.get(base_key)
+        resolved_key = base_key
     if base_strokes is None:
-        return None, base_key, False
+        return None, resolved_key, False
     is_upper = base_ch.isupper()
     has_above_mark = any(m in _DIACRITIC_STROKES and m != "\u0327" for m in marks)
     # Omit dot on lowercase 'i'/'j' when an above-letter diacritic is present
@@ -2671,7 +2702,7 @@ def _resolve_stroke_glyph(ch: str) -> Tuple[Optional[List[List[Tuple[float, floa
             y_shift = -0.14 if (is_upper and m != "\u0327") else 0.0
             for mst in m_strokes:
                 strokes.append([(px, py + y_shift) for px, py in mst])
-    return strokes, base_key, is_upper
+    return strokes, resolved_key, is_upper
 
 
 def _resolve_l3_script_style(style: Dict[str, Any]) -> str:
@@ -3021,6 +3052,7 @@ def _draw_handwritten_text(
     measure_idx: Optional[int] = None,
     part_index: Optional[int] = None,
     verse: Optional[int] = None,
+    allow_word_dy: bool = True,
 ) -> float:
     """Render handwritten text in matching active pen ink, slant, baseline drift, and cursive/handwritten physics."""
     if not text:
@@ -3145,7 +3177,7 @@ def _draw_handwritten_text(
 
             tok_draw = tok.upper() if (script_mode in ("all_caps_copyist", "jazz_copyist") and not eff_preserve_case) else tok
             # Subtle per-word baseline drift (±0.10-0.18 * sp) on words; tiny jitter on single symbols
-            if len(tok_draw) >= 2:
+            if allow_word_dy and len(tok_draw) >= 2:
                 drift_mag = float(np_rng.uniform(0.10, 0.18)) * ref_sp
                 word_dy = drift_mag if float(np_rng.random()) < 0.5 else -drift_mag
             else:
@@ -3250,12 +3282,13 @@ def _draw_handwritten_text(
                     cursor += size_px * 0.35 * adv_mult
                     prev_end = None
                     continue
-                scale_y = 1.32 if (is_upper and key.isalpha()) else 1.0
-                scale_x = 1.15 if (is_upper and key.isalpha()) else 1.0
+                used_lowercase_fallback = is_upper and not key.isupper()
+                scale_y = 1.32 if (used_lowercase_fallback and key.isalpha()) else 1.0
+                scale_x = 1.15 if (used_lowercase_fallback and key.isalpha()) else 1.0
                 if script_mode == "cursive_kurrent" and key.isalpha():
                     scale_y *= 1.08
                     scale_x *= 0.92
-                adv = size_px * (0.72 if key in ("m", "w") else 0.58) * scale_x * adv_mult
+                adv = size_px * (0.72 if key.lower() in ("m", "w") else 0.58) * scale_x * adv_mult
                 ch_dy = float(np_rng.normal(0.0, size_px * 0.02)) if len(norm_tok) >= 2 else 0.0
                 first_pt: Optional[Tuple[float, float]] = None
                 last_pt: Optional[Tuple[float, float]] = None
@@ -3532,40 +3565,47 @@ def _format_chord_shorthand_dialect(text: str, dialect: str) -> str:
     d = str(dialect or "standard").strip().lower()
     if d == "standard" or not text:
         return text
+    # Normalize Unicode minus/en-dash in chord quality before splitting
+    norm_text = text.replace("\u2212", "-").replace("\u2013", "-")
     # Split optional slash-bass (e.g. "Dm7/G" -> ("Dm7", "/G"))
-    slash_idx = text.find("/")
-    main = text[:slash_idx] if slash_idx >= 0 else text
-    bass = text[slash_idx:] if slash_idx >= 0 else ""
+    slash_idx = norm_text.find("/")
+    main = norm_text[:slash_idx] if slash_idx >= 0 else norm_text
+    bass = norm_text[slash_idx:] if slash_idx >= 0 else ""
+    if bass and not re.match(r"^/[A-Ga-g][#b♯♭♮]{0,2}$", bass):
+        main = norm_text
+        bass = ""
     m_root = re.match(r"^([A-Ga-g][#b♯♭]?)(.*)$", main)
     if not m_root:
         return text
     root, qual = m_root.group(1), m_root.group(2)
     if not qual:
-        return text
+        return f"{root}{bass}"
 
     if d == "realbook_symbol":
+        qual = re.sub(r"^(?:m7b5|min7b5|mi7b5|-7b5|m7\(b5\)|-7\(b5\))", "ø7", qual)
+        qual = re.sub(r"^(?:min|mi|m(?!aj))(?=\d|$|[^a-z]|add)", "-", qual)
         qual = re.sub(r"^(?:maj|Maj|MAJ|M)(?=\d|$)", "Δ", qual)
-        qual = re.sub(r"^(?:m7b5|min7b5|-7b5|m7\(b5\))", "ø7", qual)
+        qual = re.sub(r"^-(?:Maj|MAJ|maj|M)(?=\d|$)", "-Δ", qual)
         qual = re.sub(r"^(?:dim|o)(?=\d|$)", "°", qual)
-        qual = re.sub(r"^(?:min|m)(?=\d|$|[^a-z])", "-", qual)
         qual = re.sub(r"^aug(?=\d|$)", "+", qual)
     elif d == "realbook_minus":
         # Real Book 6th Ed. convention: A-7, E-, F#-7b5, Gmaj7, B7b9
-        qual = re.sub(r"^(?:m7b5|min7b5|m7\(b5\)|-7\(b5\)|ø7|Ø7|ø|Ø)", "-7b5", qual)
-        qual = re.sub(r"^(?:Maj|MAJ|M)(?=\d)", "maj", qual)
+        qual = re.sub(r"^(?:m7b5|min7b5|mi7b5|m7\(b5\)|-7\(b5\)|ø7|Ø7|ø|Ø)", "-7b5", qual)
+        qual = re.sub(r"^(?:Maj|MAJ|M)(?=\d|$)", "maj", qual)
         qual = re.sub(r"^(?:Δ|∆)(?=\d|$)", "maj", qual)
-        qual = re.sub(r"^(?:min|m)(?=\d|$|[^a-z])", "-", qual)
+        qual = re.sub(r"^(?:min|mi|m(?!aj))(?=\d|$|[^a-z]|add)", "-", qual)
+        qual = re.sub(r"^-(?:Maj|MAJ|M)(?=\d|$)", "-maj", qual)
         qual = re.sub(r"^o(?=\d|$)", "dim", qual)
         qual = re.sub(r"^aug(?=\d|$)", "+", qual)
     elif d == "berklee_jazz":
-        qual = re.sub(r"^(?:m7b5|min7b5)", "-7(b5)", qual)
-        qual = re.sub(r"^(?:min|m)(?=\d|$|[^a-z])", "-", qual)
+        qual = re.sub(r"^(?:m7b5|min7b5|mi7b5)", "-7(b5)", qual)
+        qual = re.sub(r"^(?:min|mi|m(?!aj))(?=\d|$|[^a-z]|add)", "-", qual)
         qual = re.sub(r"^(?:maj|M)(?=\d)", "Maj", qual)
         qual = re.sub(r"^dim(?=\d|$)", "o", qual)
         qual = re.sub(r"^aug(?=\d|$)", "+", qual)
     elif d == "studio_compact":
         qual = re.sub(r"^(?:maj|Maj|MAJ)(?=\d|$)", "M", qual)
-        qual = re.sub(r"^min(?=\d|$)", "m", qual)
+        qual = re.sub(r"^(?:min|mi)(?=\d|$)", "m", qual)
         qual = re.sub(r"^dim(?=\d|$)", "o", qual)
         qual = re.sub(r"^aug(?=\d|$)", "+", qual)
         qual = re.sub(r"^sus4$", "sus", qual)
@@ -3583,21 +3623,65 @@ def _split_chord_superscript(disp_text: str) -> Tuple[str, str, str]:
         ``"B7b9"`` -> ``("B", "7b9", "")``
         ``"E-7/G"`` -> ``("E-", "7", "/G")``
     """
-    slash_idx = disp_text.find("/")
-    main = disp_text[:slash_idx] if slash_idx >= 0 else disp_text
-    bass = disp_text[slash_idx:] if slash_idx >= 0 else ""
+    norm = disp_text.replace("\u2212", "-").replace("\u2013", "-")
+    slash_idx = norm.find("/")
+    main = norm[:slash_idx] if slash_idx >= 0 else norm
+    bass = norm[slash_idx:] if slash_idx >= 0 else ""
     # Preserve `6/9` as part of main superscript if slash isn't a bass note
     if bass and not re.match(r"^/[A-Ga-g][#b♯♭♮]{0,2}$", bass):
-        main = disp_text
+        main = norm
         bass = ""
     m = re.match(
-        r"^([A-Ga-g][#b♯♭]?(?:-|m(?!aj)|min|°|ø|Ø|\+)?)((?:\d|maj|Maj|MAJ|M\d|add|sus|dim|aug|alt|Δ|∆|no|\().*)$",
+        r"^([A-Ga-g][#b♯♭]?(?:-|m(?!aj)|min|mi|°|ø|Ø|\+)?)((?:\d|maj|Maj|MAJ|M\d|add|sus|dim|aug|alt|Δ|∆|no|\().*)$",
         main,
     )
     if not m:
-        return disp_text, "", ""
+        return main, "", bass
     base, ext = m.group(1), m.group(2)
     return base, ext, bass
+
+
+def _draw_realbook_minus_bar(
+    canvas: Any,
+    stroke_mod: Any,
+    x_start: float,
+    y_center: float,
+    width_px: float,
+    line_w: float,
+    ink_rgb: Any,
+    style: Dict[str, Any],
+    np_rng: np.random.Generator,
+    sub_boxes: Optional[List[Dict[str, Any]]] = None,
+) -> float:
+    """Draw a crisp, mid-height horizontal Real Book minor minus stroke (never a low tiny hyphen)."""
+    x0 = float(x_start)
+    x1 = x0 + float(width_px)
+    xm = 0.5 * (x0 + x1)
+    dy_tilt = float(np_rng.uniform(-0.04, 0.04)) * width_px
+    dy_bow = float(np_rng.uniform(-0.03, 0.03)) * width_px
+    pts = np.array(
+        [
+            [x0, y_center - 0.5 * dy_tilt],
+            [xm, y_center + dy_bow],
+            [x1, y_center + 0.5 * dy_tilt],
+        ],
+        dtype=np.float64,
+    )
+    stroke_mod.draw_calligraphic_polyline(canvas, pts, ink_rgb, float(line_w), style, kind="text")
+    pad_hw = 0.5 * float(line_w)
+    if sub_boxes is not None:
+        sub_boxes.append(
+            {
+                "x0": round(float(pts[:, 0].min() - pad_hw), 2),
+                "y0": round(float(pts[:, 1].min() - pad_hw), 2),
+                "x1": round(float(pts[:, 0].max() + pad_hw), 2),
+                "y1": round(float(pts[:, 1].max() + pad_hw), 2),
+                "class_name": "chord_symbol",
+                "orientation_deg": 0.0,
+                "text": "-",
+            }
+        )
+    return x1
 
 
 def _draw_harmony_symbol(
@@ -3615,7 +3699,7 @@ def _draw_harmony_symbol(
     measure_idx: Optional[int] = None,
     part_index: Optional[int] = None,
 ) -> float:
-    """Render a handwritten chord symbol (<harm>) above the staff, preserving musical case."""
+    """Render a handwritten chord symbol (<harm>) above/below the staff with Real Book typography."""
     if not text:
         return x
     dialect = str(style.get("chord_shorthand_dialect") or "standard").strip().lower()
@@ -3624,44 +3708,118 @@ def _draw_harmony_symbol(
     ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
     m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
     if ac_clef > 1e-4:
-        y_baseline = y_baseline + float(np_rng.uniform(-0.08, 0.08)) * sp * ac_clef
+        y_baseline = y_baseline + float(np_rng.uniform(-0.06, 0.06)) * sp * ac_clef
     elif m_jit > 1e-4:
-        y_baseline = y_baseline + float(np_rng.uniform(-0.05, 0.05)) * sp
+        y_baseline = y_baseline + float(np_rng.uniform(-0.04, 0.04)) * sp
     y_baseline = max(sp * 1.35, y_baseline)
 
+    script_mode_c = _resolve_l3_script_style(style)
+    is_jazz_chord = (
+        script_mode_c == "jazz_copyist"
+        or str(style.get("chord_font_style") or "").strip().lower() == "jazz"
+    )
+    base_sz = sp * (1.22 if is_jazz_chord else 1.12)
+    chord_style = dict(style)
+    chord_style["stroke_opacity"] = max(
+        float(style.get("stroke_opacity", style.get("opacity", 0.90))),
+        0.86 if is_jazz_chord else 0.82,
+    )
+
     sup_prob = float(np.clip(style.get("chord_superscript_prob", 0.0) or 0.0, 0.0, 1.0))
-    if sup_prob > 0.0 and float(np_rng.random()) < sup_prob:
-        base, ext, bass = _split_chord_superscript(disp_text)
-        if ext:
-            sub_boxes: Optional[List[Dict[str, Any]]] = [] if prose_boxes is not None else None
-            cur_x = _draw_handwritten_text(
+    use_sup = sup_prob > 0.0 and float(np_rng.random()) < sup_prob
+    base, ext, bass = _split_chord_superscript(disp_text)
+    has_minus_qual = base.endswith("-")
+
+    if has_minus_qual or (use_sup and ext):
+        root_part = base[:-1] if has_minus_qual else base
+        sub_boxes: List[Dict[str, Any]] = []
+        cur_x = _draw_handwritten_text(
+            canvas,
+            stroke_mod,
+            root_part,
+            x - sp * 0.25,
+            y_baseline,
+            base_sz,
+            ink_rgb,
+            chord_style,
+            np_rng,
+            italic=False,
+            bold=True,
+            preserve_case=True,
+            sp=sp,
+            prose_boxes=sub_boxes,
+            prose_class="chord_symbol",
+            allow_word_dy=False,
+        )
+        last_ink_x1 = sub_boxes[-1]["x1"] if sub_boxes else cur_x
+        root_y0 = sub_boxes[-1]["y0"] if sub_boxes else (y_baseline - base_sz * 0.78)
+        root_cap_h = max(base_sz * 0.68, y_baseline - float(root_y0))
+
+        if has_minus_qual:
+            m_x0 = max(cur_x - sp * 0.02, float(last_ink_x1) + sp * float(np_rng.uniform(0.08, 0.14)))
+            m_w = sp * float(np_rng.uniform(0.46, 0.60))
+            m_frac = float(np_rng.uniform(0.50, 0.62)) if ext else float(np_rng.uniform(0.44, 0.54))
+            m_y = y_baseline - root_cap_h * m_frac
+            m_lw = max(1.4, base_sz * float(np_rng.uniform(0.115, 0.150)))
+            cur_x = _draw_realbook_minus_bar(
                 canvas,
                 stroke_mod,
-                base,
-                x - sp * 0.25,
-                y_baseline,
-                sp * 1.08,
+                m_x0,
+                m_y,
+                m_w,
+                m_lw,
                 ink_rgb,
-                style,
+                chord_style,
                 np_rng,
-                italic=False,
-                bold=True,
-                preserve_case=True,
-                sp=sp,
-                prose_boxes=sub_boxes,
-                prose_class="chord_symbol",
+                sub_boxes=sub_boxes,
             )
-            sup_dy = sp * float(np_rng.uniform(0.32, 0.44))
-            sup_sz = sp * float(np_rng.uniform(0.70, 0.80))
+            last_ink_x1 = sub_boxes[-1]["x1"]
+
+        if ext:
+            ext_x = max(cur_x + sp * 0.01, float(last_ink_x1) + sp * float(np_rng.uniform(0.05, 0.11)))
+            if use_sup:
+                if ext.lower().startswith("maj") or ext.startswith(("Δ", "∆")):
+                    sup_sz = base_sz * float(np_rng.uniform(0.66, 0.74))
+                    sup_dy = root_cap_h * float(np_rng.uniform(0.28, 0.40))
+                else:
+                    sup_sz = base_sz * float(np_rng.uniform(0.68, 0.76))
+                    sup_dy = root_cap_h * float(np_rng.uniform(0.42, 0.54))
+                ext_y = max(sp * 0.95, y_baseline - sup_dy)
+            else:
+                sup_sz = base_sz * 0.94
+                ext_y = y_baseline
             cur_x = _draw_handwritten_text(
                 canvas,
                 stroke_mod,
                 ext,
-                cur_x - sp * 0.06,
-                max(sp * 1.0, y_baseline - sup_dy),
+                ext_x,
+                ext_y,
                 sup_sz,
                 ink_rgb,
-                style,
+                chord_style,
+                np_rng,
+                italic=False,
+                bold=not bool(chord_style.get("use_stroke_font_only", False)),
+                preserve_case=True,
+                sp=sp,
+                prose_boxes=sub_boxes,
+                prose_class="chord_symbol",
+                allow_word_dy=False,
+            )
+            if sub_boxes:
+                last_ink_x1 = sub_boxes[-1]["x1"]
+
+        if bass:
+            bass_x = max(cur_x + sp * 0.01, float(last_ink_x1) + sp * float(np_rng.uniform(0.04, 0.09)))
+            cur_x = _draw_handwritten_text(
+                canvas,
+                stroke_mod,
+                bass,
+                bass_x,
+                y_baseline,
+                base_sz * 0.94,
+                ink_rgb,
+                chord_style,
                 np_rng,
                 italic=False,
                 bold=True,
@@ -3669,43 +3827,27 @@ def _draw_harmony_symbol(
                 sp=sp,
                 prose_boxes=sub_boxes,
                 prose_class="chord_symbol",
+                allow_word_dy=False,
             )
-            if bass:
-                cur_x = _draw_handwritten_text(
-                    canvas,
-                    stroke_mod,
-                    bass,
-                    cur_x,
-                    y_baseline,
-                    sp * 1.00,
-                    ink_rgb,
-                    style,
-                    np_rng,
-                    italic=False,
-                    bold=True,
-                    preserve_case=True,
-                    sp=sp,
-                    prose_boxes=sub_boxes,
-                    prose_class="chord_symbol",
-                )
-            if prose_boxes is not None and sub_boxes:
-                pb_ch: Dict[str, Any] = {
-                    "x0": min(b["x0"] for b in sub_boxes),
-                    "y0": min(b["y0"] for b in sub_boxes),
-                    "x1": max(b["x1"] for b in sub_boxes),
-                    "y1": max(b["y1"] for b in sub_boxes),
-                    "class_name": "chord_symbol",
-                    "orientation_deg": 0.0,
-                    "text": disp_text,
-                }
-                if sys_idx is not None:
-                    pb_ch["sys_idx"] = int(sys_idx)
-                if measure_idx is not None:
-                    pb_ch["measure_idx"] = int(measure_idx)
-                if part_index is not None:
-                    pb_ch["part_index"] = int(part_index)
-                prose_boxes.append(pb_ch)
-            return cur_x
+
+        if prose_boxes is not None and sub_boxes:
+            pb_ch: Dict[str, Any] = {
+                "x0": min(b["x0"] for b in sub_boxes),
+                "y0": min(b["y0"] for b in sub_boxes),
+                "x1": max(b["x1"] for b in sub_boxes),
+                "y1": max(b["y1"] for b in sub_boxes),
+                "class_name": "chord_symbol",
+                "orientation_deg": 0.0,
+                "text": disp_text,
+            }
+            if sys_idx is not None:
+                pb_ch["sys_idx"] = int(sys_idx)
+            if measure_idx is not None:
+                pb_ch["measure_idx"] = int(measure_idx)
+            if part_index is not None:
+                pb_ch["part_index"] = int(part_index)
+            prose_boxes.append(pb_ch)
+        return cur_x
 
     return _draw_handwritten_text(
         canvas,
@@ -3713,9 +3855,9 @@ def _draw_harmony_symbol(
         disp_text,
         x - sp * 0.25,
         y_baseline,
-        sp * 1.08,
+        base_sz,
         ink_rgb,
-        style,
+        chord_style,
         np_rng,
         italic=False,
         bold=True,
@@ -3726,6 +3868,7 @@ def _draw_harmony_symbol(
         sys_idx=sys_idx,
         measure_idx=measure_idx,
         part_index=part_index,
+        allow_word_dy=False,
     )
 
 
@@ -8968,7 +9111,12 @@ def render_score_handwritten(
                 elif ik == "harmony":
                     hx, harm, m_i_h = item["x"], item["harm"], item["m_idx"]
                     disp_h = _format_chord_shorthand_dialect(harm.text, _chord_dialect_s)
-                    w_h = max(sp * 1.3, _est_txt_width(disp_h, sp * 1.08, preserve_case=True) + sp * 0.35)
+                    _is_jazz_h = (
+                        _script_mode_s == "jazz_copyist"
+                        or str(style.get("chord_font_style") or "").strip().lower() == "jazz"
+                    )
+                    _h_sz_est = sp * (1.22 if _is_jazz_h else 1.12)
+                    w_h = max(sp * 1.4, _est_txt_width(disp_h, _h_sz_est, preserve_case=True) + sp * 0.55)
                     has_fr = getattr(harm, "frame", None) is not None
                     vm_h = volta_meta_by_m.get(m_i_h) if s_idx == 0 else None
                     is_nested_h = bool(
@@ -8997,7 +9145,7 @@ def render_score_handwritten(
 
                     hx0_b = min(hx - sp * 0.35, hx + sp * 0.5 - sp * 1.3) if has_fr else (hx - sp * 0.35)
                     hx1_b = max(hx - sp * 0.25 + w_h, hx + sp * 0.5 + sp * 1.3) if has_fr else (hx - sp * 0.25 + w_h)
-                    h_box_h = sp * (4.95 if has_fr else 1.70)
+                    h_box_h = sp * (5.10 if has_fr else 1.85)
                     base_y_bot_h = float(y_fn_2(hx, staff_top_off_s)) - sp * (1.42 if is_nested_h else 1.55)
                     y_bot_h = skyline.place_above(
                         hx0_b, hx1_b, h_box_h, base_y_bot_h, pad=sp * 0.12, min_y=_abv_min_y(hx0_b, hx1_b), vpad=sp * 0.25
@@ -9331,16 +9479,21 @@ def render_score_handwritten(
                 elif ik == "harmony":
                     hx, harm, m_i_h = item["x"], item["harm"], item["m_idx"]
                     disp_h = _format_chord_shorthand_dialect(harm.text, _chord_dialect_s)
-                    w_h = max(sp * 1.3, _est_txt_width(disp_h, sp * 1.08, preserve_case=True) + sp * 0.35)
+                    _is_jazz_h = (
+                        _script_mode_s == "jazz_copyist"
+                        or str(style.get("chord_font_style") or "").strip().lower() == "jazz"
+                    )
+                    _h_sz_est = sp * (1.22 if _is_jazz_h else 1.12)
+                    w_h = max(sp * 1.4, _est_txt_width(disp_h, _h_sz_est, preserve_case=True) + sp * 0.55)
                     has_fr = getattr(harm, "frame", None) is not None
                     hx0_b = min(hx - sp * 0.35, hx + sp * 0.5 - sp * 1.3) if has_fr else (hx - sp * 0.35)
                     hx1_b = max(hx - sp * 0.25 + w_h, hx + sp * 0.5 + sp * 1.3) if has_fr else (hx - sp * 0.25 + w_h)
-                    h_box_h = sp * (4.85 if has_fr else 1.40)
+                    h_box_h = sp * (5.00 if has_fr else 1.60)
                     base_y_top_h = float(y_fn_2(hx, staff_bot_off_s)) + sp * 1.25
                     y_top_h = skyline.place_below(
                         hx0_b, hx1_b, h_box_h, base_y_top_h, pad=sp * 0.15, max_y=sky_max_y, vpad=sp * 0.20
                     )
-                    hy = y_top_h + sp * 1.05
+                    hy = y_top_h + sp * 1.15
                     _draw_harmony_symbol(
                         canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng,
                         prose_boxes=prose_boxes, sys_idx=sys_lay.system_index, measure_idx=m_i_h, part_index=st_lay.part_index,
