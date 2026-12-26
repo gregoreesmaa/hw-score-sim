@@ -524,6 +524,8 @@ def _extract_score_metadata(score: ParsedScore) -> Dict[str, Any]:
 
     right_parts: List[str] = []
     left_parts: List[str] = []
+    right_has_composer = False
+    right_has_arranger = False
     for raw_role, raw_name in creators_raw:
         cname = str(raw_name or "").strip()
         if not cname:
@@ -536,9 +538,11 @@ def _extract_score_metadata(score: ParsedScore) -> Dict[str, Any]:
             arr_txt = cname if cname.lower().startswith(("arr", "bearb")) else f"arr. {cname}"
             if arr_txt not in right_parts:
                 right_parts.append(arr_txt)
+            right_has_arranger = True
         else:
             if cname not in right_parts:
                 right_parts.append(cname)
+            right_has_composer = True
 
     for cred in credits_list:
         ct = str(getattr(cred, "credit_type", "") or "").strip().lower()
@@ -551,7 +555,11 @@ def _extract_score_metadata(score: ParsedScore) -> Dict[str, Any]:
             subtitle = ctxt
         elif ct in ("composer", "arranger") and not right_parts:
             right_parts.append(ctxt)
-        elif ct in ("lyricist", "poet") and not left_parts:
+            if ct == "arranger":
+                right_has_arranger = True
+            else:
+                right_has_composer = True
+        elif ct in ("lyricist", "poet", "translator", "librettist", "text", "words") and not left_parts:
             left_parts.append(ctxt)
         elif ct in ("rights", "copyright") and not rights_list:
             rights_list.append(ctxt)
@@ -562,6 +570,7 @@ def _extract_score_metadata(score: ParsedScore) -> Dict[str, Any]:
         "subtitle": subtitle,
         "work_number": work_number,
         "right_credits": ", ".join(right_parts),
+        "right_is_arranger_only": bool(right_parts and right_has_arranger and not right_has_composer),
         "left_credits": ", ".join(left_parts),
         "copyright_txt": "  |  ".join(rights_list),
     }
@@ -2885,7 +2894,7 @@ def _resolve_hw_tier_and_role(
     if pc == "lyric_line":
         role = "lyric"
         specific = style.get("lyrics_font_tier")
-    elif pc in ("title_header", "composer_credit", "copyright_footer", "page_number", "part_label"):
+    elif pc in ("title_header", "subtitle", "composer_credit", "lyricist_arranger", "copyright_footer", "page_number", "part_label"):
         role = "title"
         specific = style.get("header_font_tier")
     elif pc == "chord_symbol":
@@ -4168,7 +4177,7 @@ def _draw_page_furniture(
             )
             _draw_handwritten_text(
                 canvas, stroke_engine, meta["subtitle"], s_x, next_y, s_sz, ink_rgb, style, np_rng,
-                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header",
+                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="subtitle",
             )
             drew_subtitle = True
             next_y += s_sz * 1.15
@@ -4237,7 +4246,8 @@ def _draw_page_furniture(
                 meta["right_credits"], sp0 * 1.05, min_sz, max(80.0, page_w * 0.44), page_w,
                 align="right", margin_x=margin_x, right_edge=min(page_w - margin_x, float(ref_sys.x_right)),
             )
-            _draw_handwritten_text(canvas, stroke_engine, meta["right_credits"], rc_x, ty + sp0 * 1.15, rc_sz, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit")
+            _rc_cls = "lyricist_arranger" if meta.get("right_is_arranger_only") else "composer_credit"
+            _draw_handwritten_text(canvas, stroke_engine, meta["right_credits"], rc_x, ty + sp0 * 1.15, rc_sz, ink_rgb, style, np_rng, italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class=_rc_cls)
             drew_right_credit = True
         else:
             op_lbl = (meta["work_number"] if (use_real_meta and meta["work_number"]) else (f"Op. {int(np_rng.integers(1, 88))}" if float(np_rng.random()) < 0.6 else f"No. {int(np_rng.integers(1, 24))}"))
@@ -4261,7 +4271,7 @@ def _draw_page_furniture(
             )
             _draw_handwritten_text(
                 canvas, stroke_engine, meta["subtitle"], s_x, cred_anchor_y, s_sz, ink_rgb, style, np_rng,
-                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header",
+                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="subtitle",
             )
             drew_subtitle = True
             cred_anchor_y += s_sz * 1.15
@@ -4272,9 +4282,10 @@ def _draw_page_furniture(
                 meta["right_credits"], sp0 * 1.06, min_sz, max(80.0, page_w * 0.44), page_w,
                 align="right", margin_x=margin_x, right_edge=min(page_w - margin_x, float(ref_sys.x_right)),
             )
+            _rc_cls_fb = "lyricist_arranger" if meta.get("right_is_arranger_only") else "composer_credit"
             _draw_handwritten_text(
                 canvas, stroke_engine, meta["right_credits"], rc_x, cred_y, rc_sz, ink_rgb, style, np_rng,
-                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit",
+                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class=_rc_cls_fb,
             )
             drew_right_credit = True
 
@@ -4285,7 +4296,7 @@ def _draw_page_furniture(
             )
             _draw_handwritten_text(
                 canvas, stroke_engine, meta["left_credits"], lc_x, cred_y, lc_sz, ink_rgb, style, np_rng,
-                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="composer_credit",
+                italic=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="lyricist_arranger",
             )
             drew_left_credit = True
 
@@ -8911,9 +8922,15 @@ def render_score_handwritten(
                         min_y=_abv_min_y(draw_tx, draw_tx + w_tmp), vpad=sp * 0.25,
                     )
                     ty = y_bot_t - sp * 0.38
+                    _tmp_kind = str(getattr(tmp, "kind", "tempo") or "tempo").strip().lower()
+                    _tmp_prose_cls = (
+                        "expression_text"
+                        if (_tmp_kind in ("words", "other") and not _METRONOME_RE.search(tmp.text))
+                        else "tempo_marking"
+                    )
                     _end_tx = _draw_tempo_marking(
                         canvas, stroke_engine, glyph_variants, tmp.text, draw_tx, ty, sp, ink_rgb, style, np_rng,
-                        italic=False, bold=True, prose_boxes=prose_boxes, prose_class="tempo_marking",
+                        italic=False, bold=True, prose_boxes=prose_boxes, prose_class=_tmp_prose_cls,
                         sys_idx=sys_lay.system_index, measure_idx=m_i_t, part_index=st_lay.part_index,
                     )
                     _tempo_end_by_lane_beat_abv[lane_key] = _end_tx
@@ -9131,9 +9148,15 @@ def render_score_handwritten(
                         draw_tx, draw_tx + w_tmp, h_tmp, base_y_top_t, pad=sp * 0.25, max_y=sky_max_y, vpad=sp * 0.22
                     )
                     ty = y_top_t + sp * (2.20 if has_met else 1.05)
+                    _tmp_kind = str(getattr(tmp, "kind", "tempo") or "tempo").strip().lower()
+                    _tmp_prose_cls = (
+                        "expression_text"
+                        if (_tmp_kind in ("words", "other") and not _METRONOME_RE.search(tmp.text))
+                        else "tempo_marking"
+                    )
                     _end_tx = _draw_tempo_marking(
                         canvas, stroke_engine, glyph_variants, tmp.text, draw_tx, ty, sp, ink_rgb, style, np_rng,
-                        italic=True, bold=False, prose_boxes=prose_boxes, prose_class="tempo_marking",
+                        italic=True, bold=False, prose_boxes=prose_boxes, prose_class=_tmp_prose_cls,
                         sys_idx=sys_lay.system_index, measure_idx=m_i_t, part_index=st_lay.part_index,
                     )
                     tempo_end_map[lane_key] = _end_tx
@@ -9731,6 +9754,9 @@ def render_score_handwritten(
         allow_non_gt_text=bool(style.get("allow_non_gt_text", False)),
         prose_boxes=prose_boxes,
     )
+    _overlay_prose_boxes = manuscript_summary.get("overlay_prose_boxes") or ()
+    if _overlay_prose_boxes:
+        prose_boxes.extend(_overlay_prose_boxes)
 
     # Optional legacy margin annotations (boxed rehearsal marks & conductor cues)
     # Disabled by default and on training-export paths unless explicitly opted in.
@@ -9747,7 +9773,9 @@ def render_score_handwritten(
         staff_ys = [st.y_center for s in systems if not s.is_blank_prerule for st in s.staves]
         sps = [st.sp for s in systems if not s.is_blank_prerule for st in s.staves]
         avg_sp = float(sum(sps) / len(sps)) if sps else 12.0
-        layout_quirks.draw_margin_annotations(canvas, style, np_rng, staff_ys=staff_ys, sp=avg_sp)
+        layout_quirks.draw_margin_annotations(
+            canvas, style, np_rng, staff_ys=staff_ys, sp=avg_sp, prose_boxes=prose_boxes
+        )
 
     # 3a2. Optional archival iron-gall corrosion halos & micro-pinholes (<=10% archival cap, §3.2)
     if not clean_paper and not is_tablet_stylus and not is_clean_for_degrade:

@@ -1134,10 +1134,13 @@ def draw_margin_annotations(
     rng: np.random.Generator,
     staff_ys: Optional[Sequence[float]] = None,
     sp: float = 12.0,
+    prose_boxes: Optional[List[Dict[str, Any]]] = None,
 ) -> list[dict[str, Any]]:
     """Draw optional handwritten rehearsal marks (boxed letters) and margin scratches.
 
     Returns a list of annotation metadata dicts describing what was drawn.
+    When ``prose_boxes`` is provided, records rendered boxed rehearsal marks as
+    ``section_header`` entries.
     """
     from .stroke_engine import draw_calligraphic_polyline
 
@@ -1164,8 +1167,9 @@ def draw_margin_annotations(
         [rx - box_r, ry + box_r],
         [rx - box_r, ry - box_r],
     ], dtype=np.float64) + rng.normal(0.0, 0.06 * sp, size=(5, 2))
-    draw_calligraphic_polyline(canvas, box, ink_rgb, stroke_w * 0.95, style, kind="annotation")
-    # Stylized 'A' or 'B' rehearsal glyph inside the box
+    box_lw = stroke_w * 0.95
+    draw_calligraphic_polyline(canvas, box, ink_rgb, box_lw, style, kind="annotation")
+    # Stylized 'A', 'B', or 'C' rehearsal glyph inside the box
     letter = str(rng.choice(["A", "B", "C"]))
     s = box_r * 0.58
     if letter == "A":
@@ -1176,7 +1180,30 @@ def draw_margin_annotations(
         draw_calligraphic_polyline(canvas, np.array([[rx - 0.5 * s, ry - s], [rx + 0.5 * s, ry - 0.55 * s], [rx - 0.45 * s, ry], [rx + 0.6 * s, ry + 0.55 * s], [rx - 0.5 * s, ry + s]]), ink_rgb, stroke_w * 0.95, style, kind="annotation")
     else:
         draw_calligraphic_polyline(canvas, np.array([[rx + 0.6 * s, ry - 0.7 * s], [rx - 0.1 * s, ry - s], [rx - 0.6 * s, ry], [rx - 0.1 * s, ry + s], [rx + 0.6 * s, ry + 0.7 * s]]), ink_rgb, stroke_w, style, kind="annotation")
-    drawn.append({"kind": "rehearsal_box", "label": letter, "x": rx, "y": ry})
+    pad_hw = 0.5 * box_lw
+    bx0 = max(0.0, min(float(w), float(np.min(box[:, 0])) - pad_hw))
+    by0 = max(0.0, min(float(h), float(np.min(box[:, 1])) - pad_hw))
+    bx1 = max(0.0, min(float(w), float(np.max(box[:, 0])) + pad_hw))
+    by1 = max(0.0, min(float(h), float(np.max(box[:, 1])) + pad_hw))
+    drawn.append({
+        "kind": "rehearsal_box",
+        "label": letter,
+        "x": rx,
+        "y": ry,
+        "bbox_xyxy": [round(bx0, 2), round(by0, 2), round(bx1, 2), round(by1, 2)],
+    })
+    if prose_boxes is not None and bx1 > bx0 and by1 > by0:
+        prose_boxes.append(
+            {
+                "x0": round(bx0, 2),
+                "y0": round(by0, 2),
+                "x1": round(bx1, 2),
+                "y1": round(by1, 2),
+                "class_name": "section_header",
+                "orientation_deg": 0.0,
+                "text": letter,
+            }
+        )
 
     # 2. Quick conductor/copyist margin cue (check mark, asterisk, or marginal slash) in left/right margin.
     y_cue = anchor_ys[min(1, len(anchor_ys) - 1)]

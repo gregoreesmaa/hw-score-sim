@@ -384,6 +384,68 @@ EXTRA_STROKE_GLYPHS: Dict[str, List[List[Tuple[float, float]]]] = {
 }
 
 
+def _append_prose_box(
+    prose_boxes: Optional[List[Dict[str, Any]]],
+    *,
+    bbox_xyxy: Tuple[float, float, float, float],
+    prose_class: str,
+    text: str,
+    canvas_w: float,
+    canvas_h: float,
+    orientation_deg: float = 0.0,
+    sys_idx: Optional[int] = None,
+    measure_idx: Optional[int] = None,
+    part_index: Optional[int] = None,
+) -> None:
+    """Append a normalized, canvas-clamped entry to ``prose_boxes`` when provided."""
+    if prose_boxes is None:
+        return
+    txt = str(text or "").strip()
+    cls_name = str(prose_class or "").strip()
+    if not txt or not cls_name:
+        return
+    x0, y0, x1, y1 = (
+        float(bbox_xyxy[0]),
+        float(bbox_xyxy[1]),
+        float(bbox_xyxy[2]),
+        float(bbox_xyxy[3]),
+    )
+    if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+        return
+    if canvas_w > 0.0:
+        x0 = max(0.0, min(float(canvas_w), x0))
+        x1 = max(0.0, min(float(canvas_w), x1))
+    if canvas_h > 0.0:
+        y0 = max(0.0, min(float(canvas_h), y0))
+        y1 = max(0.0, min(float(canvas_h), y1))
+    if x1 <= x0 or y1 <= y0:
+        return
+    rec: Dict[str, Any] = {
+        "x0": round(x0, 2),
+        "y0": round(y0, 2),
+        "x1": round(x1, 2),
+        "y1": round(y1, 2),
+        "class_name": cls_name,
+        "orientation_deg": round(float(orientation_deg), 2),
+        "text": txt,
+    }
+    if sys_idx is not None:
+        rec["sys_idx"] = int(sys_idx)
+    if measure_idx is not None:
+        rec["measure_idx"] = int(measure_idx)
+    if part_index is not None:
+        rec["part_index"] = int(part_index)
+    prose_boxes.append(rec)
+
+
+def _union_bbox_xyxy(
+    a: Tuple[float, float, float, float],
+    b: Tuple[float, float, float, float],
+) -> Tuple[float, float, float, float]:
+    """Return the axis-aligned union of two ``(x0, y0, x1, y1)`` bounding boxes."""
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
 def draw_mark_text(
     canvas: StrokeCanvas,
     text: str,
@@ -407,6 +469,11 @@ def draw_mark_text(
     local_style["tremor_px"] = min(float(style.get("tremor_px", 0.2)), size_px * 0.03)
 
     cursor = x
+    pad_hw = 0.5 * w
+    min_x = float("inf")
+    min_y = float("inf")
+    max_x = float("-inf")
+    max_y = float("-inf")
     for ch in text:
         if ch == " ":
             cursor += size_px * 0.42
@@ -424,10 +491,18 @@ def draw_mark_text(
                   y_baseline + py * size_px * sy] for px, py in st],
                 dtype=np.float64,
             )
+            if pts.size > 0:
+                min_x = min(min_x, float(np.min(pts[:, 0])) - pad_hw)
+                min_y = min(min_y, float(np.min(pts[:, 1])) - pad_hw)
+                max_x = max(max_x, float(np.max(pts[:, 0])) + pad_hw)
+                max_y = max(max_y, float(np.max(pts[:, 1])) + pad_hw)
             draw_calligraphic_polyline(canvas, pts, ink_rgb, w, local_style, kind="annotation")
         cursor += size_px * (0.70 if ch.lower() in ("m", "w") else 0.56) * sx + float(rng.normal(0.0, size_px * 0.02))
 
-    bbox = (x, y_baseline - size_px * 1.05, max(cursor, x + size_px * 0.5), y_baseline + size_px * 0.25)
+    if math.isfinite(min_x) and math.isfinite(min_y) and max_x > min_x and max_y > min_y:
+        bbox = (min_x, min_y, max_x, max_y)
+    else:
+        bbox = (x, y_baseline - size_px * 1.05, max(cursor, x + size_px * 0.5), y_baseline + size_px * 0.25)
     return cursor, bbox
 
 
@@ -1255,6 +1330,7 @@ def _draw_persona_overlays(
     marks_out: List[Dict[str, Any]],
     *,
     allow_non_gt_text: bool = False,
+    prose_boxes: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Draw persona-specific multi-tool overlays strictly inside safe zones."""
     if not allow_non_gt_text or persona == "none" or density <= 0.01 or not active_systems:
@@ -1280,10 +1356,15 @@ def _draw_persona_overlays(
                 if guard.is_safe(*bbox):
                     _draw_wobbly_box(canvas, *bbox, lw, t_rgb, t_style, rng, double_pass=True)
                     lbl = letters[s_idx % len(letters)]
-                    draw_mark_text(canvas, lbl, bx - sp * 0.35, y_lane + sp * 0.45, sp * 1.15, t_rgb, t_style, rng, bold=True)
-                    guard.reserve(*bbox)
+                    _, b2 = draw_mark_text(canvas, lbl, bx - sp * 0.35, y_lane + sp * 0.45, sp * 1.15, t_rgb, t_style, rng, bold=True)
+                    pb_box = _union_bbox_xyxy(bbox, b2)
+                    guard.reserve(*pb_box)
                     _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="rehearsal_box",
-                              substyle=tool, bbox_xyxy=bbox, tool=tool, color_rgb=t_rgb, text=lbl, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
+                              substyle=tool, bbox_xyxy=pb_box, tool=tool, color_rgb=t_rgb, text=lbl, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
+                    _append_prose_box(
+                        prose_boxes, bbox_xyxy=pb_box, prose_class="section_header", text=lbl,
+                        canvas_w=w, canvas_h=h, sys_idx=sys_lay.system_index,
+                    )
 
             # Conductor text cue (SUB., G.P., RIT., TUTTI)
             if sys_lay.bar_x_bounds and float(rng.random()) < density * 0.70:
@@ -1297,6 +1378,10 @@ def _draw_persona_overlays(
                     guard.reserve(*b2)
                     _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="conductor_cue",
                               substyle=tool, bbox_xyxy=b2, tool=tool, color_rgb=t_rgb, text=cue, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
+                    _append_prose_box(
+                        prose_boxes, bbox_xyxy=b2, prose_class="verbal_directive_comment", text=cue,
+                        canvas_w=w, canvas_h=h, sys_idx=sys_lay.system_index,
+                    )
 
     elif persona == "string_section_pencil":
         t_style, t_rgb = _tool_style(style, "graphite_2b")
@@ -1341,6 +1426,10 @@ def _draw_persona_overlays(
                     guard.reserve(*b2)
                     _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="pedal_mark",
                               bbox_xyxy=b2, tool="graphite_hard_hb", color_rgb=t_rgb, text="Ped.", system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx, allow_non_gt_text=allow_non_gt_text)
+                    _append_prose_box(
+                        prose_boxes, bbox_xyxy=b2, prose_class="verbal_directive_comment", text="Ped.",
+                        canvas_w=w, canvas_h=h, sys_idx=sys_lay.system_index, measure_idx=sys_lay.measure_start + b_idx,
+                    )
                     rx = bx1 - sp * 1.2
                     rbbox = (rx, py - sp * 0.9, rx + sp * 0.9, py + sp * 0.2)
                     if guard.is_safe(*rbbox):
@@ -1360,10 +1449,15 @@ def _draw_persona_overlays(
             bbox = (cx - 0.3 * sp, cy - 1.2 * sp, cx + est_w + 0.3 * sp, cy + 0.35 * sp)
             if guard.is_safe(*bbox):
                 _draw_wobbly_box(canvas, *bbox, max(1.3, sp * 0.16), t_rgb, t_style, rng)
-                draw_mark_text(canvas, lbl, cx, cy, sp * 1.05, t_rgb, t_style, rng, bold=True)
-                guard.reserve(*bbox)
+                _, b2 = draw_mark_text(canvas, lbl, cx, cy, sp * 1.05, t_rgb, t_style, rng, bold=True)
+                pb_box = _union_bbox_xyxy(bbox, b2)
+                guard.reserve(*pb_box)
                 _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="section_header",
-                          bbox_xyxy=bbox, tool="felt_chisel_black", color_rgb=t_rgb, text=lbl, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
+                          bbox_xyxy=pb_box, tool="felt_chisel_black", color_rgb=t_rgb, text=lbl, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
+                _append_prose_box(
+                    prose_boxes, bbox_xyxy=pb_box, prose_class="section_header", text=lbl,
+                    canvas_w=w, canvas_h=h, sys_idx=sys_lay.system_index,
+                )
 
     elif persona == "choral_rehearsal":
         t_style, t_rgb = _tool_style(style, "graphite_2b")
@@ -1387,19 +1481,31 @@ def _draw_persona_overlays(
         tool = "stamp_indigo" if float(rng.random()) < 0.65 else "stamp_crimson"
         t_style, t_rgb = _tool_style(style, tool)
         sp = float(active_systems[0].staves[0].sp)
-        cx = w * (0.86 if float(rng.random()) < 0.7 else 0.14)
+        cx_primary = w * (0.86 if float(rng.random()) < 0.7 else 0.14)
         cy = min(h * 0.08, max(36.0, float(active_systems[0].staves[0].y_center) - 5.2 * sp))
         rx, ry = sp * 3.4, sp * 1.65
-        bbox = (cx - rx, cy - ry, cx + rx, cy + ry)
+        bbox = (cx_primary - rx, cy - ry, cx_primary + rx, cy + ry)
+        cx = cx_primary
+        if not guard.is_safe(*bbox):
+            cx_alt = w - cx_primary
+            alt_bbox = (cx_alt - rx, cy - ry, cx_alt + rx, cy + ry)
+            if guard.is_safe(*alt_bbox):
+                cx = cx_alt
+                bbox = alt_bbox
         if guard.is_safe(*bbox):
             lw = max(1.1, sp * 0.12)
             _draw_oval_loop(canvas, cx, cy, rx, ry, lw, t_rgb, t_style, rng)
             _draw_oval_loop(canvas, cx, cy, rx * 0.86, ry * 0.82, lw * 0.8, t_rgb, t_style, rng)
             lbl = str(rng.choice(["ARCHIV", "BIBL. MS", "ORCH. LIB"]))
-            draw_mark_text(canvas, lbl, cx - rx * 0.62, cy + sp * 0.32, sp * 0.82, t_rgb, t_style, rng, bold=True)
-            guard.reserve(*bbox)
+            _, b2 = draw_mark_text(canvas, lbl, cx - rx * 0.62, cy + sp * 0.32, sp * 0.82, t_rgb, t_style, rng, bold=True)
+            pb_box = _union_bbox_xyxy(bbox, b2)
+            guard.reserve(*pb_box)
             _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="library_stamp",
-                      substyle=tool, bbox_xyxy=bbox, tool=tool, color_rgb=t_rgb, text=lbl, allow_non_gt_text=allow_non_gt_text)
+                      substyle=tool, bbox_xyxy=pb_box, tool=tool, color_rgb=t_rgb, text=lbl, allow_non_gt_text=allow_non_gt_text)
+            _append_prose_box(
+                prose_boxes, bbox_xyxy=pb_box, prose_class="copyright_footer", text=lbl,
+                canvas_w=w, canvas_h=h,
+            )
 
     elif persona == "film_studio_copyist":
         hl_tool = "highlighter_yellow" if float(rng.random()) < 0.68 else "highlighter_green"
@@ -1421,6 +1527,10 @@ def _draw_persona_overlays(
                 guard.reserve(*bbox)
                 _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="studio_timecode",
                           substyle=hl_tool, bbox_xyxy=bbox, tool=hl_tool, color_rgb=hl_rgb, text=cue, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
+                _append_prose_box(
+                    prose_boxes, bbox_xyxy=b2, prose_class="verbal_directive_comment", text=cue,
+                    canvas_w=w, canvas_h=h, sys_idx=sys_lay.system_index,
+                )
 
     elif persona == "composer_working_draft":
         t_style, t_rgb = _tool_style(style, "graphite_2b")
@@ -1440,6 +1550,10 @@ def _draw_persona_overlays(
                 guard.reserve(*b2)
                 _log_mark(marks_out, layer="overlay_persona", persona=persona, kind="draft_callout",
                           bbox_xyxy=b2, tool="graphite_2b", color_rgb=t_rgb, text=cue, system_index=sys_lay.system_index, allow_non_gt_text=allow_non_gt_text)
+                _append_prose_box(
+                    prose_boxes, bbox_xyxy=b2, prose_class="verbal_directive_comment", text=cue,
+                    canvas_w=w, canvas_h=h, sys_idx=sys_lay.system_index,
+                )
 
 
 def apply_whiteout_or_erased_ghost(
@@ -2431,6 +2545,7 @@ def apply_post_notation_manuscript_marks(
     if persona not in ANNOTATION_PERSONAS:
         persona = "none"
     overlay_density = float(np.clip(style.get("overlay_density", 0.0), 0.0, 1.0))
+    overlay_prose_boxes: List[Dict[str, Any]] = []
 
     # Layer 1: Persona Overlays (hard-skipped when not allow_non_gt_text to prevent zero non-GT text leaks)
     if allow_non_gt_text and persona != "none" and overlay_density > 0.01:
@@ -2444,6 +2559,7 @@ def apply_post_notation_manuscript_marks(
             rng,
             marks_out,
             allow_non_gt_text=allow_non_gt_text,
+            prose_boxes=overlay_prose_boxes,
         )
 
     # Layer 1b: Strictly Non-Text Graphical Rehearsal Annotations (SafeZoneGuard-protected, zero non-GT text)
@@ -2490,6 +2606,11 @@ def apply_post_notation_manuscript_marks(
                               substyle=chord_style, bbox_xyxy=b2, tool=t_tool, color_rgb=t_rgb, text=sym,
                               system_index=sys_lay.system_index, measure_index=sys_lay.measure_start + b_idx,
                               allow_non_gt_text=allow_non_gt_text)
+                    _append_prose_box(
+                        overlay_prose_boxes, bbox_xyxy=b2, prose_class="chord_symbol", text=sym,
+                        canvas_w=canvas.width, canvas_h=canvas.height,
+                        sys_idx=sys_lay.system_index, measure_idx=sys_lay.measure_start + b_idx,
+                    )
 
     # Layer 4: Measure Numbers (standard score elements — all styles including circled, boxed,
     # and pit_every_bar are allowed even when allow_non_gt_text=False)
@@ -2711,11 +2832,15 @@ def apply_post_notation_manuscript_marks(
             ink_rgb = style.get("ink_rgb", (0.14, 0.12, 0.10))
             caret = np.array([[cx - 0.35 * sp, cy + 0.3 * sp], [cx, cy - 0.35 * sp], [cx + 0.35 * sp, cy + 0.3 * sp]], dtype=np.float64)
             draw_calligraphic_polyline(canvas, caret, ink_rgb, max(1.0, sp * 0.13), style, kind="annotation")
-            draw_mark_text(canvas, callout, cx + 0.6 * sp, cy - 0.55 * sp, sp * 0.90, ink_rgb, style, rng, italic=True)
+            _, b2 = draw_mark_text(canvas, callout, cx + 0.6 * sp, cy - 0.55 * sp, sp * 0.90, ink_rgb, style, rng, italic=True)
             guard.reserve(*bbox)
             _log_mark(marks_out, layer="caret_callout", persona=persona, kind="caret_insertion",
                       bbox_xyxy=bbox, tool="scribe_ink", color_rgb=ink_rgb, text=callout, system_index=sys_lay.system_index,
                       allow_non_gt_text=allow_non_gt_text)
+            _append_prose_box(
+                overlay_prose_boxes, bbox_xyxy=b2, prose_class="verbal_directive_comment", text=callout,
+                canvas_w=canvas.width, canvas_h=canvas.height, sys_idx=sys_lay.system_index,
+            )
 
     # Layer 5: Wet-Ink Accidents (Ink Blots, Quill Tests, Palm Smears)
     if not clean_paper:
@@ -2745,11 +2870,12 @@ def apply_post_notation_manuscript_marks(
             apply_whiteout_or_erased_ghost(canvas, active_systems, guard, avg_sp, style, rng, marks_out)
 
     # Layer 8 (G5): Optional Crossing-Notation Translucent Markup (alpha <= 0.32, >= 25% residual ink contrast)
+    combined_prose_boxes = list(prose_boxes or []) + overlay_prose_boxes
     context_g5: Dict[str, Any] = {
         "non_gt_text_leak": False,
         "erased_noteheads": False,
         "furniture_tags": [str(style.get("page_furniture_mode"))] if style.get("page_furniture_mode") not in (None, "", "none") else [],
-        "prose_gt_boxes": list(prose_boxes or []),
+        "prose_gt_boxes": combined_prose_boxes,
         "crossing_markup_tags": [],
         "residual_ink_contrast_min": 1.0,
         "crossing_mark_frac": 0.0,
@@ -2763,7 +2889,7 @@ def apply_post_notation_manuscript_marks(
             rng,
             marks_out,
             guard=guard,
-            prose_boxes=prose_boxes,
+            prose_boxes=combined_prose_boxes,
         )
 
     counts_by_layer: Dict[str, int] = {}
@@ -2776,5 +2902,6 @@ def apply_post_notation_manuscript_marks(
         "total_marks": len(marks_out),
         "counts_by_layer": counts_by_layer,
         "omr_gt_corrupted": False,
+        "overlay_prose_boxes": overlay_prose_boxes,
         "context_g5": context_g5,
     }
