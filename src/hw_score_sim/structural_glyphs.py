@@ -2310,6 +2310,24 @@ def _draw_repeat_dots_arch(
             )
 
 
+def _is_realbook_or_jazz_style(style: Mapping[str, Any]) -> bool:
+    """Return True when ``style`` represents a Real Book / jazz lead-sheet hand."""
+    mp = str(style.get("modern_preset") or "").strip().lower()
+    if mp in ("jazz_leadsheet", "modern_fineliner_jazz"):
+        return True
+    persona = str(style.get("annotation_persona") or "").strip().lower()
+    if "realbook" in persona or "jazz" in persona:
+        return True
+    l3 = str(style.get("l3_script_style") or "").strip().lower()
+    if l3 == "jazz_copyist":
+        return True
+    blob = " ".join(
+        str(style.get(k) or "").lower()
+        for k in ("name", "implement", "pack", "era")
+    )
+    return any(tok in blob for tok in ("realbook", "real_book", "jazz"))
+
+
 def _draw_repeat_barline_wings(
     canvas: StrokeCanvas,
     x: float,
@@ -2321,12 +2339,24 @@ def _draw_repeat_barline_wings(
     ink: RGBLike,
     style: dict,
     rng: np.random.Generator,
+    *,
+    bar_gap: float = 0.0,
+    rep_bar_style: str = "standard",
 ) -> None:
     """Draw serif wings at top/bottom tips of repeat barlines.
 
-    Supports ``repeat_wing_style`` in ``{"curved_horn", "square_bracket", "filled_wedge"}``.
+    Supports ``repeat_wing_style`` in
+    ``{"realbook_horn", "curved_horn", "square_bracket", "filled_wedge"}``.
     """
-    wing_mode = str(style.get("repeat_wing_style") or "curved_horn").strip().lower()
+    raw_wing_mode = str(style.get("repeat_wing_style") or "").strip().lower()
+    if not raw_wing_mode or raw_wing_mode == "auto":
+        if _is_realbook_or_jazz_style(style):
+            wing_mode = "realbook_horn" if float(rng.random()) < 0.80 else "curved_horn"
+        else:
+            wing_mode = "curved_horn"
+    else:
+        wing_mode = raw_wing_mode
+
     wing_dx = sp * float(rng.uniform(0.68, 0.96))
     wing_dy = sp * float(rng.uniform(0.55, 0.85))
     wing_w = max(1.0, thick_w * float(rng.uniform(0.65, 0.82)))
@@ -2341,23 +2371,28 @@ def _draw_repeat_barline_wings(
         dirs.append(-1.0)
 
     for sgn in dirs:
+        x_anchor = (
+            x + sgn * 0.5 * bar_gap
+            if (kind == "repeat_both" and rep_bar_style == "double_thin" and bar_gap > 0.0)
+            else x
+        )
         if wing_mode == "square_bracket":
             sq_style = dict(style)
             sq_style["taper_start"] = 0.02
             sq_style["taper_end"] = 0.02
             pts_top = np.array(
                 [
-                    [x, y_top + 0.04 * sp],
-                    [x, y_top - wing_dy * 0.72],
-                    [x + sgn * wing_dx, y_top - wing_dy * 0.72],
+                    [x_anchor, y_top + 0.04 * sp],
+                    [x_anchor, y_top - wing_dy * 0.72],
+                    [x_anchor + sgn * wing_dx, y_top - wing_dy * 0.72],
                 ],
                 dtype=np.float64,
             )
             pts_bot = np.array(
                 [
-                    [x, y_bot - 0.04 * sp],
-                    [x, y_bot + wing_dy * 0.72],
-                    [x + sgn * wing_dx, y_bot + wing_dy * 0.72],
+                    [x_anchor, y_bot - 0.04 * sp],
+                    [x_anchor, y_bot + wing_dy * 0.72],
+                    [x_anchor + sgn * wing_dx, y_bot + wing_dy * 0.72],
                 ],
                 dtype=np.float64,
             )
@@ -2368,9 +2403,9 @@ def _draw_repeat_barline_wings(
             wedge_style["taper_start"] = 0.02
             wedge_style["taper_end"] = 0.35
             for y_anchor, vdir in ((y_top, -1.0), (y_bot, 1.0)):
-                tip_pt = np.array([x + sgn * wing_dx * 1.05, y_anchor + vdir * wing_dy * 0.92], dtype=np.float64)
-                base_inner = np.array([x, y_anchor - vdir * 0.06 * sp], dtype=np.float64)
-                base_outer = np.array([x, y_anchor + vdir * 0.36 * sp], dtype=np.float64)
+                tip_pt = np.array([x_anchor + sgn * wing_dx * 1.05, y_anchor + vdir * wing_dy * 0.92], dtype=np.float64)
+                base_inner = np.array([x_anchor, y_anchor - vdir * 0.06 * sp], dtype=np.float64)
+                base_outer = np.array([x_anchor, y_anchor + vdir * 0.36 * sp], dtype=np.float64)
                 base_mid = 0.5 * (base_inner + base_outer)
                 draw_calligraphic_polyline(canvas, np.vstack((base_inner, tip_pt)), ink, wing_w * 0.95, wedge_style, kind="barline")
                 draw_calligraphic_polyline(canvas, np.vstack((base_outer, tip_pt)), ink, wing_w * 0.95, wedge_style, kind="barline")
@@ -2383,31 +2418,84 @@ def _draw_repeat_barline_wings(
                     kind="barline",
                     width_profile=lambda t_arr: 1.25 - 0.90 * t_arr,
                 )
+        elif wing_mode == "realbook_horn":
+            # Authentic Real Book felt-marker / copyist winged serif:
+            # bold flared root on the thick barline sweeping smoothly along a concave
+            # quadratic Bezier horn to a sharp outer tip above/below the repeat dots.
+            rb_dx = sp * float(rng.uniform(0.92, 1.24))
+            rb_dy = sp * float(rng.uniform(0.82, 1.12))
+            rb_w = max(1.15, thick_w * float(rng.uniform(0.82, 1.02)))
+            rb_style = dict(style)
+            rb_style["taper_start"] = 0.02
+            rb_style["taper_end"] = 0.35
+            for y_anchor, vdir in ((y_top, -1.0), (y_bot, 1.0)):
+                tip_pt = np.array(
+                    [
+                        x_anchor + sgn * rb_dx,
+                        y_anchor + vdir * rb_dy,
+                    ],
+                    dtype=np.float64,
+                )
+                outer_p0 = np.array([x_anchor, y_anchor - vdir * 0.06 * sp], dtype=np.float64)
+                outer_p1 = np.array(
+                    [
+                        x_anchor + sgn * rb_dx * 0.28 + float(rng.normal(0.0, 0.02 * sp)),
+                        y_anchor + vdir * rb_dy * 0.22 + float(rng.normal(0.0, 0.02 * sp)),
+                    ],
+                    dtype=np.float64,
+                )
+                inner_p0 = np.array(
+                    [x_anchor + sgn * 0.04 * sp, y_anchor - vdir * 0.14 * sp],
+                    dtype=np.float64,
+                )
+                inner_p1 = np.array(
+                    [
+                        x_anchor + sgn * rb_dx * 0.36 + float(rng.normal(0.0, 0.02 * sp)),
+                        y_anchor + vdir * rb_dy * 0.08 + float(rng.normal(0.0, 0.02 * sp)),
+                    ],
+                    dtype=np.float64,
+                )
+                pts_outer = _eval_quad(outer_p0, outer_p1, tip_pt, n=12)
+                pts_inner = _eval_quad(inner_p0, inner_p1, tip_pt, n=12)
+                draw_calligraphic_polyline(
+                    canvas,
+                    pts_outer,
+                    ink,
+                    rb_w,
+                    rb_style,
+                    kind="barline",
+                    width_profile=lambda t_arr: 1.24 - 0.92 * (t_arr ** 0.78),
+                )
+                draw_calligraphic_polyline(
+                    canvas,
+                    pts_inner,
+                    ink,
+                    rb_w * 0.88,
+                    rb_style,
+                    kind="barline",
+                    width_profile=lambda t_arr: 1.05 - 0.82 * (t_arr ** 0.75),
+                )
         else:
-            # Default: "curved_horn"
-            mid_top_x = x + sgn * wing_dx * 0.52 + float(rng.normal(0.0, 0.03 * sp))
-            mid_top_y = y_top - wing_dy * 0.36 + float(rng.normal(0.0, 0.03 * sp))
-            pts_top = np.array(
-                [
-                    [x, y_top + 0.04 * sp],
-                    [mid_top_x, mid_top_y],
-                    [x + sgn * wing_dx, y_top - wing_dy],
-                ],
-                dtype=np.float64,
-            )
-            draw_calligraphic_polyline(canvas, pts_top, ink, wing_w, wing_style, kind="barline")
-
-            mid_bot_x = x + sgn * wing_dx * 0.52 + float(rng.normal(0.0, 0.03 * sp))
-            mid_bot_y = y_bot + wing_dy * 0.36 + float(rng.normal(0.0, 0.03 * sp))
-            pts_bot = np.array(
-                [
-                    [x, y_bot - 0.04 * sp],
-                    [mid_bot_x, mid_bot_y],
-                    [x + sgn * wing_dx, y_bot + wing_dy],
-                ],
-                dtype=np.float64,
-            )
-            draw_calligraphic_polyline(canvas, pts_bot, ink, wing_w, wing_style, kind="barline")
+            # Default: "curved_horn" (smooth quadratic Bezier flare)
+            for y_anchor, vdir in ((y_top, -1.0), (y_bot, 1.0)):
+                p0 = np.array([x_anchor, y_anchor - vdir * 0.04 * sp], dtype=np.float64)
+                p1 = np.array(
+                    [
+                        x_anchor + sgn * wing_dx * 0.52 + float(rng.normal(0.0, 0.025 * sp)),
+                        y_anchor + vdir * wing_dy * 0.36 + float(rng.normal(0.0, 0.025 * sp)),
+                    ],
+                    dtype=np.float64,
+                )
+                p2 = np.array([x_anchor + sgn * wing_dx, y_anchor + vdir * wing_dy], dtype=np.float64)
+                pts_curve = _eval_quad(p0, p1, p2, n=10)
+                draw_calligraphic_polyline(
+                    canvas,
+                    pts_curve,
+                    ink,
+                    wing_w,
+                    wing_style,
+                    kind="barline",
+                )
 
 
 def draw_barline_variant(
@@ -2529,9 +2617,27 @@ def draw_barline_variant(
         _draw_single_bar_stroke(canvas, x, y_top, y_bot, sp, thin_w, ink, local_style, cfg, rng)
 
     if kind in ("repeat_start", "repeat_end", "repeat_both"):
-        winged_p = float(np.clip(local_style.get("winged_repeat_prob", 0.0) or 0.0, 0.0, 1.0))
+        if "winged_repeat_prob" in local_style and local_style["winged_repeat_prob"] is not None:
+            winged_p = float(np.clip(local_style["winged_repeat_prob"], 0.0, 1.0))
+        elif _is_realbook_or_jazz_style(local_style):
+            winged_p = 0.72
+        else:
+            winged_p = 0.0
         if winged_p > 0.0 and float(rng.random()) < winged_p:
-            _draw_repeat_barline_wings(canvas, x, y_top, y_bot, sp, thick_w, kind, ink, local_style, rng)
+            _draw_repeat_barline_wings(
+                canvas,
+                x,
+                y_top,
+                y_bot,
+                sp,
+                thick_w,
+                kind,
+                ink,
+                local_style,
+                rng,
+                bar_gap=gap,
+                rep_bar_style=rep_bar_style,
+            )
 
 
 # ---------------------------------------------------------------------------
