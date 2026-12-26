@@ -87,7 +87,7 @@ class StaffSkyline:
         hx1 = nx1 + float(pad)
         return [b for b in self._boxes if b.x1 > hx0 and b.x0 < hx1]
 
-    def place_above(
+    def query_above(
         self,
         x0: float,
         x1: float,
@@ -97,13 +97,7 @@ class StaffSkyline:
         min_y: float = 0.0,
         vpad: float = 0.0,
     ) -> float:
-        """Place a box of ``height`` above/at ``base_y_bottom`` and reserve it.
-
-        Returns the lowest (largest Y) non-overlapping ``y_bottom <= base_y_bottom``
-        whose vertical span ``[y_bottom - height, y_bottom]`` does not collide with
-        any reserved box overlapping ``[x0 - pad, x1 + pad]``, clamped so
-        ``y_bottom - height >= min_y``.
-        """
+        """Compute the lowest non-overlapping ``y_bottom <= base_y_bottom`` without reserving."""
         h = max(0.0, float(height))
         base_bot = float(base_y_bottom)
         floor_y = float(min_y)
@@ -128,7 +122,27 @@ class StaffSkyline:
 
         if y_bot - h < floor_y:
             y_bot = floor_y + h
+        return y_bot
 
+    def place_above(
+        self,
+        x0: float,
+        x1: float,
+        height: float,
+        base_y_bottom: float,
+        pad: float = 2.0,
+        min_y: float = 0.0,
+        vpad: float = 0.0,
+    ) -> float:
+        """Place a box of ``height`` above/at ``base_y_bottom`` and reserve it.
+
+        Returns the lowest (largest Y) non-overlapping ``y_bottom <= base_y_bottom``
+        whose vertical span ``[y_bottom - height, y_bottom]`` does not collide with
+        any reserved box overlapping ``[x0 - pad, x1 + pad]``, clamped so
+        ``y_bottom - height >= min_y``.
+        """
+        h = max(0.0, float(height))
+        y_bot = self.query_above(x0, x1, h, base_y_bottom, pad=pad, min_y=min_y, vpad=vpad)
         self.reserve(x0, x1, y_bot - h, y_bot)
         return y_bot
 

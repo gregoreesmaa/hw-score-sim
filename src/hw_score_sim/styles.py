@@ -1309,6 +1309,8 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "beam_rest_stemlet_prob": (0.0, 1.0),
     "on_staff_whiteout_prob": (0.0, 1.0),
     "simile_unmarked_tuplet_prob": (0.0, 1.0),
+    "volta_stub_prob": (0.0, 1.0),
+    "volta_open_right_prob": (0.0, 1.0),
     # Biomechanical motor-coupling & multi-knot B-spline staff wander knobs
     "use_bspline_staff_prob": (0.0, 1.0),
     "staff_bspline_knots": (2.0, 16.0),
@@ -1394,6 +1396,8 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "beam_rest_stemlet_prob": 0.0,
     "on_staff_whiteout_prob": 0.0,
     "simile_unmarked_tuplet_prob": 0.0,
+    "volta_stub_prob": 0.0,
+    "volta_open_right_prob": 0.0,
     "colla_parte_prob": 0.0,
     "ditto_repeat_prob": 0.0,
     "whiteout_pasteover_prob": 0.0,
@@ -1807,6 +1811,13 @@ def _validate_and_normalize_style(name: str, spec: dict[str, Any]) -> dict[str, 
         out[tier_key] = tier_val
     out["render_score_metadata"] = bool(out["render_score_metadata"])
     out["preserve_lyric_case"] = bool(out["preserve_lyric_case"])
+    if "volta_hook_style" in out and out["volta_hook_style"] is not None:
+        vhk = str(out["volta_hook_style"]).strip().lower()
+        if vhk not in ("auto", "vertical_realbook", "angled", "classic"):
+            raise ValueError(
+                f"Style {name!r} has invalid volta_hook_style {out['volta_hook_style']!r}"
+            )
+        out["volta_hook_style"] = vhk
 
     if (
         out.get("pack") == "jazz_studio_copyist"
@@ -2066,7 +2077,7 @@ def interpolate_styles(
         "dynamic_archetype", "hairpin_archetype", "articulation_archetype",
         "dot_archetype", "tuplet_archetype", "grace_slash_archetype",
         "arpeggio_archetype", "courtesy_archetype", "brace_archetype",
-        "volta_archetype", "multibar_archetype", "l3_script_style",
+        "volta_archetype", "volta_hook_style", "multibar_archetype", "l3_script_style",
         "text_legibility_tier", "lyrics_font_tier", "header_font_tier",
         "chord_font_tier", "render_score_metadata", "preserve_lyric_case",
         "chord_font_style",
@@ -2517,6 +2528,41 @@ def sample_random_scribe(
             scribe["chord_shorthand_dialect"] = _pick_weighted(_chord_dialects, [0.56, 0.12, 0.12, 0.10, 0.10])
     if "chord_superscript_prob" not in scribe:
         scribe["chord_superscript_prob"] = 0.75 if _is_jazz else 0.25
+
+    from .expressive_glyphs import VOLTA_ARCHETYPES, VOLTA_HOOK_STYLES
+
+    if "volta_archetype" not in scribe or _explore_ab:
+        if _is_jazz:
+            scribe["volta_archetype"] = _pick_weighted(VOLTA_ARCHETYPES, [0.36, 0.08, 0.26, 0.24, 0.06])
+        elif _is_hist:
+            scribe["volta_archetype"] = _pick_weighted(VOLTA_ARCHETYPES, [0.34, 0.36, 0.04, 0.12, 0.14])
+        else:
+            scribe["volta_archetype"] = _pick_weighted(VOLTA_ARCHETYPES, [0.34, 0.26, 0.12, 0.18, 0.10])
+    if "volta_hook_style" not in scribe or _explore_ab:
+        if _is_jazz:
+            scribe["volta_hook_style"] = _pick_weighted(VOLTA_HOOK_STYLES, [0.05, 0.62, 0.23, 0.10])
+        elif _is_hist:
+            scribe["volta_hook_style"] = _pick_weighted(VOLTA_HOOK_STYLES, [0.05, 0.12, 0.03, 0.80])
+        else:
+            scribe["volta_hook_style"] = _pick_weighted(VOLTA_HOOK_STYLES, [0.05, 0.28, 0.17, 0.50])
+    if "volta_stub_prob" not in scribe:
+        if _is_tablet:
+            scribe["volta_stub_prob"] = 0.15
+        elif _is_jazz:
+            scribe["volta_stub_prob"] = round(float(rng.uniform(0.55, 0.88)), 4)
+        elif _is_hist:
+            scribe["volta_stub_prob"] = round(float(rng.uniform(0.0, 0.15)), 4)
+        else:
+            scribe["volta_stub_prob"] = round(float(rng.uniform(0.15, 0.40)), 4)
+    if "volta_open_right_prob" not in scribe:
+        if _is_tablet:
+            scribe["volta_open_right_prob"] = 0.25
+        elif _is_jazz:
+            scribe["volta_open_right_prob"] = round(float(rng.uniform(0.60, 0.90)), 4)
+        elif _is_hist:
+            scribe["volta_open_right_prob"] = round(float(rng.uniform(0.05, 0.25)), 4)
+        else:
+            scribe["volta_open_right_prob"] = round(float(rng.uniform(0.20, 0.50)), 4)
 
     if "staff_ruling_mode" not in scribe or (base_style is None and j > 0.0 and rng.random() < 0.35):
         if _is_tablet:

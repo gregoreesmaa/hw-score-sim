@@ -2028,7 +2028,9 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                     loc = (child.attrib.get("location") or "right").lower()
                     bstyle = (child.findtext("bar-style") or "").lower()
                     rep_el = child.find("repeat")
-                    end_el = child.find("ending")
+                    end_els = child.findall("ending")
+                    if not end_els:
+                        end_els = []
 
                     if loc == "left":
                         if rep_el is not None and rep_el.attrib.get("direction") == "forward":
@@ -2041,12 +2043,16 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                         elif bstyle in ("light-light", "double"):
                             right_barline = "double"
 
-                    if end_el is not None:
+                    for end_el in end_els:
                         etype = (end_el.attrib.get("type") or "").lower()
                         enum_attr = (end_el.attrib.get("number") or "1").strip() or "1"
                         raw_etxt = (end_el.text or "").strip()
                         etxt = raw_etxt if raw_etxt else f"{enum_attr}."
                         if etype == "start":
+                            for s in range(1, n_staves + 1):
+                                if s in open_volta and m_idx > open_volta[s].start_measure:
+                                    open_volta[s].end_measure = m_idx - 1
+                                    open_volta[s].closed_right = False
                             vb = VoltaBracket(
                                 text=etxt,
                                 start_measure=m_idx,
@@ -2744,6 +2750,16 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
                 )
                 resolve_polyphony_and_collisions(md)
                 staff_measures[s].append(md)
+
+        # Close any dangling open voltas (e.g. unclosed 2nd ending) to their start measure
+        # so they never stretch across the remainder of the score.
+        for s_v, vb_open in list(open_volta.items()):
+            vb_open.end_measure = vb_open.start_measure
+            vb_open.closed_right = False
+            for mi_v in range(vb_open.start_measure + 1, len(staff_measures[s_v])):
+                if staff_measures[s_v][mi_v].volta is vb_open:
+                    staff_measures[s_v][mi_v].volta = None
+        open_volta.clear()
 
         # Close any dangling open pedals / ottavas at the end of the part
         last_m_idx = max(0, len(xml_measures) - 1)
@@ -3511,12 +3527,14 @@ def _parse_mscx_xml(xml_bytes: bytes, source_path: str) -> ParsedScore:
                                     (v_el.findtext("beginText") if v_el is not None else None) or "1."
                                 ) or "1."
                                 v_endings = (v_el.findtext("endings") if v_el is not None else None) or ""
-                                v_num = v_endings.strip() or (re.sub(r"[^0-9,]", "", v_txt) or "1")
+                                v_num = v_endings.strip() or (re.sub(r"[^0-9,]", "", v_txt).strip(",") or "1")
+                                end_hook = (v_el.findtext("endHookType") if v_el is not None else None) or ""
+                                closed_r = end_hook.strip() != "0"
                                 open_volta = VoltaBracket(
                                     text=v_txt,
                                     start_measure=m_idx,
                                     end_measure=m_idx,
-                                    closed_right=True,
+                                    closed_right=closed_r,
                                     number=v_num,
                                 )
                                 volta_for_m = open_volta
@@ -4865,7 +4883,7 @@ def export_score_to_musicxml(
                 if raw_v_num and raw_v_num != "1":
                     volta_num = raw_v_num
                 else:
-                    v_digits = re.sub(r"[^0-9,]", "", volta_meas.volta.text or "")
+                    v_digits = re.sub(r"[^0-9,]", "", volta_meas.volta.text or "").strip(",")
                     volta_num = v_digits or raw_v_num or "1"
 
             has_repeat_left = any(meas_slices[si][m_idx].left_barline == "repeat_left" for si in range(n_staves))

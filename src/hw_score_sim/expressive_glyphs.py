@@ -169,6 +169,13 @@ VOLTA_ARCHETYPES: Tuple[str, ...] = (
     "double_roof_editorial",     # Double-stroked thick top bar
 )
 
+VOLTA_HOOK_STYLES: Tuple[str, ...] = (
+    "auto",
+    "vertical_realbook",
+    "angled",
+    "classic",
+)
+
 MULTIBAR_ARCHETYPES: Tuple[str, ...] = (
     "classic_h_bar",                # Thick horizontal bar + vertical end serifs
     "slanted_diagonal_bar",         # Old-style diagonal thick bar between serifs
@@ -2213,18 +2220,47 @@ def draw_navigation_glyph(
         draw_calligraphic_polyline(canvas, box, color_rgb, max(0.95, w * 0.85), lst, kind="articulation")
 
 
+def _resolve_volta_hook_style(
+    style: dict, arch: str, explicit: Optional[str] = None,
+) -> str:
+    raw = str(explicit if explicit is not None else style.get("volta_hook_style", "auto") or "auto").strip().lower()
+    if raw in ("vertical_realbook", "angled", "classic"):
+        return raw
+    if arch == "angled_hook_jazz":
+        return "angled"
+    l3_s = str(style.get("l3_script_style") or "").strip().lower()
+    blob = f"{style.get('name', '')} {style.get('era', '')}".lower()
+    if l3_s in ("jazz_copyist", "all_caps_copyist") or any(k in blob for k in ("jazz", "realbook", "real_book", "bigband", "broadway")):
+        return "vertical_realbook"
+    return "classic"
+
+
 def draw_volta_variant(
     canvas: StrokeCanvas, x0: float, x1: float, y_top: float, label: str,
     draw_left_hook: bool, draw_right_hook: bool, sp: float,
     color_rgb: RGBLike, style: dict, rng: np.random.Generator,
     text_fn: Callable[..., Any], archetype: Optional[str] = None,
+    hook_height_sp: Optional[float] = None,
+    label_size_scale: float = 1.0,
+    volta_hook_style: Optional[str] = None,
 ) -> None:
     arch = archetype or resolve_expressive_archetype(style, "volta_archetype")
-    w = max(1.0, sp * (0.16 if arch == "angled_hook_jazz" else 0.12))
-    hh = sp * 1.15
+    hk_style = _resolve_volta_hook_style(style, arch, explicit=volta_hook_style)
+    if hk_style == "vertical_realbook":
+        w = max(1.3, sp * float(rng.uniform(0.21, 0.27)))
+        hh = sp * (float(hook_height_sp) if hook_height_sp is not None else float(rng.uniform(1.50, 1.90)))
+    else:
+        w = max(1.0, sp * (0.16 if (arch == "angled_hook_jazz" or hk_style == "angled") else 0.12))
+        hh = sp * (float(hook_height_sp) if hook_height_sp is not None else 1.15)
+    hh = max(sp * 0.85, hh)
     ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
     m_jit = float(np.clip(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0, 0.0, 8.0))
-    y_r = y_top + (sp * float(rng.uniform(-0.22, 0.22)) if arch == "slanted_roof_hurried" else 0.0)
+    if arch == "slanted_roof_hurried":
+        y_r = y_top + sp * float(rng.uniform(-0.22, 0.22))
+    elif hk_style == "vertical_realbook":
+        y_r = y_top + sp * float(rng.uniform(-0.09, 0.07))
+    else:
+        y_r = y_top
     v_bow = 0.0
     hk_jit = 0.0
     lbl_dy = 0.0
@@ -2247,10 +2283,23 @@ def draw_volta_variant(
     draw_calligraphic_polyline(canvas, roof_pts, color_rgb, w, style, kind="volta")
     if arch == "double_roof_editorial":
         draw_calligraphic_polyline(canvas, roof_pts - np.array([[0.0, sp * 0.14]]), color_rgb, w * 0.75, style, kind="volta")
-    dx_hk = sp * 0.42 if arch == "angled_hook_jazz" else 0.0
+    if hk_style == "vertical_realbook":
+        dx_hk = sp * float(rng.uniform(-0.07, 0.07))
+    elif hk_style == "angled" or (hk_style != "classic" and arch == "angled_hook_jazz"):
+        dx_hk = sp * 0.42
+    else:
+        dx_hk = 0.0
     if draw_left_hook:
         draw_calligraphic_polyline(canvas, np.array([[x0, y_top], [x0 - dx_hk + hk_jit, y_top + hh]], dtype=np.float64), color_rgb, w, style, kind="volta")
-        text_fn(label, x0 + sp * 0.45, y_top + sp * 0.85 + lbl_dy, sp * 0.82)
+        if hk_style == "vertical_realbook":
+            lbl_x = x0 + sp * float(rng.uniform(0.24, 0.36))
+            lbl_y = y_top + sp * float(rng.uniform(0.72, 0.82)) + lbl_dy
+            lbl_sz = sp * float(rng.uniform(0.72, 0.82)) * float(label_size_scale)
+        else:
+            lbl_x = x0 + sp * 0.45
+            lbl_y = y_top + sp * 0.85 + lbl_dy
+            lbl_sz = sp * 0.82 * float(label_size_scale)
+        text_fn(label, lbl_x, lbl_y, lbl_sz)
     if draw_right_hook:
         draw_calligraphic_polyline(canvas, np.array([[x1, y_r], [x1 + dx_hk - hk_jit, y_r + hh]], dtype=np.float64), color_rgb, w, style, kind="volta")
 

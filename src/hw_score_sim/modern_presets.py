@@ -487,6 +487,10 @@ JAZZ_LEADSHEET_PRESET: Dict[str, Any] = {
     "measure_numbers_prob": 0.35,
     "measure_number_style": "boxed",
     "dynamic_archetype": "jazz_block_marker",
+    "volta_archetype": "classic_open_right",
+    "volta_hook_style": "vertical_realbook",
+    "volta_stub_prob": 0.78,
+    "volta_open_right_prob": 0.85,
     "l3_script_style": "jazz_copyist",
     "chord_font_style": "jazz",
     "use_scorestroke_vectors": True,
@@ -625,6 +629,14 @@ def _jitter_preset(spec: Dict[str, Any], name: str, rng: np.random.Generator) ->
         out["notehead_archetype"] = str(rng.choice(["slash", "slash", "heavy_wedge", "oval", "compact"]))
         out["l3_script_style"] = "all_caps_copyist"
         out["chord_font_style"] = "jazz"
+        out["volta_archetype"] = str(
+            rng.choice(["classic_open_right", "angled_hook_jazz", "slanted_roof_hurried", "classic_open_right"])
+        )
+        out["volta_hook_style"] = str(
+            rng.choice(["vertical_realbook", "vertical_realbook", "vertical_realbook", "angled"])
+        )
+        out["volta_stub_prob"] = round(float(rng.uniform(0.60, 0.85)), 3)
+        out["volta_open_right_prob"] = round(float(rng.uniform(0.65, 0.88)), 3)
         v = float(rng.uniform(0.085, 0.295))
         warm_t = float(rng.uniform(-0.016, 0.030))
         out["ink_rgb"] = (
@@ -954,7 +966,14 @@ def _jitter_jazz_leadsheet(
         )
     )
     out["chord_superscript_prob"] = round(float(rng.uniform(0.70, 0.95)), 3)
-    out["volta_archetype"] = str(rng.choice(["angled_hook_jazz", "angled_hook_jazz", "slanted_roof_hurried"]))
+    out["volta_archetype"] = str(
+        rng.choice(["classic_open_right", "angled_hook_jazz", "slanted_roof_hurried", "classic_open_right"])
+    )
+    out["volta_hook_style"] = str(
+        rng.choice(["vertical_realbook", "vertical_realbook", "vertical_realbook", "angled"])
+    )
+    out["volta_stub_prob"] = round(float(rng.uniform(0.65, 0.90)), 3)
+    out["volta_open_right_prob"] = round(float(rng.uniform(0.70, 0.92)), 3)
     out["use_scorestroke_vectors"] = True
     out["scorestroke_blend"] = round(float(rng.uniform(0.28, 0.45)), 3)
     out["font_seed"] = int(rng.integers(0, 2**31 - 1))

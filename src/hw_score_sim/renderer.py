@@ -188,7 +188,10 @@ def _estimate_system_vertical_extents(
                 for r in getattr(pm_t, "rehearsals", ()) or ()
             )
             has_nav = bool(getattr(pm_t, "navigations", None))
-            has_volta = getattr(pm_t, "volta", None) is not None
+            has_volta = getattr(pm_t, "volta", None) is not None or any(
+                m_i < len(p.measures) and getattr(p.measures[m_i], "volta", None) is not None
+                for p in parts[1:]
+            )
 
             above_stack_base = max(0.5 * top_center + 1.85, meas_top_note_sp + 0.35)
             if has_nav:
@@ -2519,6 +2522,9 @@ def _draw_volta_bracket(
     sys_idx: Optional[int] = None,
     measure_idx: Optional[int] = None,
     part_index: Optional[int] = None,
+    hook_height_sp: Optional[float] = None,
+    label_size_scale: float = 1.0,
+    volta_hook_style: Optional[str] = None,
 ) -> None:
     """Draw a volta repeat bracket ('1.', '2.') above the top staff (5 archetypes)."""
     expressive_glyphs.draw_volta_variant(
@@ -2532,6 +2538,9 @@ def _draw_volta_bracket(
             measure_idx=measure_idx,
             part_index=part_index,
         ),
+        hook_height_sp=hook_height_sp,
+        label_size_scale=label_size_scale,
+        volta_hook_style=volta_hook_style,
     )
 
 
@@ -6297,6 +6306,7 @@ def render_score_handwritten(
             pending_below_items: List[Dict[str, Any]] = []
             pending_lyrics: List[Dict[str, Any]] = []
             pending_voltas: List[Tuple[int, float, float, Any]] = []
+            volta_meta_by_m: Dict[int, Dict[str, Any]] = {}
 
             def _queue_measure_annotations(
                 m_obj: Any,
@@ -6547,19 +6557,92 @@ def render_score_handwritten(
                                 vb = _p_v.measures[m_idx].volta
                                 break
                     if vb is not None:
-                        vx0 = bx0 + sp * 0.15
-                        vx1 = bx1 - sp * 0.15
-                        if (
-                            m_idx == vb.end_measure
-                            and not vb.closed_right
-                            and (
-                                str(style.get("l3_script_style") or "").strip().lower() in ("jazz_copyist", "all_caps_copyist")
-                                or str(style.get("volta_archetype") or "").strip().lower() == "angled_hook_jazz"
-                            )
+                        if rel_m == 0 and drew_hdr_here:
+                            vx0 = max(bx0 + sp * 0.15, min_post_hdr_x - sp * 0.30)
+                        elif meas.left_barline == "repeat_left":
+                            vx0 = max(bx0 + sp * 0.35, min_post_hdr_x - sp * 0.30)
+                        elif rel_m > 0 and str(bar_styles_sys[rel_m - 1] or "").lower() in ("repeat_right", "repeat-right", "repeat_both", "repeat-both", "double", "final"):
+                            vx0 = bx0 + sp * 0.32
+                        else:
+                            vx0 = bx0 + sp * 0.15
+                        vx1_full = max(vx0 + sp * 2.0, bx1 - sp * 0.15)
+                        vx1 = vx1_full
+
+                        _v_arch = str(
+                            style.get("volta_archetype")
+                            or expressive_glyphs.resolve_expressive_archetype(style, "volta_archetype")
+                        ).strip().lower()
+                        _v_hk_style = expressive_glyphs._resolve_volta_hook_style(style, _v_arch)
+                        _is_jazz_v = (
+                            str(style.get("l3_script_style") or "").strip().lower() in ("jazz_copyist", "all_caps_copyist")
+                            or _v_arch == "angled_hook_jazz"
+                            or _v_hk_style == "vertical_realbook"
+                        )
+                        _v_seed = (
+                            int(seed) * 2654435761
+                            ^ (int(vb.start_measure) * 73856093)
+                            ^ (sum(ord(ch) for ch in str(vb.text or "")) * 19349663)
+                            ^ 0x564F4C54
+                        ) & 0x7FFFFFFF
+                        _v_rng = np.random.default_rng(_v_seed)
+
+                        _stub_p = float(np.clip(style.get("volta_stub_prob", 0.0) or 0.0, 0.0, 1.0))
+                        _open_p = float(np.clip(style.get("volta_open_right_prob", 0.0) or 0.0, 0.0, 1.0))
+                        if _v_arch == "closed_box_both_hooks":
+                            _use_stub = False
+                            _force_open_right = False
+                        else:
+                            if _stub_p <= 0.0 and not vb.closed_right and _is_jazz_v:
+                                _stub_p = 0.72
+                            _use_stub = bool(_v_rng.random() < _stub_p)
+                            _force_open_right = bool(_v_rng.random() < _open_p)
+
+                        if _is_jazz_v or _use_stub:
+                            _is_nested_chord = bool(_v_rng.random() < 0.88)
+                        elif (
+                            not bool(style.get("dense_archival", False))
+                            and not bool(style.get("hairline_ink_mode"))
+                            and _v_arch != "closed_box_both_hooks"
                         ):
-                            # Real Book open-right volta roofs frequently end at 55-90% of bar width
-                            vx1 = vx0 + max(sp * 4.0, (vx1 - vx0) * float(np_rng.uniform(0.55, 0.92)))
-                        pending_voltas.append((m_idx, vx0, vx1, vb))
+                            _is_nested_chord = bool(_v_rng.random() < 0.35)
+                        else:
+                            _is_nested_chord = False
+
+                        _stub_frac = float(_v_rng.uniform(0.36, 0.62))
+                        _open_end_frac = float(_v_rng.uniform(0.55, 0.92))
+
+                        if _use_stub:
+                            if m_idx == vb.start_measure:
+                                vx1 = min(vx1_full, vx0 + max(sp * 2.6, (vx1_full - vx0) * _stub_frac))
+                                volta_meta_by_m[m_idx] = {
+                                    "vx0": vx0,
+                                    "vx1": vx1,
+                                    "vx1_full": vx1_full,
+                                    "bx0": bx0,
+                                    "bx1": bx1,
+                                    "vb": vb,
+                                    "use_stub": True,
+                                    "force_open_right": True,
+                                    "is_nested_chord": _is_nested_chord,
+                                    "nested_chords": [],
+                                }
+                                pending_voltas.append((m_idx, vx0, vx1, vb))
+                        else:
+                            if m_idx == vb.end_measure and (not vb.closed_right or _force_open_right) and _is_jazz_v:
+                                vx1 = min(vx1_full, vx0 + max(sp * 3.5, (vx1_full - vx0) * _open_end_frac))
+                            volta_meta_by_m[m_idx] = {
+                                "vx0": vx0,
+                                "vx1": vx1,
+                                "vx1_full": vx1_full,
+                                "bx0": bx0,
+                                "bx1": bx1,
+                                "vb": vb,
+                                "use_stub": False,
+                                "force_open_right": _force_open_right,
+                                "is_nested_chord": _is_nested_chord,
+                                "nested_chords": [],
+                            }
+                            pending_voltas.append((m_idx, vx0, vx1, vb))
 
                 # Multi-bar rest shortcut
                 mrep_bars = int(getattr(meas, "measure_repeat", 0) or 0)
@@ -8887,13 +8970,42 @@ def render_score_handwritten(
                     disp_h = _format_chord_shorthand_dialect(harm.text, _chord_dialect_s)
                     w_h = max(sp * 1.3, _est_txt_width(disp_h, sp * 1.08, preserve_case=True) + sp * 0.35)
                     has_fr = getattr(harm, "frame", None) is not None
+                    vm_h = volta_meta_by_m.get(m_i_h) if s_idx == 0 else None
+                    is_nested_h = bool(
+                        vm_h is not None
+                        and not has_fr
+                        and vm_h["is_nested_chord"]
+                    )
+                    if is_nested_h and vm_h is not None and m_i_h == vm_h["vb"].start_measure:
+                        v_lbl_w_h = max(sp * 0.85, _est_txt_width(str(vm_h["vb"].text or "1."), sp * 0.78, preserve_case=True) + sp * 0.22)
+                        v_lbl_x1_h = vm_h["vx0"] + sp * 0.45 + v_lbl_w_h
+                        if hx - sp * 0.25 < v_lbl_x1_h + sp * 0.35:
+                            next_h_xs = [
+                                float(it2["x"])
+                                for it2 in pending_above_items
+                                if it2.get("kind") == "harmony"
+                                and it2.get("m_idx") == m_i_h
+                                and float(it2.get("x", 0.0)) > hx + sp * 0.25
+                            ]
+                            next_hx = min(next_h_xs) if next_h_xs else None
+                            target_hx = v_lbl_x1_h + sp * 0.62
+                            max_hx = float(vm_h["bx1"]) - w_h - sp * 0.25
+                            if next_hx is not None:
+                                max_hx = min(max_hx, next_hx - w_h - sp * 0.45)
+                            if target_hx > hx and target_hx <= max_hx:
+                                hx = target_hx
+
                     hx0_b = min(hx - sp * 0.35, hx + sp * 0.5 - sp * 1.3) if has_fr else (hx - sp * 0.35)
                     hx1_b = max(hx - sp * 0.25 + w_h, hx + sp * 0.5 + sp * 1.3) if has_fr else (hx - sp * 0.25 + w_h)
                     h_box_h = sp * (4.95 if has_fr else 1.70)
-                    base_y_bot_h = float(y_fn_2(hx, staff_top_off_s)) - sp * 1.55
+                    base_y_bot_h = float(y_fn_2(hx, staff_top_off_s)) - sp * (1.42 if is_nested_h else 1.55)
                     y_bot_h = skyline.place_above(
                         hx0_b, hx1_b, h_box_h, base_y_bot_h, pad=sp * 0.12, min_y=_abv_min_y(hx0_b, hx1_b), vpad=sp * 0.25
                     )
+                    if is_nested_h and vm_h is not None:
+                        vm_h["nested_chords"].append((hx0_b, hx1_b, y_bot_h - h_box_h, y_bot_h))
+                        if vm_h["use_stub"] and hx0_b < vm_h["vx1_full"] - sp * 1.2:
+                            vm_h["vx1"] = min(vm_h["vx1_full"], max(vm_h["vx1"], hx1_b + sp * 0.45))
                     hy = y_bot_h - sp * 0.35
                     _draw_harmony_symbol(
                         canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng,
@@ -8979,8 +9091,12 @@ def render_score_handwritten(
 
             # Grouped Volta brackets (top staff of system) placed AFTER chords/tempos and BEFORE rehearsals
             if pending_voltas:
+                refreshed_voltas: List[Tuple[int, float, float, Any]] = []
+                for v_m, v_x0, v_x1, v_b in pending_voltas:
+                    vm_u = volta_meta_by_m.get(v_m)
+                    refreshed_voltas.append((v_m, v_x0, float(vm_u["vx1"]) if vm_u is not None else v_x1, v_b))
                 volta_groups: List[List[Tuple[int, float, float, Any]]] = []
-                for v_entry in pending_voltas:
+                for v_entry in refreshed_voltas:
                     v_m, v_x0, v_x1, v_b = v_entry
                     if (
                         volta_groups
@@ -8995,13 +9111,64 @@ def render_score_handwritten(
                 for v_grp in volta_groups:
                     gx0 = min(it[1] for it in v_grp)
                     gx1 = max(it[2] for it in v_grp)
-                    base_y_bot_v = min(float(y_fn_2(gx0, staff_top_off_s)), float(y_fn_2(gx1, staff_top_off_s))) - sp * 1.85
                     min_y_v = _abv_min_y(gx0, gx1)
-                    y_bot_v = skyline.place_above(
-                        gx0, gx1, sp * 1.45, base_y_bot_v, pad=sp * 0.20, min_y=min_y_v, vpad=sp * 0.25
-                    )
-                    vy_grp = max(min_y_v + sp * 0.15, y_bot_v - sp * 1.25)
+                    staff_top_v = min(float(y_fn_2(gx0, staff_top_off_s)), float(y_fn_2(gx1, staff_top_off_s)))
+                    v_meta0 = volta_meta_by_m.get(v_grp[0][0])
+                    v_b0 = v_grp[0][3]
+                    nested_chords_grp: List[Tuple[float, float, float, float]] = []
+                    for _vm_i, _, _, _ in v_grp:
+                        _vm_d = volta_meta_by_m.get(_vm_i)
+                        if _vm_d is not None and _vm_d["nested_chords"]:
+                            nested_chords_grp.extend(_vm_d["nested_chords"])
+                    nested_active = bool(v_meta0 is not None and v_meta0["is_nested_chord"] and nested_chords_grp)
+
+                    lbl_sz_v = sp * 0.80
+                    lbl_w_v = max(sp * 0.85, _est_txt_width(str(v_b0.text or "1."), lbl_sz_v, preserve_case=True) + sp * 0.24)
+                    lbl_x0_v = gx0 + sp * 0.26
+                    lbl_x1_v = gx0 + sp * 0.45 + lbl_w_v
+
+                    hook_h_sp_v: Optional[float] = None
+                    if nested_active:
+                        base_y_bot_roof = staff_top_v - sp * 2.40
+                        y_bot_roof = skyline.query_above(
+                            gx0, gx1, sp * 0.52, base_y_bot_roof, pad=sp * 0.12, min_y=min_y_v, vpad=sp * 0.14
+                        )
+                        vy_roof = y_bot_roof - sp * 0.46
+                        base_y_bot_lbl = staff_top_v - sp * 1.75
+                        y_bot_lbl = skyline.query_above(
+                            lbl_x0_v - sp * 0.05, lbl_x1_v + sp * 0.08, sp * 1.08, base_y_bot_lbl,
+                            pad=sp * 0.08, min_y=min_y_v, vpad=sp * 0.12,
+                        )
+                        vy_lbl = y_bot_lbl - sp * 1.02
+                        vy_grp = max(min_y_v + sp * 0.08, min(vy_roof, vy_lbl))
+
+                        hk_obs = [
+                            b.y_top
+                            for b in skyline._x_overlapping(gx0, gx0, pad=sp * 0.22)
+                            if b.y_top > vy_grp + sp * 0.30
+                        ]
+                        obs_top_hk = min(hk_obs) if hk_obs else staff_top_v
+                        max_ch_bot = max(ch[3] for ch in nested_chords_grp)
+                        hook_bot = min(obs_top_hk - sp * 0.25, max(max_ch_bot - sp * 0.08, vy_grp + sp * 1.55))
+                        hook_h_sp_v = float(np.clip((hook_bot - vy_grp) / max(1e-3, sp), 1.25, 2.25))
+
+                        skyline.reserve(gx0, gx1, vy_grp - sp * 0.15, vy_grp + sp * 0.32)
+                        skyline.reserve(lbl_x0_v, lbl_x1_v, vy_grp, vy_grp + sp * 1.08)
+                        skyline.reserve(gx0 - sp * 0.22, gx0 + sp * 0.22, vy_grp, vy_grp + hook_h_sp_v * sp)
+                    else:
+                        base_y_bot_v = staff_top_v - sp * 1.85
+                        y_bot_v = skyline.place_above(
+                            gx0, gx1, sp * 1.45, base_y_bot_v, pad=sp * 0.20, min_y=min_y_v, vpad=sp * 0.25
+                        )
+                        vy_grp = max(min_y_v + sp * 0.15, y_bot_v - sp * 1.25)
+
                     for v_m, v_x0, v_x1, v_b in v_grp:
+                        vm_m = volta_meta_by_m.get(v_m)
+                        draw_r_hk = (
+                            v_m == v_b.end_measure
+                            and v_b.closed_right
+                            and not bool(vm_m and (vm_m["use_stub"] or vm_m["force_open_right"]))
+                        )
                         _draw_volta_bracket(
                             canvas=canvas,
                             stroke_mod=stroke_engine,
@@ -9010,7 +9177,7 @@ def render_score_handwritten(
                             y_top=vy_grp,
                             label=v_b.text,
                             draw_left_hook=(v_m == v_b.start_measure),
-                            draw_right_hook=(v_m == v_b.end_measure and v_b.closed_right),
+                            draw_right_hook=draw_r_hk,
                             sp=sp,
                             ink_rgb=ink_rgb,
                             style=style,
@@ -9019,6 +9186,7 @@ def render_score_handwritten(
                             sys_idx=sys_lay.system_index,
                             measure_idx=v_m,
                             part_index=st_lay.part_index,
+                            hook_height_sp=hook_h_sp_v,
                         )
 
             for item in pending_above_items:
