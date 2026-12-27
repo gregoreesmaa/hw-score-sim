@@ -1104,6 +1104,7 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
 
     creators: List[Tuple[str, str]] = []
     rights: List[str] = []
+    hide_empty_staves = False
     ident_el = root.find("identification")
     if ident_el is not None:
         for cr_el in ident_el.findall("creator"):
@@ -1115,6 +1116,10 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
             r_txt = (r_el.text or "").strip()
             if r_txt:
                 rights.append(r_txt)
+        for mf_el in ident_el.findall("miscellaneous/miscellaneous-field"):
+            if (mf_el.attrib.get("name") or "").strip() == "hideEmptyStaves":
+                if (mf_el.text or "").strip().lower() in ("1", "true", "yes"):
+                    hide_empty_staves = True
 
     credits: List[ScoreCredit] = []
     for cr_el in root.findall("credit"):
@@ -2950,6 +2955,7 @@ def _parse_musicxml_xml(xml_data: Union[bytes, str], source_path: str) -> Parsed
         creators=creators,
         rights=rights,
         credits=credits,
+        hide_empty_staves=hide_empty_staves,
     )
 
 
@@ -4459,7 +4465,11 @@ def export_score_to_musicxml(
         ET.SubElement(root, "movement-title").text = str(score.movement_title)
     creators_out = list(getattr(score, "creators", ()) or ())
     rights_out = list(getattr(score, "rights", ()) or ())
-    if creators_out or rights_out:
+    eff_hide_empty_out = bool(
+        getattr(score, "hide_empty_staves", False)
+        or (style is not None and style.get("hide_empty_staves", False))
+    )
+    if creators_out or rights_out or eff_hide_empty_out:
         ident_el = ET.SubElement(root, "identification")
         for role, cname in creators_out:
             if not cname:
@@ -4471,6 +4481,10 @@ def export_score_to_musicxml(
         for r_txt in rights_out:
             if r_txt:
                 ET.SubElement(ident_el, "rights").text = str(r_txt)
+        if eff_hide_empty_out:
+            misc_el = ET.SubElement(ident_el, "miscellaneous")
+            mf_el = ET.SubElement(misc_el, "miscellaneous-field", name="hideEmptyStaves")
+            mf_el.text = "1"
     for cred in (getattr(score, "credits", ()) or ()):
         if not getattr(cred, "text", None):
             continue
@@ -5596,4 +5610,214 @@ def export_score_to_musicxml(
     out.parent.mkdir(parents=True, exist_ok=True)
     tree = ET.ElementTree(root)
     tree.write(out, encoding="utf-8", xml_declaration=True)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Opt-in v47 Handwritten '%' Measure-Repeat Injection (beKern-Synchronized)
+# ---------------------------------------------------------------------------
+
+
+def _measure_repeat_content_signature(meas: MeasureData) -> Optional[Tuple[Any, ...]]:
+    """Return a canonical content signature if ``meas`` is eligible for 1-bar ``mrep-1`` repeat, else ``None``."""
+    if int(getattr(meas, "measure_repeat", 0) or 0) != 0:
+        return None
+    if int(getattr(meas, "multi_bar_rest", 0) or 0) > 1:
+        return None
+    if bool(getattr(meas, "staff_hidden", False)) or bool(getattr(meas, "slash_style", False)):
+        return None
+    if meas.clef_change or meas.key_change or meas.time_change:
+        return None
+    if meas.volta is not None or getattr(meas, "mid_changes", None) or getattr(meas, "inst_change", None):
+        return None
+    if getattr(meas, "tempos", None) or getattr(meas, "rehearsals", None) or getattr(meas, "navigations", None):
+        return None
+
+    has_note = False
+    ev_sigs: List[Tuple[Any, ...]] = []
+    open_ties = 0
+    open_slur_ids: List[int] = []
+    for ev in meas.events:
+        if isinstance(ev, NoteEvent):
+            has_note = True
+            t_stops = tuple(bool(x) for x in (getattr(ev, "tie_stops", ()) or ()))
+            t_starts = tuple(bool(x) for x in (getattr(ev, "tie_starts", ()) or ()))
+            n_tie_stops = sum(1 for x in t_stops if x)
+            n_tie_starts = sum(1 for x in t_starts if x)
+            if n_tie_stops > open_ties:
+                return None
+            open_ties = open_ties - n_tie_stops + n_tie_starts
+            s_stops = tuple(int(x) for x in (getattr(ev, "slur_stops", ()) or ()))
+            s_starts = tuple(int(x) for x in (getattr(ev, "slur_starts", ()) or ()))
+            for sid in s_stops:
+                if sid not in open_slur_ids:
+                    return None
+                open_slur_ids.remove(sid)
+            for sid in s_starts:
+                open_slur_ids.append(sid)
+            bends_sig = tuple(
+                tuple(b) if isinstance(b, list) else b
+                for b in (getattr(ev, "bends", ()) or ())
+            )
+            ev_sigs.append(
+                (
+                    "note",
+                    int(getattr(ev, "voice", 1) or 1),
+                    round(float(ev.beat_offset), 4),
+                    round(float(ev.beats), 4),
+                    str(ev.duration_kind),
+                    int(ev.dots),
+                    tuple(int(s) for s in ev.staff_steps),
+                    tuple(ev.accidentals),
+                    tuple(ev.pitches_info),
+                    bool(ev.is_grace),
+                    bool(getattr(ev, "grace_slash", False)),
+                    ev.tuplet_actual,
+                    ev.tuplet_normal,
+                    tuple(ev.articulations),
+                    bool(getattr(ev, "unpitched", False)),
+                    bool(getattr(ev, "is_cue", False)),
+                    tuple(getattr(ev, "noteheads", ()) or ()),
+                    tuple(bool(x) for x in (getattr(ev, "courtesy_accidentals", ()) or ())),
+                    tuple(getattr(ev, "strings", ()) or ()),
+                    tuple(getattr(ev, "frets", ()) or ()),
+                    bends_sig,
+                    tuple(str(x) for x in (getattr(ev, "fingerings", ()) or ())),
+                    getattr(ev, "sticking", None),
+                    t_starts,
+                    t_stops,
+                    len(s_starts),
+                    len(s_stops),
+                    tuple(ev.lyrics),
+                )
+            )
+        elif isinstance(ev, RestEvent):
+            if ev.is_measure_rest:
+                return None
+            ev_sigs.append(
+                (
+                    "rest",
+                    int(getattr(ev, "voice", 1) or 1),
+                    round(float(ev.beat_offset), 4),
+                    round(float(ev.beats), 4),
+                    str(ev.duration_kind),
+                    int(ev.dots),
+                    ev.tuplet_actual,
+                    ev.tuplet_normal,
+                    tuple(ev.articulations),
+                    bool(getattr(ev, "hidden", False)),
+                )
+            )
+    if not has_note or open_ties != 0 or open_slur_ids:
+        return None
+
+    dyn_sigs = tuple(
+        (round(float(d.beat_offset), 4), str(d.text), str(d.placement))
+        for d in getattr(meas, "dynamics", ()) or ()
+    )
+    harm_sigs = tuple(
+        (round(float(h.beat_offset), 4), str(h.text), str(h.placement))
+        for h in getattr(meas, "harmonies", ()) or ()
+    )
+    fb_sigs = tuple(
+        (round(float(fb.beat_offset), 4), tuple(fb.figures), bool(fb.extend))
+        for fb in getattr(meas, "figured_bass", ()) or ()
+    )
+    return (
+        str(meas.clef),
+        int(meas.key_fifths),
+        tuple(meas.time_sig),
+        tuple(ev_sigs),
+        dyn_sigs,
+        harm_sigs,
+        fb_sigs,
+    )
+
+
+def apply_v47_mrep_positions(
+    score: ParsedScore,
+    positions: Sequence[Tuple[int, int]],
+    *,
+    inplace: bool = False,
+) -> ParsedScore:
+    """Apply explicit ``(part_index, measure_index)`` 1-bar ``mrep-1`` markers onto ``score``."""
+    out = score if inplace else copy.deepcopy(score)
+    for p_i, m_i in positions:
+        if 0 <= int(p_i) < len(out.parts):
+            part = out.parts[int(p_i)]
+            if 0 <= int(m_i) < len(part.measures):
+                md = part.measures[int(m_i)]
+                md.measure_repeat = 1
+                md.events = [RestEvent(duration_kind="whole", is_measure_rest=True, voice=1)]
+    return out
+
+
+def inject_v47_measure_repeats(
+    score: ParsedScore,
+    v47_mrep_inject_prob: float = 0.0,
+    *,
+    seed: int = 42,
+    rng: Optional[Any] = None,
+    system_starts: Optional[Sequence[int]] = None,
+    inplace: bool = False,
+) -> ParsedScore:
+    """Convert consecutive identical measures into ``mrep-1`` (``%``) repeats with probability ``v47_mrep_inject_prob``.
+
+    Legacy default ``0.0`` returns ``score`` untouched. When ``> 0.0``, eligible
+    consecutive identical measures (excluding ``system_starts``) receive
+    ``measure_repeat = 1`` and synchronized full-measure-rest events so
+    ``export_score_to_musicxml`` / ``beKern`` emit ``mrep-1`` while ``renderer``
+    draws handwritten ``%`` / ``//`` ``MEASURE_REPEAT_ARCHETYPES``.
+    """
+    prob = max(0.0, min(1.0, float(v47_mrep_inject_prob or 0.0)))
+    if prob <= 0.0:
+        return score
+
+    if rng is None:
+        import numpy as np
+
+        eff_rng = np.random.default_rng((int(seed) ^ 0x4D524550) & 0x7FFFFFFF)
+    else:
+        eff_rng = rng
+
+    sys_start_set = {int(m) for m in system_starts} if system_starts is not None else set()
+    out = score if inplace else copy.deepcopy(score)
+
+    for part in out.parts:
+        spanner_measures: set[int] = set()
+        for span_attr in ("hairpins", "ottavas", "pedals", "tremolo_spans", "trill_lines", "glissandos"):
+            for spn in getattr(part, span_attr, ()) or ():
+                s_m = int(getattr(spn, "start_measure", 0))
+                e_m = int(getattr(spn, "end_measure", -1))
+                for k in range(max(0, s_m), min(len(part.measures), e_m + 1)):
+                    spanner_measures.add(k)
+        for span_attr in ("ties", "slurs"):
+            for spn in getattr(part, span_attr, ()) or ():
+                s_m = int(getattr(spn, "start_measure", 0))
+                e_m = int(getattr(spn, "end_measure", -1))
+                if s_m != e_m:
+                    for k in range(max(0, s_m), min(len(part.measures), e_m + 1)):
+                        spanner_measures.add(k)
+
+        orig_sigs = [_measure_repeat_content_signature(m) for m in part.measures]
+        for m_i in range(1, len(part.measures)):
+            if m_i in spanner_measures or (m_i - 1) in spanner_measures:
+                continue
+            prev_m = part.measures[m_i - 1]
+            cur_m = part.measures[m_i]
+            if prev_m.barline not in ("single", "none", ""):
+                continue
+            if cur_m.left_barline not in ("none", "single", ""):
+                continue
+            sig_prev = orig_sigs[m_i - 1]
+            sig_cur = orig_sigs[m_i]
+            if sig_prev is None or sig_cur != sig_prev:
+                continue
+            roll = float(eff_rng.random())
+            if m_i in sys_start_set:
+                continue
+            if roll < prob:
+                cur_m.measure_repeat = 1
+                cur_m.events = [RestEvent(duration_kind="whole", is_measure_rest=True, voice=1)]
+
     return out

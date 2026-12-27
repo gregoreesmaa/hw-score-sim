@@ -11,7 +11,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Mapping, Optional, Union
 
 import numpy as np
 
@@ -195,6 +195,109 @@ def is_historical_text_era(style: dict[str, Any]) -> bool:
     ):
         return True
     return False
+
+
+def is_18c_19c_historical_era(style: Mapping[str, Any]) -> bool:
+    """Return True when a style represents an 18c-19c historical/archival manuscript."""
+    if style.get("modern_preset") or bool(style.get("is_tablet_stylus")):
+        return False
+
+    raw_vals = [
+        str(style.get("subera") or "").strip().lower(),
+        str(style.get("era_bucket") or "").strip().lower(),
+        str(style.get("era") or "").strip().lower(),
+    ]
+    combined = " ".join(v for v in raw_vals if v)
+    modern_tokens = (
+        "20c",
+        "21c",
+        "modern",
+        "contemporary",
+        "mid_century",
+        "1920s",
+        "1940s",
+        "1950s",
+        "1960s",
+        "1970s",
+        "avant_garde",
+        "jazz",
+        "studio",
+        "broadway",
+        "early_20c",
+    )
+    if any(tok in combined for tok in modern_tokens):
+        return False
+
+    hist_18c_19c_tokens = (
+        "baroque",
+        "classical",
+        "romantic",
+        "galant",
+        "archival",
+        "impressionist",
+        "18c",
+        "19c",
+        "<=18c",
+        "historical_le18c",
+        "historical_19c",
+        "historical",
+    )
+    if any(tok in combined for tok in hist_18c_19c_tokens):
+        return True
+    if "renaissance" in combined:
+        return False
+
+    if (
+        bool(style.get("historical_clean"))
+        or bool(style.get("historical_era"))
+        or bool(style.get("dense_archival"))
+        or bool(style.get("dense_landscape"))
+        or style.get("archival_layout_profile") is not None
+        or str(style.get("sepia_mode") or "none").strip().lower() not in ("", "none")
+    ):
+        return True
+
+    blob = " ".join(
+        [
+            str(style.get("name") or ""),
+            " ".join(str(t) for t in (style.get("tags") or ())),
+        ]
+    ).lower()
+    if any(tok in blob for tok in modern_tokens):
+        return False
+    return any(tok in blob for tok in ("18c", "19c", "baroque", "classical", "romantic", "archival"))
+
+
+def resolve_keysig_hard_negative_prob(
+    style: Mapping[str, Any],
+    *,
+    fifths: Optional[int] = None,
+    v47_keysig_18c19c_boost: Optional[bool] = None,
+) -> float:
+    """Resolve effective ``keysig_hard_negative_prob`` for a key signature.
+
+    Legacy default is ``0.20``. When opt-in ``v47_keysig_18c19c_boost=True`` is
+    active on an 18c-19c historical style and ``|fifths| in {1, 2}``, boosts
+    hard-negative sampling probability to ``0.40`` (unless the caller explicitly
+    pinned ``keysig_hard_negative_prob``).
+    """
+    raw_prob = style.get("keysig_hard_negative_prob")
+    base_prob = 0.20 if raw_prob is None else float(np.clip(float(raw_prob), 0.0, 1.0))
+    boost_on = (
+        bool(v47_keysig_18c19c_boost)
+        if v47_keysig_18c19c_boost is not None
+        else bool(style.get("v47_keysig_18c19c_boost", False))
+    )
+    explicit_override = bool(style.get("_keysig_hard_negative_prob_explicit", False))
+    if (
+        boost_on
+        and not explicit_override
+        and is_18c_19c_historical_era(style)
+        and fifths is not None
+        and abs(int(fifths)) in (1, 2)
+    ):
+        base_prob = max(base_prob, 0.40)
+    return round(float(np.clip(base_prob, 0.0, 1.0)), 4)
 
 
 def sample_text_legibility_tier(
@@ -1519,6 +1622,9 @@ HW_SPACING_MODES: tuple[str, ...] = (
 def sample_v70_variance_options(
     style: dict[str, Any],
     rng: np.random.Generator,
+    *,
+    v47_keysig_18c19c_boost: bool = False,
+    v47_mrep_inject_prob: float = 0.0,
 ) -> dict[str, Any]:
     """Sample VARIANCE.md v7.0 / arXiv:2610.28899 spacing, crossing-markup, M10 & RealBook header knobs."""
     era = str(style.get("era", "")).lower()
@@ -1579,6 +1685,11 @@ def sample_v70_variance_options(
             out["omit_cont_header_prob"] = round(float(rng.uniform(0.08, 0.15)), 4)
         else:
             out["omit_cont_header_prob"] = 0.0
+    if v47_keysig_18c19c_boost:
+        out["v47_keysig_18c19c_boost"] = True
+    eff_mrep_p = float(np.clip(float(v47_mrep_inject_prob or 0.0), 0.0, 1.0))
+    if eff_mrep_p > 0.0:
+        out["v47_mrep_inject_prob"] = round(eff_mrep_p, 4)
     return out
 
 LIGATURE_PATTERNS: tuple[str, ...] = (

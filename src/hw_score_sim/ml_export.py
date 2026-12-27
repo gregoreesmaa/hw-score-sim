@@ -42,7 +42,12 @@ from .manuscript_marks import (
     _PROSE_LAYOUT_TAG_MAP,
     map_prose_layout_class,
 )
-from .musescore_compat import ParsedScore, export_score_to_musicxml, parse_score
+from .musescore_compat import (
+    ParsedScore,
+    apply_v47_mrep_positions,
+    export_score_to_musicxml,
+    parse_score,
+)
 
 SCHEMA_VERSION: str = "1.0"
 
@@ -472,11 +477,20 @@ def build_micro_v6(
     if harm_style in (None, "", "none"):
         harm_style = st.get("chord_font_style") or "auto"
 
+    hm = meta.get("handoff_meta") if isinstance(meta.get("handoff_meta"), dict) else {}
+    hide_empty_staves_val = bool(
+        meta.get("hide_empty_staves")
+        or st.get("hide_empty_staves")
+        or hm.get("hide_empty_staves")
+        or meta.get("frenched_collapse_empty_staves")
+        or st.get("frenched_collapse_empty_staves")
+    )
+
     out: Dict[str, Any] = {
         "schema": "micro_v6",
         "renderer": "hw_score_sim",
         "svg_perturbed": False,
-        "hide_empty_staves": False,
+        "hide_empty_staves": hide_empty_staves_val,
         "gt_invariance_ok": True,
         "manifold_mode": manifold_mode,
         "archetype_id": archetype_id,
@@ -1262,7 +1276,7 @@ def _materialize_score_input(
     if isinstance(score_path_or_xml, ParsedScore):
         tmp_xml = tmp_dir / "input_score.musicxml"
         export_score_to_musicxml(score_path_or_xml, tmp_xml)
-        return tmp_xml, score_path_or_xml.source_path or "<ParsedScore>", score_path_or_xml
+        return tmp_xml, score_path_or_xml.source_path or "<ParsedScore>", copy.deepcopy(score_path_or_xml)
 
     if _is_inline_xml(score_path_or_xml):
         xml_text = str(score_path_or_xml)
@@ -1310,6 +1324,9 @@ def render_sample(
     raw_anchor_prob: Optional[float] = None,
     real_paper_bank: Optional[Union[str, Path, Sequence[Any], bool]] = None,
     real_paper_prob: float = 1.0,
+    hide_empty_staves: Optional[bool] = None,
+    v47_keysig_18c19c_boost: bool = False,
+    v47_mrep_inject_prob: float = 0.0,
 ) -> RenderSample:
     """Render a score in memory and return a `RenderSample` with schema-1.0 GT metadata.
 
@@ -1389,7 +1406,21 @@ def render_sample(
             raw_anchor_prob=raw_anchor_prob,
             real_paper_bank=real_paper_bank,
             real_paper_prob=real_paper_prob,
+            hide_empty_staves=hide_empty_staves,
+            v47_keysig_18c19c_boost=bool(v47_keysig_18c19c_boost),
+            v47_mrep_inject_prob=float(v47_mrep_inject_prob or 0.0),
         )
+
+        # Synchronize any v47 injected measure repeats and cutaway setting onto parsed_score for MusicXML slices
+        eff_hide_empty = bool(raw_gt.get("hide_empty_staves", False))
+        mrep_injected_positions = raw_gt.get("mrep_injected_measures")
+        if mrep_injected_positions:
+            parsed_score = apply_v47_mrep_positions(
+                parsed_score, mrep_injected_positions, inplace=False
+            )
+        else:
+            parsed_score = copy.deepcopy(parsed_score)
+        parsed_score.hide_empty_staves = eff_hide_empty
 
         # Load PIL image cleanly into memory before temp directory cleanup
         with Image.open(out_png) as opened:
@@ -1423,12 +1454,14 @@ def render_sample(
                 sys_part_indices: Optional[List[int]] = None
                 if enriched_staves and all("part_index" in st for st in enriched_staves):
                     sys_part_indices = [int(st["part_index"]) for st in enriched_staves]
+                export_style = dict(resolved_style)
+                export_style["hide_empty_staves"] = eff_hide_empty
                 export_score_to_musicxml(
                     parsed_score,
                     slice_path,
                     measure_range=(m_start, m_end),
                     max_parts=int(max_parts),
-                    style=resolved_style,
+                    style=export_style,
                     part_indices=sys_part_indices,
                 )
                 musicxml_systems.append(slice_path.read_text(encoding="utf-8"))
@@ -1439,6 +1472,10 @@ def render_sample(
                     "measure_start": m_start,
                     "measure_end": m_end,
                     "is_blank_prerule": is_blank,
+                    "part_indices": list(
+                        sys_dict.get("part_indices")
+                        or [int(st["part_index"]) for st in enriched_staves if "part_index" in st]
+                    ),
                     "bbox_xyxy": sys_bbox,
                     "musicxml_index": mxml_index,
                     "staves": enriched_staves,
@@ -1541,6 +1578,10 @@ def render_sample(
         meta["context_g5"] = raw_gt["context_g5"]
     if "m10_distractors" in raw_gt:
         meta["m10_distractors"] = list(raw_gt["m10_distractors"])
+    if raw_gt.get("hide_empty_staves"):
+        meta["hide_empty_staves"] = True
+    if "mrep_injected_measures" in raw_gt:
+        meta["mrep_injected_measures"] = list(raw_gt["mrep_injected_measures"])
     meta["prose_boxes"] = _normalize_prose_boxes(raw_gt.get("prose_boxes", []))
     prose_gt_boxes = export_prose_gt_boxes(raw_gt, eff_page_w, eff_page_h)
     meta["prose_gt_boxes"] = prose_gt_boxes

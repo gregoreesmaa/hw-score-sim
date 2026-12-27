@@ -58,6 +58,7 @@ from .musescore_compat import (
     RehearsalEvent,
     RestEvent,
     export_score_to_musicxml,
+    inject_v47_measure_repeats,
     parse_score,
 )
 from .renderer import (
@@ -152,10 +153,12 @@ from .styles import (
     STEM_ARCHETYPES,
     get_style,
     interpolate_styles,
+    is_18c_19c_historical_era,
     list_styles,
     register_style,
     reload_style_packs,
     resolve_ductus_param,
+    resolve_keysig_hard_negative_prob,
     sample_random_scribe,
 )
 
@@ -169,6 +172,9 @@ __all__ = [
     "parse_score",
     "layout_score_pages",
     "export_score_to_musicxml",
+    "inject_v47_measure_repeats",
+    "is_18c_19c_historical_era",
+    "resolve_keysig_hard_negative_prob",
     # Generic ML export & in-memory rendering
     "CANONICAL_ROW_FIELDS",
     "RenderSample",

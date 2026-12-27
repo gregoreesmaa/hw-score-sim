@@ -28,6 +28,7 @@ from .catalog import (
     score_legibility,
 )
 from .expressive_glyphs import resolve_expressive_archetypes
+from .styles import is_18c_19c_historical_era, resolve_keysig_hard_negative_prob
 
 
 # ---------------------------------------------------------------------------
@@ -2061,6 +2062,8 @@ def resolve_page_and_expressive_profile(
     raw_anchor_prob: Optional[float] = None,
     calibration_seed: Optional[int] = None,
     calibrated_override_existing: bool = False,
+    v47_keysig_18c19c_boost: bool = False,
+    fifths: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Derive a complete, deterministic Layers 1–4 profile for any style dict.
 
@@ -2875,13 +2878,33 @@ def resolve_page_and_expressive_profile(
 
     # Wire keysig_hard_negative_prob so renderer activates sign-matched flat/sharp
     # lookalike hard-negative key-signature archetypes (default 0.20) when not explicitly set.
+    # Opt-in v47_keysig_18c19c_boost raises default 0.20 -> 0.40 on 18c-19c eras when |fifths| in {1, 2}.
+    _eff_v47_keysig_boost = bool(v47_keysig_18c19c_boost or st.get("v47_keysig_18c19c_boost", False))
+    if _eff_v47_keysig_boost:
+        resolved["v47_keysig_18c19c_boost"] = True
     if st.get("keysig_hard_negative_prob") is None and resolved.get("keysig_hard_negative_prob") is None:
-        resolved["keysig_hard_negative_prob"] = 0.20
+        _eff_fifths = fifths if fifths is not None else (st.get("fifths") if st.get("fifths") is not None else st.get("key_fifths"))
+        _is_18c19c_ctx = (
+            is_18c_19c_historical_era(resolved)
+            or is_18c_19c_historical_era(st)
+            or ((historical_era or historical_clean) and str(era).lower() != "renaissance")
+        )
+        if (
+            _eff_v47_keysig_boost
+            and _is_18c19c_ctx
+            and _eff_fifths is not None
+            and abs(int(_eff_fifths)) in (1, 2)
+        ):
+            resolved["keysig_hard_negative_prob"] = 0.40
+        else:
+            resolved["keysig_hard_negative_prob"] = 0.20
     else:
         _khn_raw = st.get("keysig_hard_negative_prob")
         if _khn_raw is None:
             _khn_raw = resolved.get("keysig_hard_negative_prob", 0.0)
         resolved["keysig_hard_negative_prob"] = round(float(np.clip(float(_khn_raw), 0.0, 1.0)), 4)
+        if _eff_v47_keysig_boost and st.get("keysig_hard_negative_prob") is not None:
+            resolved["_keysig_hard_negative_prob_explicit"] = True
 
     # G2/G5/M10/W3: Resolve hw_spacing_mode, crossing_markup_prob, m10_distractor_prob,
     # omit_cont_header_prob, pedal_style, and system_divider_mode cleanly.

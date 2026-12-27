@@ -34,6 +34,7 @@ from .musescore_compat import (
     RestEvent,
     ScoreEvent,
     export_score_to_musicxml,
+    inject_v47_measure_repeats,
     parse_score,
     select_parts_with_brace_guard,
 )
@@ -630,6 +631,7 @@ def layout_score_pages(
     max_parts: int = 52,
     inter_system_blank_prob: float = 0.0,
     frenched_collapse_empty_staves: bool = False,
+    hide_empty_staves: Optional[bool] = None,
 ) -> List[SystemLayout]:
     """Wrap score measures into systems that fit on page 1."""
     style = style or {}
@@ -638,7 +640,11 @@ def layout_score_pages(
     parts = select_parts_with_brace_guard(score.parts, max_parts)
     n_staves = max(1, len(parts))
     total_measures = score.num_measures
-    hide_empty_staves = bool(getattr(score, "hide_empty_staves", False) or style.get("hide_empty_staves", False))
+    hide_empty_staves = (
+        bool(hide_empty_staves)
+        if hide_empty_staves is not None
+        else bool(getattr(score, "hide_empty_staves", False) or style.get("hide_empty_staves", False))
+    )
     eff_frenched_collapse = bool(
         frenched_collapse_empty_staves or style.get("frenched_collapse_empty_staves", False)
     )
@@ -6106,6 +6112,9 @@ def render_score_handwritten(
     staff_ink_alpha: Optional[float] = None,
     note_ink_alpha: Optional[float] = None,
     frenched_collapse_empty_staves: bool = False,
+    hide_empty_staves: Optional[bool] = None,
+    v47_keysig_18c19c_boost: bool = False,
+    v47_mrep_inject_prob: float = 0.0,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -6175,6 +6184,7 @@ def render_score_handwritten(
             raw_anchor_prob=raw_anchor_prob,
             calibration_seed=seed,
             calibrated_override_existing=_cal_override_existing,
+            v47_keysig_18c19c_boost=bool(v47_keysig_18c19c_boost or raw_style.get("v47_keysig_18c19c_boost", False)),
         )
     )
     for _rk, _rv in raw_style.items():
@@ -6413,15 +6423,109 @@ def render_score_handwritten(
         or style.get("frenched_collapse_empty_staves", False)
     )
     style["frenched_collapse_empty_staves"] = eff_frenched_collapse
-    systems = layout_score_pages(
-        score,
-        page_w=page_w,
-        page_h=page_h,
-        style=style,
-        rng=rng,
-        max_parts=max_parts,
-        frenched_collapse_empty_staves=eff_frenched_collapse,
+    eff_hide_empty_staves = (
+        bool(hide_empty_staves)
+        if hide_empty_staves is not None
+        else bool(
+            getattr(score, "hide_empty_staves", False)
+            or raw_style.get("hide_empty_staves", False)
+            or style.get("hide_empty_staves", False)
+        )
     )
+    if eff_hide_empty_staves:
+        style["hide_empty_staves"] = True
+
+    eff_mrep_inject_prob = float(
+        np.clip(
+            float(v47_mrep_inject_prob)
+            if float(v47_mrep_inject_prob or 0.0) > 0.0
+            else float(raw_style.get("v47_mrep_inject_prob", style.get("v47_mrep_inject_prob", 0.0)) or 0.0),
+            0.0,
+            1.0,
+        )
+    )
+    mrep_injected_measures: Optional[List[List[int]]] = None
+    if eff_mrep_inject_prob > 0.0:
+        orig_score_for_mrep = score
+        if raw_style.get("measure_repeat_archetype") is None and style.get("measure_repeat_archetype") is None:
+            _mr_arch_rng = np.random.default_rng((int(seed) ^ 0x4D524152) & 0x7FFFFFFF)
+            style["measure_repeat_archetype"] = str(
+                glyph_variants.MEASURE_REPEAT_ARCHETYPES[
+                    int(_mr_arch_rng.integers(0, len(glyph_variants.MEASURE_REPEAT_ARCHETYPES)))
+                ]
+            )
+        score = inject_v47_measure_repeats(
+            orig_score_for_mrep,
+            v47_mrep_inject_prob=eff_mrep_inject_prob,
+            seed=int(seed),
+            inplace=False,
+        )
+        rng_state_pre_layout = rng.getstate()
+        systems = layout_score_pages(
+            score,
+            page_w=page_w,
+            page_h=page_h,
+            style=style,
+            rng=rng,
+            max_parts=max_parts,
+            frenched_collapse_empty_staves=eff_frenched_collapse,
+            hide_empty_staves=eff_hide_empty_staves,
+        )
+        accumulated_sys_starts: set[int] = set()
+        for _ in range(6):
+            sys_starts = {
+                int(s.measure_start)
+                for s in systems
+                if not s.is_blank_prerule and int(s.measure_start) > 0
+            }
+            has_boundary_mrep = any(
+                0 <= m_s < len(p.measures) and int(getattr(p.measures[m_s], "measure_repeat", 0) or 0) > 0
+                for p in score.parts
+                for m_s in sys_starts
+            )
+            if not has_boundary_mrep:
+                break
+            accumulated_sys_starts |= sys_starts
+            score = inject_v47_measure_repeats(
+                orig_score_for_mrep,
+                v47_mrep_inject_prob=eff_mrep_inject_prob,
+                seed=int(seed),
+                system_starts=sorted(accumulated_sys_starts),
+                inplace=False,
+            )
+            rng.setstate(rng_state_pre_layout)
+            systems = layout_score_pages(
+                score,
+                page_w=page_w,
+                page_h=page_h,
+                style=style,
+                rng=rng,
+                max_parts=max_parts,
+                frenched_collapse_empty_staves=eff_frenched_collapse,
+                hide_empty_staves=eff_hide_empty_staves,
+            )
+        mrep_injected_measures = [
+            [p_i, m_i]
+            for p_i, p in enumerate(score.parts)
+            for m_i, md in enumerate(p.measures)
+            if int(getattr(md, "measure_repeat", 0) or 0) > 0
+            and (
+                p_i >= len(orig_score_for_mrep.parts)
+                or m_i >= len(orig_score_for_mrep.parts[p_i].measures)
+                or int(getattr(orig_score_for_mrep.parts[p_i].measures[m_i], "measure_repeat", 0) or 0) == 0
+            )
+        ]
+    else:
+        systems = layout_score_pages(
+            score,
+            page_w=page_w,
+            page_h=page_h,
+            style=style,
+            rng=rng,
+            max_parts=max_parts,
+            frenched_collapse_empty_staves=eff_frenched_collapse,
+            hide_empty_staves=eff_hide_empty_staves,
+        )
     prose_boxes: List[Dict[str, Any]] = []
     _furn_rng = np.random.default_rng((int(seed) ^ 0x4655524E) & 0x7FFFFFFF)
     _draw_page_furniture(canvas, score, systems, style, _furn_rng, ink_rgb=ink_rgb, prose_boxes=prose_boxes)
@@ -6576,27 +6680,36 @@ def render_score_handwritten(
 
     # Page-consistent, sign-matched hard-negative key-signature archetype resolver
     _keysig_hn_prob = float(np.clip(style.get("keysig_hard_negative_prob", 0.0) or 0.0, 0.0, 1.0))
-    _keysig_page_style_cache: Dict[int, Dict[str, Any]] = {}
+    _v47_keysig_boost_on = bool(style.get("v47_keysig_18c19c_boost", False))
+    _keysig_page_style_cache: Dict[Any, Dict[str, Any]] = {}
 
     def _style_for_keysig(fifths_val: int) -> Dict[str, Any]:
         f_int = int(fifths_val)
         if f_int == 0:
             return style
         sign = -1 if f_int < 0 else 1
-        cached = _keysig_page_style_cache.get(sign)
+        cache_key: Any = (sign, abs(f_int) in (1, 2)) if _v47_keysig_boost_on else sign
+        cached = _keysig_page_style_cache.get(cache_key)
         if cached is not None:
             return cached
+        eff_hn_prob = (
+            styles.resolve_keysig_hard_negative_prob(
+                style, fifths=f_int, v47_keysig_18c19c_boost=True
+            )
+            if _v47_keysig_boost_on
+            else _keysig_hn_prob
+        )
         cur_arch = style.get("keysig_archetype")
         wrong_sign_hn = (
             (sign < 0 and cur_arch == "sharp_flat_lookalike_hardneg")
             or (sign > 0 and cur_arch == "flat_sharp_lookalike_hardneg")
         )
-        if _keysig_hn_prob <= 0.0 and not wrong_sign_hn:
-            _keysig_page_style_cache[sign] = style
+        if eff_hn_prob <= 0.0 and not wrong_sign_hn:
+            _keysig_page_style_cache[cache_key] = style
             return style
         _ks_rng = np.random.default_rng((int(seed) ^ (0x4B53484E if sign < 0 else 0x4B534850)) & 0x7FFFFFFF)
         sampled_arch = structural_glyphs.sample_keysig_archetype_for_fifths(
-            f_int, _ks_rng, hard_negative_prob=_keysig_hn_prob
+            f_int, _ks_rng, hard_negative_prob=eff_hn_prob
         )
         if (
             sampled_arch in structural_glyphs.KEYSIG_HARD_NEGATIVE_ARCHETYPES
@@ -6607,7 +6720,7 @@ def render_score_handwritten(
             eff_style["keysig_archetype"] = sampled_arch
         else:
             eff_style = style
-        _keysig_page_style_cache[sign] = eff_style
+        _keysig_page_style_cache[cache_key] = eff_style
         return eff_style
 
     # Resolve B-spline freehand staff wander and BiomechanicalMotorSampler (opt-in / style-driven)
@@ -11544,6 +11657,10 @@ def render_score_handwritten(
         "m10_distractors": list(_m10_distractors_drawn),
         "systems": gt_systems,
     }
+    if eff_hide_empty_staves:
+        gt_payload["hide_empty_staves"] = True
+    if mrep_injected_measures is not None:
+        gt_payload["mrep_injected_measures"] = mrep_injected_measures
     if manuscript_marks_log:
         gt_payload["manuscript_marks"] = manuscript_marks_log
         gt_payload["manuscript_summary"] = manuscript_summary
