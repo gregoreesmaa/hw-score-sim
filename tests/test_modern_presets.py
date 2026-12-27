@@ -51,6 +51,9 @@ def test_registry_contains_all_five_presets() -> None:
         "modern_fineliner_jazz",
         "modern_rehearsal_annotated",
         "modern_tablet_stylus",
+        "jazz_leadsheet",
+        "gel_pen",
+        "student_notebook",
     )
     assert mp.list_modern_presets() == expected
     assert tuple(mp.MODERN_PRESETS.keys()) == expected

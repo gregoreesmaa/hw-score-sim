@@ -1323,6 +1323,10 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     # Bidirectional staff-vs-note ink opacity overrides
     "staff_ink_alpha": (0.05, 1.0),
     "note_ink_alpha": (0.05, 1.0),
+    # v7.0 variance knobs
+    "crossing_markup_prob": (0.0, 1.0),
+    "m10_distractor_prob": (0.0, 1.0),
+    "omit_cont_header_prob": (0.0, 1.0),
 }
 
 _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
@@ -1408,6 +1412,9 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "chord_stacked_alt_prob": 0.0,
     "chord_root_acc_superscript_prob": 0.0,
     "colla_parte_prob": 0.0,
+    "crossing_markup_prob": 0.0,
+    "m10_distractor_prob": 0.0,
+    "omit_cont_header_prob": 0.0,
     "ditto_repeat_prob": 0.0,
     "whiteout_pasteover_prob": 0.0,
     # v0.3.0 Layer 4 neutral defaults
@@ -1498,6 +1505,80 @@ def sample_v65_style_options(
         else:
             jitter_scale = float(rng.uniform(0.65, 1.35))
             out[k] = round(float(np.clip(base_p * mults[k] * jitter_scale, 0.0, 0.65)), 4)
+    return out
+
+
+HW_SPACING_MODES: tuple[str, ...] = (
+    "duration",
+    "density_driven",
+    "quasi_uniform_elastic",
+    "measure_cramped_elastic",
+)
+
+
+def sample_v70_variance_options(
+    style: dict[str, Any],
+    rng: np.random.Generator,
+) -> dict[str, Any]:
+    """Sample VARIANCE.md v7.0 / arXiv:2610.28899 spacing, crossing-markup, M10 & RealBook header knobs."""
+    era = str(style.get("era", "")).lower()
+    name = str(style.get("name", "")).lower()
+    preset = str(style.get("modern_preset", "")).lower()
+    pack = str(style.get("pack", "")).lower()
+    is_tablet = bool(style.get("is_tablet_stylus", False)) or (
+        str(style.get("substrate") or "").strip().lower() == "tablet_dark"
+    )
+    is_hist_clean = bool(style.get("historical_clean", False))
+    _hist_era_tokens = (
+        "baroque",
+        "classical",
+        "romantic",
+        "18c",
+        "19c",
+        "archival",
+        "renaissance",
+    )
+    _is_hist_era = bool(style.get("historical_era", False)) or any(
+        tok in era for tok in _hist_era_tokens
+    )
+    is_jazz = (not _is_hist_era) and any(
+        k in era or k in name or k in preset or k in pack
+        for k in (
+            "jazz",
+            "bigband",
+            "big_band",
+            "studio",
+            "jazz_copyist",
+            "all_caps_copyist",
+            "realbook",
+            "real_book",
+            "broadway",
+        )
+    )
+
+    out: dict[str, Any] = {}
+    if style.get("hw_spacing_mode") is None and style.get("spacing_mode") is None:
+        if is_tablet:
+            out["hw_spacing_mode"] = "duration"
+        else:
+            # ~45% density_driven (arXiv:2610.28899) among non-tablet HW draws (~40% overall modern w/ tablet)
+            out["hw_spacing_mode"] = str(
+                rng.choice(
+                    ("density_driven", "duration", "quasi_uniform_elastic", "measure_cramped_elastic"),
+                    p=(0.45, 0.35, 0.10, 0.10),
+                )
+            )
+    if style.get("crossing_markup_prob") is None:
+        out["crossing_markup_prob"] = (
+            0.0 if (is_tablet or is_hist_clean) else round(float(rng.uniform(0.08, 0.12)), 4)
+        )
+    if style.get("m10_distractor_prob") is None:
+        out["m10_distractor_prob"] = round(float(rng.uniform(0.10, 0.18)), 4)
+    if style.get("omit_cont_header_prob") is None:
+        if is_jazz and not is_tablet and not is_hist_clean:
+            out["omit_cont_header_prob"] = round(float(rng.uniform(0.08, 0.15)), 4)
+        else:
+            out["omit_cont_header_prob"] = 0.0
     return out
 
 LIGATURE_PATTERNS: tuple[str, ...] = (
@@ -1824,7 +1905,7 @@ def _validate_and_normalize_style(name: str, spec: dict[str, Any]) -> dict[str, 
     out["preserve_lyric_case"] = bool(out["preserve_lyric_case"])
     if "volta_hook_style" in out and out["volta_hook_style"] is not None:
         vhk = str(out["volta_hook_style"]).strip().lower()
-        if vhk not in ("auto", "vertical_realbook", "angled", "classic"):
+        if vhk not in ("auto", "vertical_realbook", "angled", "classic", "flared", "chamfered"):
             raise ValueError(
                 f"Style {name!r} has invalid volta_hook_style {out['volta_hook_style']!r}"
             )
@@ -2118,6 +2199,7 @@ def interpolate_styles(
         "chord_shorthand_dialect", "chord_shorthand_variant", "chord_slash_layout",
         # Wave C Structural & Real-World Manuscript Liberties discrete keys
         "tie_archetype", "chord_tie_direction_mode", "tuplet_beamed_bracket_policy",
+        "hw_spacing_mode",
     ):
         va = sa.get(opt_disc_key)
         vb = sb.get(opt_disc_key)
@@ -2200,6 +2282,8 @@ def sample_random_scribe(
         # Jitter all required numeric keys within safe bounds.
         for key, (lo, hi) in _NUMERIC_CLAMP_BOUNDS.items():
             if key in _OPTIONAL_NUMERIC_DEFAULTS and key not in scribe:
+                continue
+            if key in ("crossing_markup_prob", "m10_distractor_prob", "omit_cont_header_prob"):
                 continue
             val = float(scribe[key])
             span = hi - lo
@@ -2359,6 +2443,9 @@ def sample_random_scribe(
     for k_v65, v_v65 in sample_v65_style_options(scribe, rng).items():
         if k_v65 not in scribe:
             scribe[k_v65] = v_v65
+    for k_v70, v_v70 in sample_v70_variance_options(scribe, rng).items():
+        if k_v70 not in scribe or scribe[k_v70] is None:
+            scribe[k_v70] = v_v70
 
     # Wave A/B Handwritten Stylistic Liberties: era-appropriate sampling of all morphological,
     # expressive, structural, manuscript-mark, and layout-quirk knobs.

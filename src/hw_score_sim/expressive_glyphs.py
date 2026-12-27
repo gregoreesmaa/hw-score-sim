@@ -14,6 +14,7 @@ from __future__ import annotations
 from functools import lru_cache
 import hashlib
 import math
+import re
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -174,6 +175,23 @@ VOLTA_HOOK_STYLES: Tuple[str, ...] = (
     "vertical_realbook",
     "angled",
     "classic",
+)
+
+VOLTA_HOOK_SHAPES: Tuple[str, ...] = (
+    "straight",
+    "flared",
+    "chamfered",
+)
+
+VOLTA_LABEL_FORMATS: Tuple[str, ...] = (
+    "auto",
+    "dot",
+    "bare",
+    "ordinal",
+    "range_dot",
+    "range_bare",
+    "comma_dot",
+    "comma_bare",
 )
 
 MULTIBAR_ARCHETYPES: Tuple[str, ...] = (
@@ -1696,7 +1714,9 @@ def draw_tuplet_variant(
 ) -> None:
     arch = archetype or resolve_expressive_archetype(style, "tuplet_archetype")
     policy = str(style.get("tuplet_beamed_bracket_policy", "always") or "always")
-    omit_bracket = (policy == "never") or (policy == "omit_beamed_only" and bool(is_beamed))
+    omit_bracket = (policy == "never") or (
+        policy == "omit_beamed_only" and bool(is_beamed) and arch != "slur_arc_tuplet"
+    )
     digit_arch = resolve_expressive_archetype(style, "timesig_archetype")
     w = max(0.9, sp * 0.11)
     hdir = 1.0 if above else -1.0
@@ -1723,8 +1743,23 @@ def draw_tuplet_variant(
     xm, ym = 0.5 * (x0 + x1), 0.5 * (y0 + y1) + 0.5 * arm_bow
     default_normal = 2 if num % 2 == 1 else 3
     is_nonstandard_ratio = (normal_num is not None) and (int(normal_num) != default_normal)
-    if arch == "ratio_colon_bracket" or is_nonstandard_ratio:
-        label = f"{num}:{normal_num or default_normal}"
+    eff_normal = int(normal_num) if normal_num is not None else default_normal
+    note_unit_prob = style.get("tuplet_note_unit_prob")
+    tuplet_lbl_style = str(style.get("tuplet_label_style") or "").strip().lower()
+    if note_unit_prob is not None:
+        use_note_unit = float(rng.random()) < float(np.clip(float(note_unit_prob), 0.0, 1.0))
+    elif tuplet_lbl_style == "note_unit":
+        use_note_unit = True
+    elif arch == "ratio_colon_bracket" or is_nonstandard_ratio:
+        # ~35% of ratio tuplets (~5% overall) render with a trailing note-unit glyph (e.g. "3:2♪")
+        use_note_unit = float(rng.random()) < 0.35
+    else:
+        use_note_unit = False
+
+    if use_note_unit:
+        label = f"{num}:{eff_normal}♪"
+    elif arch == "ratio_colon_bracket" or is_nonstandard_ratio:
+        label = f"{num}:{eff_normal}"
     else:
         label = str(num)
     span_x = abs(x1 - x0)
@@ -1817,6 +1852,26 @@ def draw_tuplet_variant(
             rx, ry, ang = _quill_dot_params(max(1.0, sp * 0.09 * size_ratio), style, rng)
             draw_filled_blob(canvas, lx, ym - sp * 0.18 * size_ratio, rx, ry, ang, color_rgb, style)
             draw_filled_blob(canvas, lx, ym + sp * 0.18 * size_ratio, rx, ry, ang, color_rgb, style)
+        elif ch == "♪":
+            u_sz = sp * num_scale
+            nh_rx = max(1.2, u_sz * 0.22)
+            nh_ry = max(0.9, u_sz * 0.15)
+            nh_cx = lx - u_sz * 0.12
+            nh_cy = ym + u_sz * 0.34
+            draw_filled_blob(canvas, nh_cx, nh_cy, nh_rx, nh_ry, -26.0, color_rgb, style)
+            stem_x = nh_cx + nh_rx * 0.80
+            stem_pts = np.array(
+                [[stem_x, nh_cy - nh_ry * 0.20], [stem_x, ym - u_sz * 0.52]],
+                dtype=np.float64,
+            )
+            draw_calligraphic_polyline(canvas, stem_pts, color_rgb, max(0.85, w * 0.88), style, kind="tuplet")
+            flag_pts = _eval_quad(
+                np.array([stem_x, ym - u_sz * 0.52], dtype=np.float64),
+                np.array([stem_x + u_sz * 0.34, ym - u_sz * 0.34], dtype=np.float64),
+                np.array([stem_x + u_sz * 0.26, ym - u_sz * 0.02], dtype=np.float64),
+                n=8,
+            )
+            draw_calligraphic_polyline(canvas, flag_pts, color_rgb, max(0.90, w * 0.96), style, kind="tuplet")
         elif ch.isdigit():
             _draw_ts_digit(canvas, ch, lx, ym, sp * num_scale, color_rgb, style, rng, 0.92, 0.92, 0.90, tup_slant, digit_arch)
 
@@ -2220,11 +2275,89 @@ def draw_navigation_glyph(
         draw_calligraphic_polyline(canvas, box, color_rgb, max(0.95, w * 0.85), lst, kind="articulation")
 
 
+def _ordinal_ending_num(n: int) -> str:
+    if 11 <= (n % 100) <= 13:
+        suf = "th"
+    else:
+        suf = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suf}"
+
+
+def format_volta_label(
+    label: str,
+    style: Optional[dict],
+    rng: np.random.Generator,
+) -> str:
+    """Format a volta ending numeral across '1.', '1', '1st', '1-2.', and '1, 2.' styles."""
+    raw = str(label or "").strip()
+    if not raw:
+        return raw
+    st = style or {}
+    fmt = str(st.get("volta_label_format") or "auto").strip().lower()
+    _is_clean_paper_resolved = (
+        st.get("paper_binding_mode") == "none"
+        and st.get("paper_background_grid") == "none"
+        and st.get("paper_border_mode") == "none"
+        and st.get("scanner_margin_frac") == 0.0
+        and st.get("verso_bleed_strength") == 0.0
+        and st.get("bleed_through") == 0.0
+        and st.get("fold_crease_prob") == 0.0
+        and st.get("foxing_cluster_prob") == 0.0
+        and st.get("ink_blot_prob") == 0.0
+        and st.get("palm_smear_prob") == 0.0
+        and st.get("dog_ear_prob") == 0.0
+    )
+    if fmt == "auto" and (st.get("use_motor_sampler_prob") == 0.0 or _is_clean_paper_resolved):
+        return raw
+
+    m_single = re.match(r"^\s*(\d+)\.?\s*$", raw)
+    if m_single:
+        n = int(m_single.group(1))
+        if fmt == "auto":
+            p = float(rng.random())
+            fmt_eff = "dot" if p < 0.45 else ("bare" if p < 0.75 else "ordinal")
+        else:
+            fmt_eff = fmt
+        if fmt_eff == "bare":
+            return str(n)
+        if fmt_eff == "ordinal":
+            return _ordinal_ending_num(n)
+        if fmt_eff == "dot":
+            return f"{n}."
+        return raw
+
+    m_multi = re.match(r"^\s*(\d+(?:\s*[-,]\s*\d+)+)\.?\s*$", raw)
+    if m_multi:
+        nums = [int(tok) for tok in re.findall(r"\d+", m_multi.group(1))]
+        if len(nums) >= 2:
+            is_contig = nums == list(range(nums[0], nums[-1] + 1))
+            if fmt == "auto":
+                p = float(rng.random())
+                if is_contig:
+                    fmt_eff = (
+                        "range_dot" if p < 0.35
+                        else ("range_bare" if p < 0.50 else ("comma_dot" if p < 0.85 else "comma_bare"))
+                    )
+                else:
+                    fmt_eff = "comma_dot" if p < 0.70 else "comma_bare"
+            else:
+                fmt_eff = fmt
+            if fmt_eff == "range_dot":
+                return f"{nums[0]}-{nums[-1]}."
+            if fmt_eff == "range_bare":
+                return f"{nums[0]}-{nums[-1]}"
+            if fmt_eff == "comma_dot":
+                return ", ".join(str(v) for v in nums) + "."
+            if fmt_eff == "comma_bare":
+                return ", ".join(str(v) for v in nums)
+    return raw
+
+
 def _resolve_volta_hook_style(
     style: dict, arch: str, explicit: Optional[str] = None,
 ) -> str:
     raw = str(explicit if explicit is not None else style.get("volta_hook_style", "auto") or "auto").strip().lower()
-    if raw in ("vertical_realbook", "angled", "classic"):
+    if raw in ("vertical_realbook", "angled", "classic", "flared", "chamfered"):
         return raw
     if arch == "angled_hook_jazz":
         return "angled"
@@ -2246,11 +2379,26 @@ def draw_volta_variant(
 ) -> None:
     arch = archetype or resolve_expressive_archetype(style, "volta_archetype")
     hk_style = _resolve_volta_hook_style(style, arch, explicit=volta_hook_style)
+    raw_hk_style = str(
+        volta_hook_style if volta_hook_style is not None else style.get("volta_hook_style", "auto") or "auto"
+    ).strip().lower()
+    req_shape = str(style.get("volta_hook_shape") or "").strip().lower()
+    if hk_style in ("flared", "chamfered"):
+        hk_shape = hk_style
+    elif req_shape in VOLTA_HOOK_SHAPES:
+        hk_shape = req_shape
+    elif raw_hk_style == "auto" and not bool(style.get("is_tablet_stylus", False)) and not style.get("use_motor_sampler_prob") == 0.0:
+        p_sh = float(rng.random())
+        hk_shape = "flared" if p_sh < 0.16 else ("chamfered" if p_sh < 0.32 else "straight")
+    else:
+        hk_shape = "straight"
+
+    eff_label = format_volta_label(label, style, rng)
     if hk_style == "vertical_realbook":
         w = max(1.3, sp * float(rng.uniform(0.21, 0.27)))
         hh = sp * (float(hook_height_sp) if hook_height_sp is not None else float(rng.uniform(1.50, 1.90)))
     else:
-        w = max(1.0, sp * (0.16 if (arch == "angled_hook_jazz" or hk_style == "angled") else 0.12))
+        w = max(1.0, sp * (0.16 if (arch == "angled_hook_jazz" or hk_style in ("angled", "flared")) else 0.12))
         hh = sp * (float(hook_height_sp) if hook_height_sp is not None else 1.15)
     hh = max(sp * 0.85, hh)
     ac_clef = float(np.clip(style.get("archival_clef_calligraphy", 0.0) or 0.0, 0.0, 1.0))
@@ -2274,10 +2422,15 @@ def draw_volta_variant(
         y_r = y_r + float(rng.uniform(-0.06, 0.06)) * sp
         v_bow = float(rng.uniform(-0.05, 0.05)) * sp
 
+    ch_len = 0.0
+    if hk_shape == "chamfered":
+        ch_len = min(sp * float(rng.uniform(0.36, 0.52)), 0.42 * hh, 0.22 * max(sp, abs(x1 - x0)))
+    x_roof0 = x0 + ch_len if (draw_left_hook and hk_shape == "chamfered") else x0
+    x_roof1 = x1 - ch_len if (draw_right_hook and hk_shape == "chamfered") else x1
     roof_pts = _eval_quad(
-        np.array([x0, y_top], dtype=np.float64),
-        np.array([0.5 * (x0 + x1), 0.5 * (y_top + y_r) + v_bow], dtype=np.float64),
-        np.array([x1, y_r], dtype=np.float64),
+        np.array([x_roof0, y_top], dtype=np.float64),
+        np.array([0.5 * (x_roof0 + x_roof1), 0.5 * (y_top + y_r) + v_bow], dtype=np.float64),
+        np.array([x_roof1, y_r], dtype=np.float64),
         n=10,
     )
     draw_calligraphic_polyline(canvas, roof_pts, color_rgb, w, style, kind="volta")
@@ -2290,18 +2443,45 @@ def draw_volta_variant(
     else:
         dx_hk = 0.0
     if draw_left_hook:
-        draw_calligraphic_polyline(canvas, np.array([[x0, y_top], [x0 - dx_hk + hk_jit, y_top + hh]], dtype=np.float64), color_rgb, w, style, kind="volta")
+        if hk_shape == "flared":
+            flare_dx = max(sp * 0.40, abs(dx_hk) + sp * 0.24)
+            l_hk = np.array(
+                [[x0, y_top], [x0 - 0.14 * sp, y_top + 0.52 * hh], [x0 - flare_dx + hk_jit, y_top + hh]],
+                dtype=np.float64,
+            )
+        elif hk_shape == "chamfered":
+            l_hk = np.array(
+                [[x0 - dx_hk + hk_jit, y_top + hh], [x0, y_top + ch_len], [x_roof0, y_top]],
+                dtype=np.float64,
+            )
+        else:
+            l_hk = np.array([[x0, y_top], [x0 - dx_hk + hk_jit, y_top + hh]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, l_hk, color_rgb, w, style, kind="volta")
+        ch_lbl_pad = 0.18 * sp if hk_shape == "chamfered" else 0.0
         if hk_style == "vertical_realbook":
-            lbl_x = x0 + sp * float(rng.uniform(0.24, 0.36))
+            lbl_x = x0 + sp * float(rng.uniform(0.24, 0.36)) + ch_lbl_pad
             lbl_y = y_top + sp * float(rng.uniform(0.72, 0.82)) + lbl_dy
             lbl_sz = sp * float(rng.uniform(0.72, 0.82)) * float(label_size_scale)
         else:
-            lbl_x = x0 + sp * 0.45
+            lbl_x = x0 + sp * 0.45 + ch_lbl_pad
             lbl_y = y_top + sp * 0.85 + lbl_dy
             lbl_sz = sp * 0.82 * float(label_size_scale)
-        text_fn(label, lbl_x, lbl_y, lbl_sz)
+        text_fn(eff_label, lbl_x, lbl_y, lbl_sz)
     if draw_right_hook:
-        draw_calligraphic_polyline(canvas, np.array([[x1, y_r], [x1 + dx_hk - hk_jit, y_r + hh]], dtype=np.float64), color_rgb, w, style, kind="volta")
+        if hk_shape == "flared":
+            flare_dx = max(sp * 0.40, abs(dx_hk) + sp * 0.24)
+            r_hk = np.array(
+                [[x1, y_r], [x1 + 0.14 * sp, y_r + 0.52 * hh], [x1 + flare_dx - hk_jit, y_r + hh]],
+                dtype=np.float64,
+            )
+        elif hk_shape == "chamfered":
+            r_hk = np.array(
+                [[x_roof1, y_r], [x1, y_r + ch_len], [x1 + dx_hk - hk_jit, y_r + hh]],
+                dtype=np.float64,
+            )
+        else:
+            r_hk = np.array([[x1, y_r], [x1 + dx_hk - hk_jit, y_r + hh]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, r_hk, color_rgb, w, style, kind="volta")
 
 
 def draw_multibar_rest_variant(
@@ -2413,3 +2593,233 @@ def draw_multibar_rest_variant(
         elif num_frame == "underlined":
             ul = np.array([[xm - fw, ym + fh * 0.95], [xm + fw, ym + fh * 0.90]], dtype=np.float64)
             draw_calligraphic_polyline(canvas, ul, color_rgb, sw * 1.05, style, kind="timesig")
+
+
+# ---------------------------------------------------------------------------
+# 9. Visual-Only Stacked Diagonal Slash-Bass Jazz/RealBook Chords
+# ---------------------------------------------------------------------------
+
+_SLASH_BASS_RE = re.compile(r"^(.+?)/([A-Ga-g][#b♯♭𝄪𝄫]?)$")
+
+_CHORD_EXTRA_GLYPHS: Dict[str, List[List[Tuple[float, float]]]] = {
+    "#": [[(0.16, -0.68), (0.14, 0.02)], [(0.42, -0.72), (0.40, -0.02)],
+          [(0.04, -0.46), (0.54, -0.52)], [(0.04, -0.22), (0.54, -0.28)]],
+    "♯": [[(0.16, -0.68), (0.14, 0.02)], [(0.42, -0.72), (0.40, -0.02)],
+          [(0.04, -0.46), (0.54, -0.52)], [(0.04, -0.22), (0.54, -0.28)]],
+    "♭": [[(0.14, -0.84), (0.12, 0.04)], [(0.12, -0.34), (0.40, -0.44), (0.46, -0.24), (0.12, 0.04)]],
+    "/": [[(0.46, -0.74), (0.10, 0.06)]],
+    "+": [[(0.28, -0.52), (0.28, -0.10)], [(0.08, -0.31), (0.48, -0.31)]],
+    "-": [[(0.08, -0.34), (0.48, -0.34)]],
+    "(": [[(0.40, -0.74), (0.16, -0.36), (0.40, 0.06)]],
+    ")": [[(0.16, -0.74), (0.40, -0.36), (0.16, 0.06)]],
+    "Δ": [[(0.06, 0.00), (0.30, -0.64), (0.54, 0.00), (0.06, 0.00)]],
+    "∆": [[(0.06, 0.00), (0.30, -0.64), (0.54, 0.00), (0.06, 0.00)]],
+    "ø": [[(0.28, -0.48), (0.08, -0.28), (0.28, -0.06), (0.48, -0.28), (0.28, -0.48)],
+          [(0.06, 0.02), (0.52, -0.56)]],
+    "°": [[(0.26, -0.66), (0.12, -0.52), (0.26, -0.38), (0.40, -0.52), (0.26, -0.66)]],
+}
+
+
+def is_jazz_realbook_chord_style(style: Optional[dict]) -> bool:
+    """Return True when ``style`` represents a jazz / Real Book / Big Band lead-sheet persona."""
+    if not style:
+        return False
+    l3_s = str(style.get("l3_script_style") or "").strip().lower()
+    if l3_s in ("jazz_copyist", "all_caps_copyist"):
+        return True
+    if str(style.get("chord_symbol_style") or "").strip().lower() == "jazz_realbook":
+        return True
+    if str(style.get("chord_font_style") or "").strip().lower() == "jazz":
+        return True
+    if str(style.get("chord_shorthand_dialect") or "").strip().lower() in (
+        "realbook_minus", "realbook_symbol", "berklee_jazz", "studio_compact"
+    ):
+        return True
+    blob = f"{style.get('name', '')} {style.get('era', '')}".lower()
+    return any(tok in blob for tok in ("jazz", "realbook", "real_book", "bigband", "leadsheet"))
+
+
+def split_slash_bass_chord(chord_text: str) -> Optional[Tuple[str, str]]:
+    """Split a slash-bass chord such as 'C#-9/F#' or 'F-/Ab' into (upper_chord, bass_note).
+
+    Returns None when ``chord_text`` has no trailing bass note (e.g. 'C6/9' or 'G7(b9/#11)').
+    """
+    raw = str(chord_text or "").strip()
+    if not raw or "/" not in raw:
+        return None
+    inner = raw[1:-1].strip() if (raw.startswith("(") and raw.endswith(")") and len(raw) > 2) else raw
+    m = _SLASH_BASS_RE.match(inner)
+    if not m:
+        return None
+    upper, bass = m.group(1).strip(), m.group(2).strip()
+    if not upper or not bass:
+        return None
+    return upper, bass
+
+
+def _draw_chord_stroke_run(
+    canvas: StrokeCanvas,
+    text: str,
+    x: float,
+    y_baseline: float,
+    size_px: float,
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+) -> Tuple[float, Tuple[float, float, float, float]]:
+    """Lightweight stroke-font renderer for standalone chord runs."""
+    from .renderer import _STROKE_FONT
+
+    slant_deg = float(style.get("slant_deg", 6.0))
+    shear = math.tan(math.radians(float(np.clip(slant_deg, -24.0, 24.0))))
+    w = max(0.9, size_px * 0.135)
+    pad_hw = 0.5 * w
+    cursor = float(x)
+    min_x, min_y = float("inf"), float("inf")
+    max_x, max_y = float("-inf"), float("-inf")
+    for ch in text:
+        if ch == " ":
+            cursor += size_px * 0.40
+            continue
+        strokes = _CHORD_EXTRA_GLYPHS.get(ch) or _STROKE_FONT.get(ch.lower())
+        if strokes is None:
+            cursor += size_px * 0.42
+            continue
+        is_upper = ch.isupper() and ch.isalpha()
+        sx = 1.12 if is_upper else 0.96
+        sy = 1.24 if is_upper else 0.98
+        for st_pts in strokes:
+            pts = np.array(
+                [
+                    [cursor + px * size_px * sx - (py * size_px * sy) * shear, y_baseline + py * size_px * sy]
+                    for px, py in st_pts
+                ],
+                dtype=np.float64,
+            )
+            if pts.size > 0:
+                min_x = min(min_x, float(pts[:, 0].min()) - pad_hw)
+                min_y = min(min_y, float(pts[:, 1].min()) - pad_hw)
+                max_x = max(max_x, float(pts[:, 0].max()) + pad_hw)
+                max_y = max(max_y, float(pts[:, 1].max()) + pad_hw)
+            draw_calligraphic_polyline(canvas, pts, color_rgb, w, style, kind="text")
+        adv = size_px * (0.68 if ch.lower() in ("m", "w") else 0.54) * sx
+        cursor += adv + float(rng.normal(0.0, size_px * 0.015))
+    if not (math.isfinite(min_x) and max_x > min_x and max_y > min_y):
+        return cursor, (float(x), y_baseline - size_px * 0.95, max(cursor, x + size_px * 0.4), y_baseline + size_px * 0.15)
+    return cursor, (min_x, min_y, max_x, max_y)
+
+
+def draw_stacked_diagonal_slash_chord(
+    canvas: StrokeCanvas,
+    chord_text: str,
+    x: float,
+    y_baseline: float,
+    sp: float,
+    color_rgb: RGBLike,
+    style: dict,
+    rng: np.random.Generator,
+    text_fn: Optional[Callable[..., Any]] = None,
+    size_scale: float = 1.0,
+    prose_boxes: Optional[List[Dict[str, Any]]] = None,
+    sys_idx: Optional[int] = None,
+    measure_idx: Optional[int] = None,
+    part_index: Optional[int] = None,
+) -> Tuple[float, Optional[Tuple[float, float, float, float]]]:
+    """Render a jazz/RealBook stacked diagonal slash-bass chord (e.g. 'C#-9/F#', 'F-/Ab').
+
+    Visual-only layout: upper chord sits raised at top-left, separated by a steep
+    diagonal slash '/' from the dropped bass note at bottom-right. Ground-truth text
+    in ``prose_boxes`` preserves the exact input ``chord_text``.
+    """
+    parts = split_slash_bass_chord(chord_text)
+    if parts is None:
+        return float(x), None
+    upper, bass = parts
+    raw = str(chord_text).strip()
+    is_paren = raw.startswith("(") and raw.endswith(")") and len(raw) > 2
+
+    eff_scale = float(np.clip(size_scale, 0.70, 1.15))
+    is_jazz = is_jazz_realbook_chord_style(style)
+    base_sz = sp * (1.22 if is_jazz else 1.12) * eff_scale
+    top_sz = base_sz * float(rng.uniform(0.80, 0.88))
+    bot_sz = base_sz * float(rng.uniform(0.78, 0.86))
+    top_y = max(sp * 0.95, float(y_baseline) - sp * float(rng.uniform(0.36, 0.48)))
+    bot_y = float(y_baseline) + sp * float(rng.uniform(0.38, 0.50))
+
+    sub_boxes: List[Dict[str, Any]] = []
+    cur_x = float(x)
+    bbox_union: Optional[Tuple[float, float, float, float]] = None
+
+    def _upd_bbox(bb: Tuple[float, float, float, float]) -> None:
+        nonlocal bbox_union
+        if bbox_union is None:
+            bbox_union = bb
+        else:
+            bbox_union = (
+                min(bbox_union[0], bb[0]),
+                min(bbox_union[1], bb[1]),
+                max(bbox_union[2], bb[2]),
+                max(bbox_union[3], bb[3]),
+            )
+
+    def _emit_run(s: str, rx: float, ry: float, rsz: float) -> float:
+        if text_fn is not None:
+            before_n = len(sub_boxes)
+            end_x = text_fn(s, rx, ry, rsz, sub_boxes)
+            for b in sub_boxes[before_n:]:
+                _upd_bbox((float(b["x0"]), float(b["y0"]), float(b["x1"]), float(b["y1"])))
+            if end_x is not None:
+                return float(end_x)
+            return max(rx + rsz * 0.5 * len(s), float(sub_boxes[-1]["x1"]) if len(sub_boxes) > before_n else rx)
+        end_x, bb = _draw_chord_stroke_run(canvas, s, rx, ry, rsz, color_rgb, style, rng)
+        _upd_bbox(bb)
+        return end_x
+
+    if is_paren:
+        cur_x = _emit_run("(", cur_x, float(y_baseline) + sp * 0.10, base_sz * 1.15)
+        cur_x += sp * 0.04
+
+    top_end_x = _emit_run(upper, cur_x, top_y, top_sz)
+    sl_x0 = max(cur_x + sp * 0.25, top_end_x - sp * float(rng.uniform(0.10, 0.22)))
+    sl_x1 = sl_x0 + sp * float(rng.uniform(0.55, 0.72))
+    sl_y0 = float(y_baseline) + sp * float(rng.uniform(0.30, 0.42))
+    sl_y1 = float(y_baseline) - sp * float(rng.uniform(0.62, 0.76))
+    sl_xm = 0.5 * (sl_x0 + sl_x1) + float(rng.uniform(-0.04, 0.04)) * sp
+    sl_ym = 0.5 * (sl_y0 + sl_y1) + float(rng.uniform(-0.04, 0.04)) * sp
+    sl_lw = max(1.3, base_sz * float(rng.uniform(0.105, 0.135)))
+    sl_pts = np.array([[sl_x0, sl_y0], [sl_xm, sl_ym], [sl_x1, sl_y1]], dtype=np.float64)
+    draw_calligraphic_polyline(canvas, sl_pts, color_rgb, sl_lw, style, kind="text")
+    pad_hw = 0.5 * sl_lw
+    _upd_bbox((
+        float(sl_pts[:, 0].min() - pad_hw),
+        float(sl_pts[:, 1].min() - pad_hw),
+        float(sl_pts[:, 0].max() + pad_hw),
+        float(sl_pts[:, 1].max() + pad_hw),
+    ))
+
+    bass_x = sl_x0 + sp * float(rng.uniform(0.24, 0.36))
+    bot_end_x = _emit_run(bass, bass_x, bot_y, bot_sz)
+    cur_x = max(top_end_x, sl_x1 + sp * 0.06, bot_end_x)
+
+    if is_paren:
+        cur_x = _emit_run(")", cur_x + sp * 0.04, float(y_baseline) + sp * 0.10, base_sz * 1.15)
+
+    if prose_boxes is not None and bbox_union is not None:
+        pb: Dict[str, Any] = {
+            "x0": round(bbox_union[0], 2),
+            "y0": round(bbox_union[1], 2),
+            "x1": round(bbox_union[2], 2),
+            "y1": round(bbox_union[3], 2),
+            "class_name": "chord_symbol",
+            "orientation_deg": 0.0,
+            "text": raw,
+        }
+        if sys_idx is not None:
+            pb["sys_idx"] = int(sys_idx)
+        if measure_idx is not None:
+            pb["measure_idx"] = int(measure_idx)
+        if part_index is not None:
+            pb["part_index"] = int(part_index)
+        prose_boxes.append(pb)
+
+    return cur_x, bbox_union

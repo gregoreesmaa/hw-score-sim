@@ -28,7 +28,20 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tupl
 
 from PIL import Image
 
-from . import renderer, styles
+from . import (
+    expressive_glyphs,
+    glyph_variants,
+    manuscript_marks,
+    renderer,
+    structural_glyphs,
+    styles,
+)
+from .manuscript_marks import (
+    PROSE_LAYOUT_CLASSES,
+    _EXCLUDED_NON_PROSE_TAGS,
+    _PROSE_LAYOUT_TAG_MAP,
+    map_prose_layout_class,
+)
 from .musescore_compat import ParsedScore, export_score_to_musicxml, parse_score
 
 SCHEMA_VERSION: str = "1.0"
@@ -49,6 +62,8 @@ CANONICAL_ROW_FIELDS: Tuple[str, ...] = (
     "tier",
     "orientation",
     "hw_meta",
+    "var10",
+    "micro_v6",
 )
 
 HW_META_SUBERAS: Tuple[str, ...] = (
@@ -383,11 +398,12 @@ def build_micro_v6(
     style_dict: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build canonical VARIANCE.md v6.4 `micro_v6` provenance dict (`M0-M10` + `G1`)."""
-    st = (
-        style_dict
-        if (isinstance(style_dict, dict) and len(style_dict) > 0)
-        else (meta.get("style_metadata") if isinstance(meta.get("style_metadata"), dict) else {})
-    )
+    st: Dict[str, Any] = {}
+    if isinstance(meta.get("style_metadata"), dict):
+        st.update(meta["style_metadata"])
+    if isinstance(style_dict, dict) and len(style_dict) > 0:
+        st.update(style_dict)
+
     manifold_mode = str(st.get("manifold_mode") or meta.get("manifold_mode") or "archetype")
     if manifold_mode not in ("archetype", "interp", "uncoupled"):
         manifold_mode = "archetype"
@@ -399,82 +415,381 @@ def build_micro_v6(
         or meta.get("style")
         or "unknown"
     )
+    scribe_key = f"{archetype_id}:{st.get('era') or meta.get('era') or ''}"
     page_w = int(meta.get("page_w", 1650))
     page_h = int(meta.get("page_h", 2200))
     page_size = "landscape" if page_w > page_h else "portrait"
     distractors = list(meta.get("m10_distractors") or st.get("m10_distractors") or [])
 
+    tup_arch = expressive_glyphs.resolve_expressive_archetype(st, "tuplet_archetype")
+    beam_slope = styles.resolve_beam_slope_style(st)
+    l3_script = str(
+        st.get("l3_script_style")
+        or meta.get("l3_script_style")
+        or renderer._resolve_l3_script_style(st)
+    )
+    slur_curve = expressive_glyphs.resolve_expressive_archetype(st, "slur_archetype")
+    clef_arch, keysig_arch, barline_arch = structural_glyphs.resolve_structural_archetypes(st)
+
+    qrest = st.get("pause_archetype") or st.get("rest_archetype")
+    if not qrest and isinstance(st.get("rest_archetype_weights"), dict) and st["rest_archetype_weights"]:
+        qrest = max(st["rest_archetype_weights"].items(), key=lambda kv: float(kv[1]))[0]
+    if not qrest:
+        qrest = expressive_glyphs._stable_pick(
+            f"{scribe_key}:qrest", glyph_variants.QUARTER_REST_ARCHETYPES
+        )
+
+    tremolo_style = st.get("tremolo_archetype")
+    if not tremolo_style or str(tremolo_style) not in expressive_glyphs.TREMOLO_ARCHETYPES:
+        tremolo_style = expressive_glyphs._stable_pick(
+            f"{scribe_key}:tremolo_archetype", expressive_glyphs.TREMOLO_ARCHETYPES
+        )
+
+    m0_slope = st.get("tuplet_slope_mode")
+    if not m0_slope:
+        m0_slope = (
+            "flat"
+            if (tup_arch in ("continuous_over_bar", "headless_bar") or beam_slope == "horizontal_flat")
+            else "beam_parallel"
+        )
+    m0_digit = st.get("tuplet_digit_style")
+    if not m0_digit:
+        if tup_arch == "ratio_colon_bracket":
+            m0_digit = "ratio"
+        elif l3_script in ("all_caps_copyist", "jazz_copyist"):
+            m0_digit = "sans"
+        else:
+            m0_digit = "italic_number"
+
+    spatial = meta.get("spatial_v6") if isinstance(meta.get("spatial_v6"), dict) else {}
+    spacing_mode = str(
+        spatial.get("hw_spacing_mode")
+        or st.get("hw_spacing_mode")
+        or "duration"
+    )
+    divider_mode = str(st.get("system_divider_mode") or "none")
+    harm_style = st.get("chord_symbol_style")
+    if harm_style in (None, "", "none"):
+        harm_style = st.get("chord_font_style") or "auto"
+
+    out: Dict[str, Any] = {
+        "schema": "micro_v6",
+        "renderer": "hw_score_sim",
+        "svg_perturbed": False,
+        "hide_empty_staves": False,
+        "gt_invariance_ok": True,
+        "manifold_mode": manifold_mode,
+        "archetype_id": archetype_id,
+        # M0 Tuplets
+        "m0_bracket": str(st.get("tuplet_bracket_style") or tup_arch),
+        "m0_slope": str(m0_slope),
+        "m0_digit": str(m0_digit),
+        # M1 Beams, Stems, Flags & Tremolos
+        "m1_beam_slope": str(beam_slope),
+        "m1_beam_style": str(styles.resolve_beam_archetype(st)),
+        "m1_beam_grouping": str(styles.resolve_beam_grouping_mode(st)),
+        "m1_french_beaming": bool(
+            glyph_variants.resolve_french_beaming(st)
+        ),
+        "m1_flag_style": str(styles.resolve_flag_archetype(st)),
+        "m1_stem_style": str(styles.resolve_stem_archetype(st)),
+        "m1_tremolo_style": str(tremolo_style),
+        # M2 Slurs, Ties & Hairpins
+        "m2_slur_curve": str(slur_curve),
+        "m2_slur_line": "dashed" if slur_curve == "dashed_editorial_slur" else "solid",
+        "m2_tie_curve": str(expressive_glyphs.resolve_tie_archetype(st)),
+        "m2_hairpin_style": str(
+            expressive_glyphs.resolve_expressive_archetype(st, "hairpin_archetype")
+        ),
+        # M3 Clefs, Keys, Meters, Barlines & Braces
+        "m3_clef_allograph": str(clef_arch),
+        "m3_keysig_style": str(keysig_arch),
+        "m3_meter_style": str(
+            expressive_glyphs.resolve_expressive_archetype(st, "timesig_archetype")
+        ),
+        "m3_barline_style": str(barline_arch),
+        "m3_brace_style": str(
+            expressive_glyphs.resolve_expressive_archetype(st, "brace_archetype")
+        ),
+        # M4 Rests, Repeats, Voltas & Navigation
+        "m4_qrest_style": str(qrest),
+        "m4_mmrest_style": str(
+            expressive_glyphs.resolve_expressive_archetype(st, "multibar_archetype")
+        ),
+        "m4_volta_style": str(
+            expressive_glyphs.resolve_expressive_archetype(st, "volta_archetype")
+        ),
+        "m4_nav_style": str(expressive_glyphs._resolve_navigation_archetype(st)),
+        # M5 Accidentals & Courtesy Enclosures
+        "m5_caut_acc": str(
+            expressive_glyphs.resolve_expressive_archetype(st, "courtesy_archetype")
+        ),
+        "m5_acc_style": str(keysig_arch),
+        # M6 Dynamics, Articulations & Dots
+        "m6_dyn_style": str(
+            expressive_glyphs.resolve_expressive_archetype(st, "dynamic_archetype")
+        ),
+        "m6_artic_style": str(
+            expressive_glyphs.resolve_expressive_archetype(st, "articulation_archetype")
+        ),
+        "m6_dot_style": str(
+            expressive_glyphs.resolve_expressive_archetype(st, "dot_archetype")
+        ),
+        # M7 Grace, Arpeggios & Pedal
+        "m7_grace_slash": str(
+            expressive_glyphs.resolve_expressive_archetype(st, "grace_slash_archetype")
+        ),
+        "m7_arp_style": str(
+            expressive_glyphs.resolve_expressive_archetype(st, "arpeggio_archetype")
+        ),
+        "m7_pedal_style": str(st.get("pedal_style") or "ped_line"),
+        # M8 Lyrics & Harmony
+        "m8_lyric_style": l3_script,
+        "m8_harm_style": str(harm_style),
+        # M9 Noteheads & Ledgers
+        "m9_notehead_var": str(st.get("notehead_archetype") or "oval"),
+        "m9_ledger_style": str(styles.resolve_ledger_style(st)),
+        # M10 Staff Lines, Dividers, Measure Numbers, Spacing & Distractors
+        "m10_staff_line_sp": round(float(st.get("staff_line_width_ratio", 0.085) or 0.085), 4),
+        "m10_divider": divider_mode,
+        "m10_mnum": str(st.get("measure_number_style") or "none"),
+        "m10_spacing_mode": spacing_mode,
+        "m10_distractors": distractors,
+        "m10_page_size": page_size,
+    }
+
+    # Merge explicit renderer/motor_kinematics handoff micro_v6 fields if present
+    hm = meta.get("handoff_meta") if isinstance(meta.get("handoff_meta"), dict) else {}
+    if isinstance(hm.get("micro_v6"), dict):
+        for k_hm, v_hm in hm["micro_v6"].items():
+            if v_hm is not None:
+                out[str(k_hm)] = v_hm
+
+    return _nfc_deep(out)
+
+
+def _staves_to_d3_tier_staves(num_staves: int) -> str:
+    n = max(1, int(num_staves))
+    if n == 1:
+        return "T1_1st"
+    if n == 2:
+        return "T3_2st"
+    if n == 4:
+        return "T4_4st"
+    if n in (3, 5, 6, 7):
+        return "T5_3_5_7st"
+    if n <= 19:
+        return "T6_8_19st"
+    if n <= 32:
+        return "T7_20_32st"
+    return "T8_33_52st"
+
+
+def build_var10(
+    meta: Dict[str, Any],
+    style_dict: Optional[Dict[str, Any]] = None,
+    *,
+    domain: Optional[str] = None,
+    capture: Optional[str] = None,
+    purpose: Optional[str] = None,
+    hw_meta: Optional[Dict[str, Any]] = None,
+    photo_profile: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Build canonical VARIANCE.md v5 10D `var10` provenance dict."""
+    st: Dict[str, Any] = {}
+    if isinstance(meta.get("style_metadata"), dict):
+        st.update(meta["style_metadata"])
+    if isinstance(style_dict, dict) and len(style_dict) > 0:
+        st.update(style_dict)
+
+    explicit = meta.get("var10") if isinstance(meta.get("var10"), dict) else {}
+    hm = dict(hw_meta) if isinstance(hw_meta, dict) else build_hw_meta(meta, st, photo_profile=photo_profile)
+
+    eff_domain = str(domain or meta.get("domain") or "hw_sim").strip().lower()
+    is_nc = eff_domain == "neg_control" or bool(meta.get("is_neg_control", False))
+    eff_capture = str(capture or meta.get("capture") or "clean").strip().lower()
+    page_w = int(meta.get("page_w", 1650))
+    page_h = int(meta.get("page_h", 2200))
+    orientation = "landscape" if page_w > page_h else "portrait"
+
+    active_systems = [s for s in meta.get("systems", []) if not s.get("is_blank_prerule", False)]
+    num_staves = max((len(s.get("staves", [])) for s in active_systems), default=1)
+    l3_counts = meta.get("layer3_counts") if isinstance(meta.get("layer3_counts"), dict) else {}
+    eff_purpose = str(purpose or meta.get("purpose") or "").strip().lower()
+
+    # D2 era
+    subera_l = str(hm.get("subera") or "").strip().lower()
+    era_bucket_l = str(hm.get("era_bucket") or meta.get("era") or "").strip().lower()
+    cand_era = subera_l if (subera_l and subera_l != "unknown") else era_bucket_l
+    if cand_era in ("<=18c", "18c", "baroque", "classical", "historical_le18c"):
+        d2 = "<=18c"
+    elif cand_era in ("19c", "historical_19c"):
+        d2 = "19c"
+    elif "early_20c" in cand_era or "1900_1959" in cand_era:
+        d2 = "early_20c_1900_1959"
+    elif "contemp" in cand_era or "1960_2026" in cand_era or cand_era == "20c_21c":
+        d2 = "contemporary_1960_2026"
+    else:
+        d2 = "unknown"
+
+    # D1 genre
+    style_blob = " ".join(
+        str(x or "")
+        for x in (
+            st.get("modern_preset"),
+            st.get("name"),
+            meta.get("style"),
+            st.get("description"),
+            " ".join(str(t) for t in (st.get("tags") or [])),
+        )
+    ).lower()
+    if explicit.get("genre"):
+        d1 = str(explicit["genre"])
+    elif "jazz" in style_blob or "swing" in style_blob or "bigband" in style_blob or "realbook" in style_blob or eff_purpose == "lead_sheet":
+        d1 = "jazz_bigband"
+    elif "folk" in style_blob or "pop" in style_blob or "hymn" in style_blob or "rock" in style_blob:
+        d1 = "pop_rock_folk_hymnal"
+    elif d2 in ("early_20c_1900_1959", "contemporary_1960_2026") or "modern" in style_blob or "contemporary" in style_blob:
+        d1 = "contemporary_20c21c"
+    elif d2 == "19c" or "romantic" in style_blob or "lieder" in style_blob:
+        d1 = "romantic_art_song"
+    else:
+        d1 = "classical"
+
+    # D3 tier_staves
+    d3 = str(explicit.get("tier_staves") or _staves_to_d3_tier_staves(num_staves))
+
+    # D4 engraver_style
+    if explicit.get("engraver_style"):
+        d4 = str(explicit["engraver_style"])
+    elif eff_domain.startswith("real_hw"):
+        d4 = "real_hw"
+    else:
+        d4 = "hw_sim"
+
+    # D5 idiom
+    if isinstance(explicit.get("idiom"), (list, tuple)) and explicit["idiom"]:
+        d5 = [str(x) for x in explicit["idiom"]]
+    else:
+        idioms: List[str] = []
+        has_lyr = int(l3_counts.get("lyrics", 0) or 0) > 0 or eff_purpose == "vocal_choral"
+        has_harm = bool(meta.get("has_harm", False) or hm.get("has_harm", False))
+        if has_harm and ("jazz" in style_blob or eff_purpose == "lead_sheet"):
+            idioms.append("jazz_slash_mrep")
+        if has_lyr:
+            idioms.append("choral_vocal")
+        if num_staves in (2, 3) and eff_purpose in ("solo_piano", "keyboard_organ_harp"):
+            idioms.append("keyboard_organ_harp")
+        if not idioms:
+            idioms.append("standard_poly")
+        d5 = idioms
+
+    # D6 font_script
+    if explicit.get("font_script"):
+        d6 = str(explicit["font_script"])
+    else:
+        prose_txt = " ".join(
+            str(b.get("text") or "")
+            for b in (meta.get("prose_boxes") or [])
+            if isinstance(b, dict)
+            and map_prose_layout_class(b.get("class_name") or b.get("cls")) is not None
+        )
+        prose_txt_clean = re.sub(r"[\u0394\u2206\u2669-\u266f]", "", prose_txt)
+        if re.search(r"[\u0370-\u03ff\u0400-\u04ff\u0590-\u06ff\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]", prose_txt_clean):
+            d6 = "nonlatin_unicode"
+        elif re.search(r"[\u00c0-\u024f]", prose_txt_clean):
+            d6 = "latin_ext_diacritics"
+        else:
+            d6 = "hw_script"
+
+    # D7 scale_dpi
+    if explicit.get("scale_dpi"):
+        d7 = str(explicit["scale_dpi"])
+    else:
+        dpi_val = meta.get("dpi_bucket") or meta.get("dpi") or st.get("dpi")
+        if dpi_val is not None:
+            dv = float(dpi_val)
+            if dv <= 145:
+                d7 = "dpi_115_145"
+            elif dv <= 185:
+                d7 = "dpi_150_185"
+            elif dv <= 240:
+                d7 = "dpi_190_240"
+            else:
+                d7 = "dpi_250_300"
+        else:
+            w_cmp = min(page_w, page_h) if orientation == "landscape" else page_w
+            if w_cmp < 1200:
+                d7 = "dpi_115_145"
+            elif w_cmp < 1650:
+                d7 = "dpi_150_185"
+            elif w_cmp < 2150:
+                d7 = "dpi_190_240"
+            else:
+                d7 = "dpi_250_300"
+
+    # D8 media_binding
+    if explicit.get("media_binding"):
+        d8 = str(explicit["media_binding"])
+    else:
+        binding = str(hm.get("binding") or "").lower()
+        substrate = str(hm.get("substrate") or hm.get("paper_tone") or "").lower()
+        if hm.get("is_tablet_stylus") or "tablet" in substrate or "eink" in substrate:
+            d8 = "tablet_stylus_eink"
+        elif (
+            "spiral" in binding
+            or "ring" in binding
+            or "wire" in binding
+            or "punch" in binding
+            or "hole" in binding
+            or "spiral" in substrate
+        ):
+            d8 = "spiral_3ring"
+        elif "gutter" in binding or "book" in binding:
+            d8 = "book_gutter_spread"
+        elif "aged" in substrate or "archival" in substrate or "cream" in substrate or "rag" in substrate or d2 in ("<=18c", "19c"):
+            d8 = "aged_archival_paper"
+        else:
+            d8 = "flat_clean_sheet"
+
+    # D9 capture_geom
+    if explicit.get("capture_geom"):
+        d9 = str(explicit["capture_geom"])
+    else:
+        prof = str(hm.get("photo_profile") or "").lower()
+        if "xerox" in prof or "photocopy" in prof:
+            d9 = "xerox_scan"
+        elif eff_capture == "photo":
+            d9 = f"photo_{orientation}"
+        else:
+            d9 = f"clean_{orientation}"
+
+    # D10 l3_control
+    if explicit.get("l3_control"):
+        d10 = str(explicit["l3_control"])
+    elif is_nc:
+        d10 = "neg_control"
+    elif bool(meta.get("has_harm", False) or hm.get("has_harm", False)):
+        d10 = "l3_harm_chords"
+    elif int(l3_counts.get("lyrics", 0) or 0) > 0 or eff_purpose == "vocal_choral":
+        d10 = "l3_lyrics_vocal"
+    elif any(int(l3_counts.get(k, 0) or 0) > 0 for k in ("directions", "tempos", "rehearsals", "figured_bass")):
+        d10 = "l3_dir_tempo_reh_fb"
+    else:
+        d10 = "l3_instrumental_pure"
+
     return _nfc_deep(
         {
-            "schema": "micro_v6",
-            "renderer": "hw_score_sim",
-            "svg_perturbed": False,
-            "hide_empty_staves": False,
-            "gt_invariance_ok": True,
-            "manifold_mode": manifold_mode,
-            "archetype_id": archetype_id,
-            # M0 Tuplets
-            "m0_bracket": str(st.get("tuplet_bracket_style") or "auto"),
-            "m0_slope": str(st.get("tuplet_slope_mode") or "beam_parallel"),
-            "m0_digit": str(st.get("tuplet_digit_style") or "italic_number"),
-            "m0_placement": str(st.get("tuplet_placement") or "stem_side"),
-            "m0_erase_bg": bool(st.get("tuplet_erase_bg", False)),
-            "m0_fingering_coloc": bool(st.get("tuplet_fingering_coloc", False)),
-            # M1 Beams, Stems, Flags & Tremolos
-            "m1_beam_slope": str(st.get("beam_slope_style") or "engraver_gentle"),
-            "m1_french_beaming": bool(st.get("french_beaming", False) or str(st.get("beam_grouping_mode") or "") == "french_broken_secondary"),
-            "m1_flag_style": str(st.get("flag_archetype") or "classic_droop"),
-            "m1_tremolo_2n": str(st.get("tremolo_2n_style") or "detached"),
-            "m1_tremolo_1n": str(st.get("tremolo_1n_style") or "slanted"),
-            # M2 Slurs, Ties, Glissandi & Hairpins
-            "m2_slur_curve": str(st.get("slur_archetype") or "classic_taper"),
-            "m2_slur_line": "solid",
-            "m2_gliss_style": "wavy",
-            "m2_hairpin_aperture": round(float(st.get("hairpin_aperture_sp", 1.15) or 1.15), 3),
-            # M3 Clefs, Keys, Meters & Barlines
-            "m3_clef_allograph": str(st.get("clef_archetype") or "classic_engraved"),
-            "m3_key_cancel": True,
-            "m3_meter_style": str(st.get("timesig_archetype") or "classic"),
-            "m3_barline_style": str(st.get("barline_archetype") or "crisp_vertical"),
-            # M4 Rests, Repeats, Voltas & Navigation
-            "m4_qrest_style": str(st.get("rest_archetype") or "classic_zigzag"),
-            "m4_mmrest_style": "h_bar",
-            "m4_volta_style": "bracket",
-            "m4_nav_style": "italic_text",
-            # M5 Accidentals
-            "m5_caut_acc": "parenthesized",
-            "m5_dbl_sharp": "x_serif",
-            "m5_acc_whiteout": False,
-            # M6 Dynamics, Articulations, Ornaments & Fermatas
-            "m6_dyn_style": str(st.get("dynamic_archetype") or "classic_italic"),
-            "m6_staccato": "dot",
-            "m6_trill_style": "tr_wavy",
-            "m6_fermata_style": str(st.get("fermata_archetype") or "classic_arc"),
-            "m6_breath_style": "comma",
-            # M7 Grace, Cue, Ossia, Arpeggios & Pedal
-            "m7_grace_scale": round(float(st.get("grace_scale", 0.68) or 0.68), 3),
-            "m7_cue_scale": round(float(st.get("cue_scale", 0.72) or 0.72), 3),
-            "m7_has_ossia": bool(meta.get("has_ossia", False)),
-            "m7_arp_style": "wavy",
-            "m7_pedal_style": str(st.get("pedal_style") or "ped_line"),
-            # M8 Lyrics, Harmony, Chord Frames & Figured Bass
-            "m8_lyric_style": str(st.get("l3_script_style") or "modern_mixed"),
-            "m8_harm_style": str(st.get("chord_symbol_style") or "none"),
-            "m8_frame_style": "grid" if bool(meta.get("has_chord_frame", False)) else "none",
-            "m8_fb_style": "stacked_digits",
-            # M9 Noteheads & TAB
-            "m9_notehead_var": str(st.get("notehead_archetype") or "oval"),
-            "m9_unison_mode": "offset",
-            "m9_tab_stem": "none",
-            "m9_tab_halo": False,
-            # M10 Staff Lines, Dividers, Measure Numbers, Rehearsal & Distractors
-            "m10_staff_line_sp": round(float(st.get("staff_line_width_ratio", 0.085) or 0.085), 4),
-            "m10_divider": str(st.get("system_divider_mode") or "none"),
-            "m10_mnum": str(st.get("measure_number_style") or "none"),
-            "m10_reh_style": "boxed",
-            "m10_distractors": distractors,
-            "m10_page_size": page_size,
-            "m10_screen_repro": "none",
+            "genre": d1,
+            "era": d2,
+            "tier_staves": d3,
+            "engraver_style": d4,
+            "idiom": d5,
+            "font_script": d6,
+            "scale_dpi": d7,
+            "media_binding": d8,
+            "capture_geom": d9,
+            "l3_control": d10,
         }
     )
 
@@ -540,7 +855,7 @@ def normalize_canonical_era(
 
 
 def infer_instrumentation_tier(num_staves: int) -> str:
-    """Map active staff count to VARIANCE.md §1.1 instrumentation tier."""
+    """Map active staff count to VARIANCE.md §1.1 / v5 instrumentation tier."""
     n = max(1, int(num_staves))
     if n == 1:
         return "T1_solo"
@@ -550,7 +865,11 @@ def infer_instrumentation_tier(num_staves: int) -> str:
         return "T4_quartet_satb"
     if n <= 7:
         return "T5_ensemble"
-    return "T6_large_band_orch"
+    if n <= 19:
+        return "T6_large_band_orch"
+    if n <= 32:
+        return "T7_20_32st"
+    return "T8_33_52st"
 
 
 def _infer_purpose(parsed_score: ParsedScore, num_staves: int) -> str:
@@ -644,6 +963,32 @@ def to_canonical_row(
         if purpose is not None
         else existing.get("purpose") or meta.get("purpose") or "solo_piano"
     )
+    eff_var10 = (
+        _nfc_deep(dict(existing["var10"]))
+        if isinstance(existing.get("var10"), dict)
+        else (
+            _nfc_deep(dict(meta["var10"]))
+            if isinstance(meta.get("var10"), dict)
+            else build_var10(
+                meta,
+                style_meta,
+                domain=eff_domain,
+                capture=eff_capture,
+                purpose=eff_purpose,
+                hw_meta=hw_meta,
+                photo_profile=photo_profile,
+            )
+        )
+    )
+    eff_micro_v6 = (
+        _nfc_deep(dict(existing["micro_v6"]))
+        if isinstance(existing.get("micro_v6"), dict)
+        else (
+            _nfc_deep(dict(meta["micro_v6"]))
+            if isinstance(meta.get("micro_v6"), dict)
+            else build_micro_v6(meta, style_meta)
+        )
+    )
 
     return {
         "image": _nfc(image_path if image_path is not None else existing.get("image") or meta.get("file_name") or ""),
@@ -661,6 +1006,8 @@ def to_canonical_row(
         "tier": _nfc(existing.get("tier") or infer_instrumentation_tier(num_staves)),
         "orientation": _nfc(orientation),
         "hw_meta": dict(hw_meta),
+        "var10": dict(eff_var10),
+        "micro_v6": dict(eff_micro_v6),
     }
 
 COORD_SYSTEM: Dict[str, str] = {
@@ -1195,10 +1542,23 @@ def render_sample(
     if "m10_distractors" in raw_gt:
         meta["m10_distractors"] = list(raw_gt["m10_distractors"])
     meta["prose_boxes"] = _normalize_prose_boxes(raw_gt.get("prose_boxes", []))
+    prose_gt_boxes = export_prose_gt_boxes(raw_gt, eff_page_w, eff_page_h)
+    meta["prose_gt_boxes"] = prose_gt_boxes
+    if isinstance(meta.get("context_g5"), dict):
+        ctx_g5_copy = dict(meta["context_g5"])
+        ctx_g5_copy["prose_gt_boxes"] = list(prose_gt_boxes)
+        meta["context_g5"] = ctx_g5_copy
     meta["spatial_v6"] = build_spatial_v6(meta, effective_style)
     meta["phys_v7"] = build_phys_v7(meta, effective_style)
     meta["micro_v6"] = build_micro_v6(meta, effective_style)
     meta["hw_meta"] = build_hw_meta(meta, effective_style)
+    meta["var10"] = build_var10(
+        meta,
+        effective_style,
+        capture=capture,
+        purpose=inferred_purpose,
+        hw_meta=meta["hw_meta"],
+    )
     meta["canonical_row"] = to_canonical_row(
         meta,
         license_id=license_id,
@@ -1281,7 +1641,7 @@ def _normalize_prose_boxes(raw_boxes: Any) -> List[Dict[str, Any]]:
         except (TypeError, ValueError):
             orient = 0.0
         text_val = _nfc(box["text"]) if box.get("text") is not None else ""
-        class_val = _nfc(box.get("class_name") or "")
+        class_val = _nfc(box.get("class_name") or box.get("cls") or "")
         if not text_val.strip() or not class_val.strip():
             continue
         rec: Dict[str, Any] = {
@@ -1300,15 +1660,28 @@ def _normalize_prose_boxes(raw_boxes: Any) -> List[Dict[str, Any]]:
     return out
 
 
+def export_prose_gt_boxes(
+    raw_gt: Union[Dict[str, Any], RenderSample, Sequence[Dict[str, Any]]],
+    page_w: Optional[Union[int, float]] = None,
+    page_h: Optional[Union[int, float]] = None,
+) -> List[Dict[str, Any]]:
+    """Export 11-class canonical ``ProseLayoutHead`` GT boxes (excluding ``chord_symbol`` & ``figured_bass``)."""
+    return export_text_ocr_gt(raw_gt, page_w=page_w, page_h=page_h, canonical_11=True)
+
+
 def export_text_ocr_gt(
     raw_gt: Union[Dict[str, Any], RenderSample, Sequence[Dict[str, Any]]],
     page_w: Optional[Union[int, float]] = None,
     page_h: Optional[Union[int, float]] = None,
+    *,
+    canonical_11: bool = False,
 ) -> List[Dict[str, Any]]:
     """Export normalized ``[x0/W, y0/H, x1/W, y1/H]`` and pixel bbox records from ``prose_boxes``.
 
     Accepts a raw renderer GT dict, ``RenderSample`` (or ``sample.meta``), or sequence of
     prose box dicts, returning records ready for OCR crop fine-tuning and ``ProseLayoutHead`` training.
+    When ``canonical_11=True``, maps labels to the 11 canonical ``ProseLayoutHead`` classes and
+    drops native-OMR tags (``chord_symbol``, ``figured_bass``, etc.).
     """
     if isinstance(raw_gt, RenderSample):
         source_meta = raw_gt.meta
@@ -1337,6 +1710,12 @@ def export_text_ocr_gt(
     for box in _normalize_prose_boxes(raw_boxes):
         if not str(box.get("text") or "").strip() or not str(box.get("class_name") or "").strip():
             continue
+        out_cls = box["class_name"]
+        if canonical_11:
+            mapped = map_prose_layout_class(out_cls)
+            if mapped is None:
+                continue
+            out_cls = mapped
         cx0 = _clamp(box["x0"], 0.0, w_px)
         cy0 = _clamp(box["y0"], 0.0, h_px)
         cx1 = _clamp(box["x1"], 0.0, w_px)
@@ -1357,7 +1736,7 @@ def export_text_ocr_gt(
             continue
         rec: Dict[str, Any] = {
             "text": box["text"],
-            "class_name": box["class_name"],
+            "class_name": out_cls,
             "x0": px0,
             "y0": py0,
             "x1": px1,
@@ -1366,6 +1745,9 @@ def export_text_ocr_gt(
             "bbox_norm": [nx0, ny0, nx1, ny1],
             "orientation_deg": round(float(box["orientation_deg"]), 2),
         }
+        if canonical_11:
+            rec["cls"] = out_cls
+            rec["bbox"] = [nx0, ny0, nx1, ny1]
         for opt_k in _PROSE_BOX_OPTIONAL_KEYS:
             if opt_k in box:
                 rec[opt_k] = box[opt_k]

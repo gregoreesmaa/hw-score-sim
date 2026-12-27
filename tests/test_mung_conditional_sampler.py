@@ -414,3 +414,57 @@ def test_renderer_wiring_determinism_and_probabilistic_activation(tmp_path: Path
     )
     assert gt_clean["style_metadata"]["use_bspline_staff"] is False
     assert gt_clean["style_metadata"]["use_motor_sampler"] is False
+
+
+def test_stem_none_defaults_from_staff_middle_and_renders_with_motor_sampler(tmp_path: Path) -> None:
+    """Notes with <stem>none</stem> (stem_dir=0) must default cleanly from staff-middle pitch for motor sampler."""
+    from hw_score_sim import musescore_compat, renderer, styles
+
+    # Unit check on _resolve_note_stem_dir helper directly
+    ev_low = musescore_compat.NoteEvent(
+        staff_steps=[1], accidentals=[None], duration_kind="quarter", beat_offset=0.0, stem_dir=0
+    )
+    ev_high = musescore_compat.NoteEvent(
+        staff_steps=[7], accidentals=[None], duration_kind="quarter", beat_offset=1.0, stem_dir=0
+    )
+    ev_unset = musescore_compat.NoteEvent(
+        staff_steps=[4], accidentals=[None], duration_kind="quarter", beat_offset=2.0, stem_dir=None
+    )
+    assert renderer._resolve_note_stem_dir(
+        ev_low, beam_group_dir={}, eff_bg=None, is_percussion=False, has_multi_voice=False, n_staff_lines=5, center_step=4.0
+    ) == 1
+    assert renderer._resolve_note_stem_dir(
+        ev_high, beam_group_dir={}, eff_bg=None, is_percussion=False, has_multi_voice=False, n_staff_lines=5, center_step=4.0
+    ) == -1
+    assert renderer._resolve_note_stem_dir(
+        ev_unset, beam_group_dir={}, eff_bg=None, is_percussion=False, has_multi_voice=False, n_staff_lines=5, center_step=4.0
+    ) == -1
+
+    # End-to-end MusicXML render with <stem>none</stem> (both unbeamed and beamed) + motor sampler forced ON
+    xml = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Test</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>2</divisions>
+        <key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><stem>none</stem></note>
+      <note><pitch><step>D</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><stem>none</stem></note>
+      <note><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><stem>none</stem><beam number="1">begin</beam></note>
+      <note><pitch><step>B</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type><stem>none</stem><beam number="1">end</beam></note>
+      <note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type></note>
+    </measure>
+  </part>
+</score-partwise>
+"""
+    xml_path = tmp_path / "stem_none.musicxml"
+    xml_path.write_text(xml, encoding="utf-8")
+    st_on = dict(styles.get_style("beethoven_hurried_autograph"), use_motor_sampler=True)
+    out_png = tmp_path / "stem_none.png"
+    gt = renderer.render_score_handwritten(xml_path, st_on, out_png, seed=7, page_w=900, page_h=450)
+    assert out_png.is_file()
+    assert gt["style_metadata"]["use_motor_sampler"] is True

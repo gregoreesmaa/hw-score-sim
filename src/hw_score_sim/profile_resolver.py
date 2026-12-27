@@ -2464,7 +2464,6 @@ def resolve_page_and_expressive_profile(
     _set("chord_x_stagger_sp", float(np.clip(0.18 * chaos, 0.0, 0.24)))
     _set("accidental_x_offset_sp", _jitter(1.25, 1.02, 1.55, 0.24, "accoff", name, raw_era))
     _set("accidental_x_jitter_sp", float(np.clip(0.20 * chaos, 0.0, 0.28)))
-    _set("omit_cont_header_prob", 0.0)
 
     _is_tablet_pr = bool(st.get("is_tablet_stylus", False)) or (
         str(st.get("paper_background_grid") or "").strip().lower() == "digital_tablet"
@@ -2883,6 +2882,102 @@ def resolve_page_and_expressive_profile(
         if _khn_raw is None:
             _khn_raw = resolved.get("keysig_hard_negative_prob", 0.0)
         resolved["keysig_hard_negative_prob"] = round(float(np.clip(float(_khn_raw), 0.0, 1.0)), 4)
+
+    # G2/G5/M10/W3: Resolve hw_spacing_mode, crossing_markup_prob, m10_distractor_prob,
+    # omit_cont_header_prob, pedal_style, and system_divider_mode cleanly.
+    _valid_spacing_modes = (
+        "duration",
+        "density_driven",
+        "quasi_uniform_elastic",
+        "measure_cramped_elastic",
+    )
+    _raw_sp_mode = st.get("hw_spacing_mode") or st.get("spacing_mode") or resolved.get("hw_spacing_mode")
+    if _raw_sp_mode is not None and str(_raw_sp_mode).strip():
+        _sp_mode = str(_raw_sp_mode).strip().lower()
+        if _sp_mode not in _valid_spacing_modes:
+            _sp_mode = "duration" if (clean_paper or _is_tablet) else "density_driven"
+    else:
+        _sp_mode = "duration" if (clean_paper or _is_tablet) else "density_driven"
+    if _is_tablet:
+        _sp_mode = "duration"
+    resolved["hw_spacing_mode"] = _sp_mode
+
+    _raw_cm_prob = st.get("crossing_markup_prob")
+    if _raw_cm_prob is None:
+        _raw_cm_prob = resolved.get("crossing_markup_prob")
+    if _raw_cm_prob is not None:
+        resolved["crossing_markup_prob"] = round(float(np.clip(float(_raw_cm_prob), 0.0, 1.0)), 4)
+    elif clean_paper or _is_tablet or historical_clean:
+        resolved["crossing_markup_prob"] = 0.0
+    else:
+        resolved["crossing_markup_prob"] = 0.08
+
+    _raw_m10_prob = st.get("m10_distractor_prob")
+    if _raw_m10_prob is None:
+        _raw_m10_prob = resolved.get("m10_distractor_prob")
+    if _raw_m10_prob is not None:
+        resolved["m10_distractor_prob"] = round(float(np.clip(float(_raw_m10_prob), 0.0, 1.0)), 4)
+    elif clean_paper or historical_clean:
+        resolved["m10_distractor_prob"] = 0.0
+    else:
+        resolved["m10_distractor_prob"] = 0.12
+
+    _raw_och_prob = st.get("omit_cont_header_prob")
+    if _raw_och_prob is None:
+        _raw_och_prob = resolved.get("omit_cont_header_prob")
+    if _raw_och_prob is not None:
+        resolved["omit_cont_header_prob"] = round(float(np.clip(float(_raw_och_prob), 0.0, 1.0)), 4)
+    elif (
+        clean_paper
+        or historical_clean
+        or historical_era
+        or dense_landscape
+        or dense_archival
+        or (archival_layout is not None)
+        or _is_historical_era
+    ):
+        resolved["omit_cont_header_prob"] = 0.0
+    elif _is_jazz_chord_ctx:
+        resolved["omit_cont_header_prob"] = 0.15
+    else:
+        _era_och = str(resolved.get("era") or raw_era or "").lower()
+        if _is_modern_preset or any(k in _era_och for k in ("20c", "21c", "modern", "contemporary", "mid_century")):
+            resolved["omit_cont_header_prob"] = 0.10
+        else:
+            resolved["omit_cont_header_prob"] = 0.0
+
+    if st.get("pedal_style") is None and resolved.get("pedal_style") is None:
+        if clean_paper or historical_clean:
+            resolved["pedal_style"] = "ped_line"
+        else:
+            resolved["pedal_style"] = _pick_weighted(
+                "pedal_style",
+                name,
+                raw_era,
+                [
+                    ("ped_line", 0.50),
+                    ("pure_bracket", 0.20),
+                    ("retake_notch", 0.15),
+                    ("dashed_bracket", 0.15),
+                ],
+            )
+    else:
+        resolved["pedal_style"] = str(st.get("pedal_style") or resolved.get("pedal_style") or "ped_line")
+
+    if st.get("system_divider_mode") is None and resolved.get("system_divider_mode") is None:
+        if clean_paper or historical_clean or float(st.get("system_divider_prob") or 0.0) >= 0.999:
+            resolved["system_divider_mode"] = "none"
+        else:
+            resolved["system_divider_mode"] = _pick_weighted(
+                "sys_div_mode",
+                name,
+                raw_era,
+                [("none", 0.72), ("left", 0.16), ("left_right", 0.12)],
+            )
+    else:
+        resolved["system_divider_mode"] = str(
+            st.get("system_divider_mode") or resolved.get("system_divider_mode") or "none"
+        )
 
     # Zero-label Sim2Real calibrated preset overlay (strictly preserving >= 25% raw broad-prior anchors)
     if st.get("_calibration_mode") in ("raw_broad_prior", "calibrated"):

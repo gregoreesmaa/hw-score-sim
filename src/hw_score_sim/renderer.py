@@ -880,9 +880,23 @@ def layout_score_pages(
             tight_arch = rng.uniform(2.6, 4.4) if n_staves == 1 else rng.uniform(3.2, 4.8)
             inter_system_gap = max(min_gap_sp * sp, min(inter_system_gap, tight_arch * sp))
         system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
+    max_intra_verses = max(part_verse_counts[:-1], default=0)
+    lyric_intra_floor_mult = (
+        (3.6 + max(0, max_intra_verses - 1) * 1.95)
+        if max_intra_verses > 0
+        else (3.0 if has_lyrics else 0.0)
+    )
+    if n_staves >= 25 and max_intra_verses > 0:
+        intra_gap = max(intra_gap, lyric_intra_floor_mult * sp)
+        system_h = n_staves * staff_h + max(0, n_staves - 1) * intra_gap
+    if n_staves >= 25 and bot_max_verses > 0:
+        inter_system_gap = max(
+            inter_system_gap,
+            (3.6 + max(0, bot_max_verses - 1) * 1.95) * sp,
+        )
     if n_staves > 1 and system_h > avail_h * 0.94:
         # Ensure multi-staff & 25-52 part conductor systems fit cleanly without overlap.
-        min_intra_mult = 2.2 if n_staves >= 25 else (2.6 if n_staves >= 13 else 3.6)
+        min_intra_mult = max(2.2, lyric_intra_floor_mult) if n_staves >= 25 else (2.6 if n_staves >= 13 else 3.6)
         max_gap = max(min_intra_mult * sp, (avail_h * 0.94 - n_staves * staff_h) / max(1, n_staves - 1))
         intra_gap = min(intra_gap, max_gap)
         system_h = n_staves * staff_h + (n_staves - 1) * intra_gap
@@ -891,9 +905,17 @@ def layout_score_pages(
             if n_staves >= 25:
                 sp = max(sp_floor_1024, sp * shrink)
                 staff_h = 4.0 * sp
-                gap_cap = max(0.8 * sp, (avail_h * 0.94 - n_staves * staff_h) / max(1, n_staves - 1))
-                intra_gap = min(gap_cap, max(2.2 * sp, intra_gap * shrink))
+                hard_gap_cap = max(0.0, (avail_h * 0.94 - n_staves * staff_h) / max(1, n_staves - 1))
+                if max_intra_verses > 0:
+                    intra_gap = min(hard_gap_cap, max(lyric_intra_floor_mult * sp, intra_gap * shrink))
+                else:
+                    intra_gap = min(hard_gap_cap, max(2.2 * sp, intra_gap * shrink))
                 inter_system_gap = max(3.0 * sp, inter_system_gap * shrink)
+                if bot_max_verses > 0:
+                    inter_system_gap = max(
+                        inter_system_gap,
+                        (3.6 + max(0, bot_max_verses - 1) * 1.95) * sp,
+                    )
             else:
                 sp = max(sp_floor_1024 if n_staves >= 13 else max(7.0, sp_floor_1024), sp * shrink)
                 staff_h = 4.0 * sp
@@ -4075,8 +4097,59 @@ def _draw_harmony_symbol(
     has_minus_qual = base.endswith("-")
     is_cont_slash = inner_disp.strip() == "/"
 
-    slash_layout = str(style.get("chord_slash_layout") or "inline").strip().lower()
+    slash_layout = str(style.get("chord_slash_layout") or "auto").strip().lower()
     use_horiz_slash = (slash_layout == "horizontal_bar") and bool(bass) and bass.startswith("/")
+    use_diag_slash = (
+        not is_cont_slash
+        and not use_horiz_slash
+        and slash_layout != "inline"
+        and "/" in final_gt_text
+        and expressive_glyphs.is_jazz_realbook_chord_style(style)
+        and expressive_glyphs.split_slash_bass_chord(final_gt_text) is not None
+    )
+
+    if use_diag_slash:
+        cur_x_diag = x - sp * 0.25 * eff_scale
+
+        def _diag_text_fn(
+            s: str, rx: float, ry: float, rsz: float, sb: List[Dict[str, Any]]
+        ) -> float:
+            return _draw_handwritten_text(
+                canvas,
+                stroke_mod,
+                s,
+                rx,
+                ry,
+                rsz,
+                ink_rgb,
+                chord_style,
+                np_rng,
+                italic=False,
+                bold=(s not in ("(", ")")),
+                preserve_case=True,
+                sp=sp,
+                prose_boxes=sb,
+                prose_class="chord_symbol",
+                allow_word_dy=False,
+            )
+
+        end_x_diag, _ = expressive_glyphs.draw_stacked_diagonal_slash_chord(
+            canvas,
+            final_gt_text,
+            cur_x_diag,
+            y_baseline,
+            sp,
+            ink_rgb,
+            chord_style,
+            np_rng,
+            text_fn=_diag_text_fn,
+            size_scale=eff_scale,
+            prose_boxes=prose_boxes,
+            sys_idx=sys_idx,
+            measure_idx=measure_idx,
+            part_index=part_index,
+        )
+        return end_x_diag
 
     alt_layout = str(style.get("chord_alt_layout") or "auto").strip().lower()
     stack_prob = float(np.clip(style.get("chord_stacked_alt_prob", 0.0) or 0.0, 0.0, 1.0))
@@ -5964,6 +6037,39 @@ def _compute_safe_content_bbox_and_margins(
     return bbox, margins
 
 
+def _resolve_note_stem_dir(
+    ev: Any,
+    *,
+    beam_group_dir: Dict[int, int],
+    eff_bg: Optional[int],
+    is_percussion: bool,
+    has_multi_voice: bool,
+    n_staff_lines: int,
+    center_step: float,
+    force_grace_up: bool = False,
+) -> int:
+    """Resolve effective stem direction (+1 or -1) for layout/motor coupling.
+
+    NoteEvents with ``stem_dir == 0`` (MusicXML ``<stem>none</stem>``) or ``None``
+    default cleanly from beam group, multi-voice parity, or staff-middle pitch,
+    so callers never receive an invalid ``0`` direction.
+    """
+    if force_grace_up and getattr(ev, "is_grace", False):
+        return 1
+    if eff_bg is not None:
+        bg_dir = beam_group_dir.get(eff_bg)
+        if bg_dir in (1, -1):
+            return int(bg_dir)
+    ev_sdir = getattr(ev, "stem_dir", None)
+    if ev_sdir in (1, -1):
+        return int(ev_sdir)
+    if has_multi_voice:
+        return 1 if (int(getattr(ev, "voice", 1) or 1) % 2 == 1) else -1
+    steps = getattr(ev, "staff_steps", None) or [center_step]
+    avg_step = sum(steps) / len(steps)
+    return 1 if n_staff_lines == 1 else (-1 if avg_step >= float(center_step) else 1)
+
+
 def render_score_handwritten(
     score_path: Union[str, Path, ParsedScore],
     style_name: Union[str, Dict[str, Any]],
@@ -6379,9 +6485,31 @@ def render_score_handwritten(
         if omit_cont_header_prob is not None:
             eff_omit_cont_prob = float(np.clip(omit_cont_header_prob, 0.0, 1.0))
         else:
+            _raw_omit_cfg = style.get("omit_cont_header_prob")
+            if _raw_omit_cfg is None:
+                _raw_omit_cfg = raw_style.get("omit_cont_header_prob")
             eff_omit_cont_prob = float(
-                np.clip(style.get("omit_cont_header_prob", 0.0), 0.0, 1.0)
+                np.clip(_raw_omit_cfg if _raw_omit_cfg is not None else 0.0, 0.0, 1.0)
             )
+            if (
+                style.get("omit_cont_header_prob") is None
+                and raw_style.get("omit_cont_header_prob") is None
+                and not eff_hist_clean
+            ):
+                _jazz_rb_blob = " ".join(
+                    str(x or "").strip().lower()
+                    for x in (
+                        display_style_name,
+                        style.get("name"),
+                        style.get("modern_preset"),
+                        style.get("annotation_persona"),
+                        style.get("page_furniture_mode"),
+                        style.get("chord_shorthand_dialect"),
+                        style.get("l3_script_style"),
+                    )
+                )
+                if any(tok in _jazz_rb_blob for tok in ("jazz", "realbook", "real_book")):
+                    eff_omit_cont_prob = 0.35
     any_cont_header_omitted: bool = bool(eff_omit_cont_clefs_keys or eff_is_continuation_page)
     sys0_part_header: Dict[int, Tuple[str, int]] = {}
     part_in_hyphen: Dict[int, Dict[int, bool]] = {}
@@ -7837,18 +7965,33 @@ def render_score_handwritten(
                     center_step_m = _staff_center_step(n_staff_lines_m)
                     tab_line_offsets = _staff_line_offsets(n_staff_lines_m)
                     is_tab_measure = str(meas.clef or "").upper().startswith("T-")
+                    _clef_low_m = str(bar_clef_here or meas.clef or "").strip().lower()
+                    _is_percussion_m = _clef_low_m.startswith("percussion") or _clef_low_m.startswith("clef-p")
+                    _has_multi_voice_m = (
+                        len(getattr(meas, "voices_present", ()) or ()) >= 2
+                        or len({int(getattr(_ev_v, "voice", 1) or 1) for _ev_v in meas.events}) >= 2
+                    )
                     beam_group_dir: Dict[int, int] = {}
                     for ev_i, ev in enumerate(meas.events):
                         eff_bg = eff_beam_groups[ev_i]
                         if isinstance(ev, NoteEvent) and eff_bg is not None:
-                            if eff_bg not in beam_group_dir:
-                                if ev.stem_dir is not None:
+                            if beam_group_dir.get(eff_bg, 0) == 0:
+                                if ev.stem_dir in (1, -1):
                                     beam_group_dir[eff_bg] = ev.stem_dir
                                 else:
                                     beam_group_dir[eff_bg] = 0
                     for bg_id, cur_dir in list(beam_group_dir.items()):
-                        if cur_dir != 0:
+                        if cur_dir in (1, -1):
                             continue
+                        if _has_multi_voice_m:
+                            voices_in_bg = [
+                                int(getattr(ev, "voice", 1) or 1)
+                                for ev_i, ev in enumerate(meas.events)
+                                if isinstance(ev, NoteEvent) and eff_beam_groups[ev_i] == bg_id
+                            ]
+                            if voices_in_bg:
+                                beam_group_dir[bg_id] = 1 if (voices_in_bg[0] % 2 == 1) else -1
+                                continue
                         steps_in_bg = [
                             s
                             for ev_i, ev in enumerate(meas.events)
@@ -7869,13 +8012,16 @@ def render_score_handwritten(
                         for _ev_i_m, _ev_m in enumerate(meas.events):
                             if isinstance(_ev_m, NoteEvent):
                                 _eff_bg_m = eff_beam_groups[_ev_i_m]
-                                if _eff_bg_m is not None and _eff_bg_m in beam_group_dir:
-                                    _sdir_m = beam_group_dir[_eff_bg_m]
-                                elif _ev_m.stem_dir is not None:
-                                    _sdir_m = _ev_m.stem_dir
-                                else:
-                                    _steps_m = _ev_m.staff_steps or [center_step_m]
-                                    _sdir_m = 1 if n_staff_lines_m == 1 else (-1 if (sum(_steps_m) / len(_steps_m)) >= float(center_step_m) else 1)
+                                _sdir_m = _resolve_note_stem_dir(
+                                    _ev_m,
+                                    beam_group_dir=beam_group_dir,
+                                    eff_bg=_eff_bg_m,
+                                    is_percussion=_is_percussion_m,
+                                    has_multi_voice=_has_multi_voice_m,
+                                    n_staff_lines=n_staff_lines_m,
+                                    center_step=center_step_m,
+                                    force_grace_up=True,
+                                )
                                 _bcnt_m = _beam_cnt_map.get(_ev_m.duration_kind, 0) if (_eff_bg_m is not None or _ev_m.is_grace) else 0
                                 _steps_l = _ev_m.staff_steps or [center_step_m]
                                 _avg_step_m = sum(_steps_l) / len(_steps_l)
@@ -8231,15 +8377,16 @@ def render_score_handwritten(
                             )
 
                         eff_bg = eff_beam_groups[ev_idx]
-                        if ev.is_grace:
-                            stem_dir = 1
-                        elif eff_bg is not None and eff_bg in beam_group_dir:
-                            stem_dir = beam_group_dir[eff_bg]
-                        elif ev.stem_dir is not None:
-                            stem_dir = ev.stem_dir
-                        else:
-                            avg_step = sum(ev.staff_steps) / len(ev.staff_steps)
-                            stem_dir = 1 if n_staff_lines_m == 1 else (-1 if avg_step >= float(center_step_m) else 1)
+                        stem_dir = _resolve_note_stem_dir(
+                            ev,
+                            beam_group_dir=beam_group_dir,
+                            eff_bg=eff_bg,
+                            is_percussion=_is_percussion_m,
+                            has_multi_voice=_has_multi_voice_m,
+                            n_staff_lines=n_staff_lines_m,
+                            center_step=center_step_m,
+                            force_grace_up=True,
+                        )
 
                         u_in_bar = float(np.clip((ex - bx0) / max(1.0, bx1 - bx0), 0.0, 1.0))
                         ev_style = _modulate_event_style(
@@ -9255,7 +9402,10 @@ def render_score_handwritten(
                         if sdir == -1:
                             staff_lowest_music_y = max(staff_lowest_music_y, _bm_max_y + bm_sp * 0.70)
 
-                    # Draw Tuplet Brackets (with optional Wave C simile unmarked-tuplet omission after first 1-2 same-ratio tuplets)
+                    _ts_num_t, _ts_den_t = int(meas.time_sig[0]), int(meas.time_sig[1])
+                    _is_compound_meter_t = (_ts_num_t >= 6 and _ts_num_t % 3 == 0 and _ts_den_t in (4, 8, 16))
+                    # Draw Tuplet Brackets (with optional Wave C simile unmarked-tuplet omission after first 1-2 same-ratio tuplets;
+                    # M0 rule: NEVER omit tuplets on compound meters like 6/8, 9/8, 12/8).
                     for t_items in tuplet_groups.values():
                         if len(t_items) < 2:
                             continue
@@ -9264,10 +9414,11 @@ def render_score_handwritten(
                         t_normal = t_items[0][5] if len(t_items[0]) > 5 else None
                         t_fully_beamed = all(len(it) > 6 and bool(it[6]) for it in t_items)
                         ratio_key = (t_num, int(t_normal) if t_normal is not None else 2)
-                        prev_seen = _simile_tuplet_seen.get(ratio_key, 0)
-                        _simile_tuplet_seen[ratio_key] = prev_seen + 1
-                        if _simile_tuplet_active and t_fully_beamed and prev_seen >= _simile_tuplet_lead_count:
-                            continue
+                        if not _is_compound_meter_t:
+                            prev_seen = _simile_tuplet_seen.get(ratio_key, 0)
+                            _simile_tuplet_seen[ratio_key] = prev_seen + 1
+                            if _simile_tuplet_active and t_fully_beamed and prev_seen >= _simile_tuplet_lead_count:
+                                continue
                         tx0, ty0, tx1, ty1, above = _compute_tuplet_bracket_geometry(t_items, sp, np_rng)
                         _draw_tuplet_bracket(
                             canvas, stroke_engine, glyph_variants, tx0, ty0, tx1, ty1, t_num, above, sp, ink_rgb, style, np_rng,
@@ -9553,7 +9704,7 @@ def render_score_handwritten(
             _tempo_end_by_lane_beat_abv: Dict[Tuple[int, Tuple[str, float]], float] = {}
             _chord_dialect_s = str(style.get("chord_shorthand_dialect") or "standard").strip().lower()
             _chord_variant_s = str(style.get("chord_shorthand_variant") or "canonical").strip().lower()
-            _chord_slash_layout_s = str(style.get("chord_slash_layout") or "inline").strip().lower()
+            _chord_slash_layout_s = str(style.get("chord_slash_layout") or "auto").strip().lower()
             _chord_alt_layout_s = str(style.get("chord_alt_layout") or "auto").strip().lower()
             _chord_stack_prob_s = float(np.clip(style.get("chord_stacked_alt_prob", 0.0) or 0.0, 0.0, 1.0))
             _script_mode_s = _resolve_l3_script_style(style)
@@ -10050,6 +10201,15 @@ def render_score_handwritten(
                     _h_sz_est = sp * (1.22 if _is_jazz_h else 1.12) * h_scale_s
                     has_fr = bool(item.get("harm_has_fr", getattr(harm, "frame", None) is not None))
                     is_horiz_slash_h = bool(item.get("harm_is_hs", (_chord_slash_layout_s == "horizontal_bar") and bool(_TRAILING_BASS_RE.search(disp_h))))
+                    is_diag_slash_h = (
+                        inner_h.strip() != "/"
+                        and not is_horiz_slash_h
+                        and _chord_slash_layout_s != "inline"
+                        and "/" in disp_h_est
+                        and expressive_glyphs.is_jazz_realbook_chord_style(style)
+                        and expressive_glyphs.split_slash_bass_chord(disp_h_est) is not None
+                    )
+                    is_stacked_slash_h = is_horiz_slash_h or is_diag_slash_h
                     w_h = float(item.get("harm_w_px") or _estimate_harmony_box_width_px(disp_h_est, inner_h, _h_sz_est, has_fr, is_horiz_slash_h))
                     vm_h = volta_meta_by_m.get(m_i_h) if s_idx == 0 else None
                     is_nested_h = bool(
@@ -10078,7 +10238,7 @@ def render_score_handwritten(
 
                     hx0_b = min(hx - sp * 0.35, hx + sp * 0.5 - sp * 1.3) if has_fr else (hx - sp * 0.25 * h_scale_s)
                     hx1_b = max(hx - sp * 0.25 * h_scale_s + w_h, hx + sp * 0.5 + sp * 1.3) if has_fr else (hx0_b + w_h)
-                    h_box_h = sp * (5.60 if (has_fr and is_horiz_slash_h) else (5.10 if has_fr else (2.55 if is_horiz_slash_h else 1.85)))
+                    h_box_h = sp * (5.60 if (has_fr and is_stacked_slash_h) else (5.10 if has_fr else (2.55 if is_stacked_slash_h else 1.85)))
                     base_y_bot_h = float(y_fn_2(hx, staff_top_off_s)) - sp * (1.42 if is_nested_h else 1.55)
                     y_bot_h = skyline.place_above(
                         hx0_b, hx1_b, h_box_h, base_y_bot_h, pad=sp * 0.08, min_y=_abv_min_y(hx0_b, hx1_b), vpad=sp * 0.25
@@ -10087,7 +10247,7 @@ def render_score_handwritten(
                         vm_h["nested_chords"].append((hx0_b, hx1_b, y_bot_h - h_box_h, y_bot_h))
                         if vm_h["use_stub"] and hx0_b < vm_h["vx1_full"] - sp * 1.2:
                             vm_h["vx1"] = min(vm_h["vx1_full"], max(vm_h["vx1"], hx1_b + sp * 0.45))
-                    hy = y_bot_h - sp * (0.95 if is_horiz_slash_h else 0.35)
+                    hy = y_bot_h - sp * (0.95 if is_stacked_slash_h else 0.35)
                     _draw_harmony_symbol(
                         canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng,
                         prose_boxes=prose_boxes, sys_idx=sys_lay.system_index, measure_idx=m_i_h, part_index=st_lay.part_index,
@@ -10425,15 +10585,24 @@ def render_score_handwritten(
                     _h_sz_est = sp * (1.22 if _is_jazz_h else 1.12) * h_scale_s
                     has_fr = bool(item.get("harm_has_fr", getattr(harm, "frame", None) is not None))
                     is_horiz_slash_h = bool(item.get("harm_is_hs", (_chord_slash_layout_s == "horizontal_bar") and bool(_TRAILING_BASS_RE.search(disp_h))))
+                    is_diag_slash_h = (
+                        inner_h.strip() != "/"
+                        and not is_horiz_slash_h
+                        and _chord_slash_layout_s != "inline"
+                        and "/" in disp_h_est
+                        and expressive_glyphs.is_jazz_realbook_chord_style(style)
+                        and expressive_glyphs.split_slash_bass_chord(disp_h_est) is not None
+                    )
+                    is_stacked_slash_h = is_horiz_slash_h or is_diag_slash_h
                     w_h = float(item.get("harm_w_px") or _estimate_harmony_box_width_px(disp_h_est, inner_h, _h_sz_est, has_fr, is_horiz_slash_h))
                     hx0_b = min(hx - sp * 0.35, hx + sp * 0.5 - sp * 1.3) if has_fr else (hx - sp * 0.25 * h_scale_s)
                     hx1_b = max(hx - sp * 0.25 * h_scale_s + w_h, hx + sp * 0.5 + sp * 1.3) if has_fr else (hx0_b + w_h)
-                    h_box_h = sp * (5.50 if (has_fr and is_horiz_slash_h) else (5.00 if has_fr else (2.55 if is_horiz_slash_h else 1.60)))
+                    h_box_h = sp * (5.50 if (has_fr and is_stacked_slash_h) else (5.00 if has_fr else (2.55 if is_stacked_slash_h else 1.60)))
                     base_y_top_h = float(y_fn_2(hx, staff_bot_off_s)) + sp * 1.25
                     y_top_h = skyline.place_below(
                         hx0_b, hx1_b, h_box_h, base_y_top_h, pad=sp * 0.08, max_y=sky_max_y, vpad=sp * 0.20
                     )
-                    hy = y_top_h + sp * (1.70 if is_horiz_slash_h else 1.15)
+                    hy = y_top_h + sp * (1.70 if is_stacked_slash_h else 1.15)
                     _draw_harmony_symbol(
                         canvas, stroke_engine, harm.text, hx, hy, sp, ink_rgb, style, np_rng,
                         prose_boxes=prose_boxes, sys_idx=sys_lay.system_index, measure_idx=m_i_h, part_index=st_lay.part_index,
@@ -11311,7 +11480,7 @@ def render_score_handwritten(
         "residual_ink_contrast_min": 1.0,
         "crossing_mark_frac": 0.0,
     })
-    context_g5["prose_gt_boxes"] = prose_boxes
+    context_g5["prose_gt_boxes"] = manuscript_marks.canonicalize_prose_gt_boxes(prose_boxes)
 
     resolved_handoff_era = _resolve_handoff_era(style, eff_hist_era=eff_hist_era, eff_hist_clean=eff_hist_clean)
     suggested_profile = _suggest_degrade_profile(

@@ -291,7 +291,7 @@ def test_scorestroke_enriches_all_five_glyph_classes_when_present(tmp_path: Path
 def test_jazz_leadsheet_preset_properties_and_determinism() -> None:
     # Registry invariants preserved
     assert len(styles.list_styles()) == 234
-    assert "jazz_leadsheet" not in mp.MODERN_PRESET_NAMES
+    assert "jazz_leadsheet" in mp.MODERN_PRESET_NAMES
 
     base = mp.get_jazz_leadsheet_preset()
     styles.validate_style(base)
@@ -372,3 +372,89 @@ def test_jazz_leadsheet_render_end_to_end_deterministic(tmp_path: Path) -> None:
     lum = arr_a.mean(axis=2)
     assert int((lum < 150).sum()) > 1500
     assert float(np.percentile(lum, 90)) > 190.0
+
+
+def test_jazz_slash_bass_chord_uses_stacked_diagonal_slash_hook() -> None:
+    from hw_score_sim import renderer, stroke_engine
+
+    sp = 16.0
+    jazz_st = mp.get_jazz_leadsheet_preset(seed=17, jitter=False)
+    jazz_st["chord_shorthand_dialect"] = "realbook_minus"
+
+    c_diag = StrokeCanvas(240, 120, (1.0, 1.0, 1.0), rng=np.random.default_rng(11))
+    boxes_diag: list = []
+    with mock.patch.object(
+        expressive_glyphs,
+        "draw_stacked_diagonal_slash_chord",
+        wraps=expressive_glyphs.draw_stacked_diagonal_slash_chord,
+    ) as spy_diag:
+        renderer._draw_harmony_symbol(
+            c_diag,
+            stroke_engine,
+            "C#-9/F#",
+            30.0,
+            62.0,
+            sp,
+            (0.0, 0.0, 0.0),
+            jazz_st,
+            np.random.default_rng(13),
+            prose_boxes=boxes_diag,
+        )
+        assert spy_diag.call_count == 1
+
+        # Non-bass slash ('C6/9') and continuation slash ('/') must not trigger slash-bass hook
+        renderer._draw_harmony_symbol(
+            c_diag,
+            stroke_engine,
+            "C6/9",
+            120.0,
+            62.0,
+            sp,
+            (0.0, 0.0, 0.0),
+            jazz_st,
+            np.random.default_rng(14),
+            prose_boxes=boxes_diag,
+        )
+        renderer._draw_harmony_symbol(
+            c_diag,
+            stroke_engine,
+            "/",
+            180.0,
+            62.0,
+            sp,
+            (0.0, 0.0, 0.0),
+            jazz_st,
+            np.random.default_rng(15),
+            prose_boxes=boxes_diag,
+        )
+        assert spy_diag.call_count == 1
+
+        # Explicit horizontal_bar layout and non-jazz styles must bypass diagonal slash hook
+        horiz_st = dict(jazz_st, chord_slash_layout="horizontal_bar")
+        renderer._draw_harmony_symbol(
+            StrokeCanvas(200, 120, (1.0, 1.0, 1.0), rng=np.random.default_rng(16)),
+            stroke_engine,
+            "F-/Ab",
+            30.0,
+            62.0,
+            sp,
+            (0.0, 0.0, 0.0),
+            horiz_st,
+            np.random.default_rng(17),
+        )
+        baroque_st = dict(styles.get_style("baroque_quill_neat"))
+        renderer._draw_harmony_symbol(
+            StrokeCanvas(200, 120, (1.0, 1.0, 1.0), rng=np.random.default_rng(18)),
+            stroke_engine,
+            "C/E",
+            30.0,
+            62.0,
+            sp,
+            (0.0, 0.0, 0.0),
+            baroque_st,
+            np.random.default_rng(19),
+        )
+        assert spy_diag.call_count == 1
+
+    assert [b["text"] for b in boxes_diag] == ["C#-9/F#", "C6/9", "/"]
+    assert float(boxes_diag[0]["y1"]) - float(boxes_diag[0]["y0"]) > 1.2 * sp

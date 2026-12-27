@@ -516,6 +516,8 @@ def make_manuscript_paper(
             "binder_rings_with_donuts",
             "torn_punch_holes",
             "taped_spine_hinge",
+            "three_hole_punch",
+            "two_hole_euro",
         ):
             hole_x = max(4, int(round(width * 0.025)))
             hole_r = max(2.5, min(width, height) * 0.012)
@@ -1304,11 +1306,34 @@ def compute_quirky_note_positions(
 
     if is_nonprop_elastic:
         # Ignore rhythmic dt/duration scaling (R^2(dx, dt) -> 0): build base u purely
-        # from column index or local event density, then apply column-elastic warping.
-        if event_counts is not None and len(event_counts) == n:
+        # from column index or local sliding-window note density (arXiv:2610.28899),
+        # then apply column-elastic warping.
+        if hw_spacing_mode == "density_driven":
+            win_r = int(rng.integers(2, 4))  # +/- 2..3 events sliding window
+            if event_counts is not None and len(event_counts) == n:
+                raw_cnts = np.maximum(1.0, np.asarray(event_counts, dtype=np.float64))
+                ev_load = 1.0 + np.log1p(np.maximum(0.0, raw_cnts - 1.0))
+            else:
+                ev_load = np.ones(n, dtype=np.float64)
+            du_base = np.ones(n - 1, dtype=np.float64)
+            for i_win in range(n - 1):
+                w_lo = max(0, i_win - win_r)
+                w_hi = min(n - 1, i_win + 1 + win_r)
+                w_mass = float(np.sum(ev_load[w_lo : w_hi + 1]))
+                w_cols = float(w_hi - w_lo + 1)
+                w_mult = w_mass / max(w_cols, 1.0)
+                if span > 1e-9:
+                    w_beats = max(float(beats[w_hi] - beats[w_lo]), 0.25)
+                    w_rate = w_mass / w_beats
+                    # Subtle window-rate term keeps single-interval R^2(dx, dt) near zero
+                    # while modulating spacing by local sliding-window note density.
+                    rate_term = 0.08 * float(np.log1p(w_rate))
+                else:
+                    rate_term = 0.0
+                du_base[i_win] = 1.0 + 0.55 * max(0.0, w_mult - 1.0) + rate_term
+        elif event_counts is not None and len(event_counts) == n:
             cnts = np.minimum(3.0, np.maximum(0.0, np.asarray(event_counts[:-1], dtype=np.float64)))
-            dens_coeff = 0.35 if hw_spacing_mode == "density_driven" else 0.15
-            du_base = 1.0 + dens_coeff * cnts
+            du_base = 1.0 + 0.15 * cnts
         else:
             du_base = np.ones(n - 1, dtype=np.float64)
         u = np.concatenate(([0.0], np.cumsum(du_base)))

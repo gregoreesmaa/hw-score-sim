@@ -323,7 +323,8 @@ def test_ml_export_12_key_hw_meta_tiers_nfc_and_fallback() -> None:
     assert ml_export.infer_instrumentation_tier(4) == "T4_quartet_satb"
     assert ml_export.infer_instrumentation_tier(6) == "T5_ensemble"
     assert ml_export.infer_instrumentation_tier(12) == "T6_large_band_orch"
-    assert ml_export.infer_instrumentation_tier(24) == "T6_large_band_orch"
+    assert ml_export.infer_instrumentation_tier(24) == "T7_20_32st"
+    assert ml_export.infer_instrumentation_tier(40) == "T8_33_52st"
 
     # NFD decomposed accent in style_metadata must be NFC-normalized in build_hw_meta()
     nfd_name = unicodedata.normalize("NFD", "E\u0301tude_Scribe")

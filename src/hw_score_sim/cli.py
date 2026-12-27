@@ -83,7 +83,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--input", help="Path to .musicxml, .mxl, .mscx, or .mscz")
     parser.add_argument(
         "--styles",
-        default="beethoven_hurried_autograph,debussy_pencil_sketch,student_ballpoint_blue",
+        default=None,
         help="Comma-separated style names or 'all' for all registered styles",
     )
     parser.add_argument(
@@ -204,7 +204,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         elif modern_era:
             names = list(modern_presets.MODERN_PRESET_NAMES)
         else:
-            names = styles.list_styles()
+            base_names = styles.list_styles()
+            known = set(base_names)
+            names = base_names + [p for p in modern_presets.MODERN_PRESET_NAMES if p not in known]
         for name in names:
             print(name)
         return 0
@@ -223,18 +225,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ink_contrast_arg = None if args.ink_contrast_mode == "default" else args.ink_contrast_mode
     border_mode_arg = None if args.scanner_border_mode == "none" else args.scanner_border_mode
 
+    is_archival_locked_cli = bool(
+        historical_era
+        or args.historical_clean
+        or sepia_arg is not None
+        or args.dense_landscape
+        or args.dense_archival
+        or args.archival_layout is not None
+    )
+    explicit_styles = args.styles.strip() if args.styles is not None else ""
+    has_explicit_styles = bool(explicit_styles)
+    eff_styles_str = explicit_styles if has_explicit_styles else default_styles_arg
+    is_styles_all = explicit_styles.lower() == "all"
+
+    use_mixed_sampler = args.modern_era_ratio is not None or (
+        args.era == "all"
+        and not is_archival_locked_cli
+        and not has_explicit_styles
+    )
+
     render_specs: List[Tuple[str, object, int]] = []
-    if args.modern_era_ratio is not None:
-        raw_styles = (
-            list(modern_presets.MODERN_PRESET_NAMES)
-            if args.styles.strip().lower() == "all"
-            else [s.strip() for s in args.styles.split(",") if s.strip()]
+    if use_mixed_sampler:
+        eff_modern_ratio = (
+            float(args.modern_era_ratio)
+            if args.modern_era_ratio is not None
+            else sampler.DEFAULT_MODERN_ERA_RATIO
         )
-        n_samples = max(1, len(raw_styles))
+        if is_styles_all:
+            n_samples = len(modern_presets.MODERN_PRESET_NAMES)
+        elif not has_explicit_styles:
+            n_samples = 5
+        else:
+            raw_styles = [s.strip() for s in explicit_styles.split(",") if s.strip()]
+            n_samples = max(1, len(raw_styles))
         scr_sampler = sampler.ScribeSampler(
             master_seed=args.seed,
             era=args.era,
-            modern_era_ratio=float(args.modern_era_ratio),
+            modern_era_ratio=eff_modern_ratio,
             historical_clean=args.historical_clean,
             historical_era=historical_era,
             sepia_mode=sepia_arg,
@@ -250,12 +277,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             label = str(sampled_style.get("name") or f"sample_{idx}")
             render_specs.append((label, sampled_style, int(sampled_seed & 0x7FFFFFFF)))
     elif modern_era:
-        if args.styles.strip().lower() == "all":
+        if is_styles_all:
             chosen_modern = list(modern_presets.MODERN_PRESET_NAMES)
-        elif args.styles == default_styles_arg:
+        elif not has_explicit_styles:
             chosen_modern = list(modern_presets.MODERN_PRESET_NAMES[:3])
         else:
-            chosen_modern = [s.strip() for s in args.styles.split(",") if s.strip()]
+            chosen_modern = [s.strip() for s in explicit_styles.split(",") if s.strip()]
         mod_sampler = sampler.ScribeSampler(
             master_seed=args.seed,
             era=args.era,
@@ -271,11 +298,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 label = str(st_dict.get("modern_preset") or st_dict.get("name") or sname)
                 render_specs.append((label, st_dict, int(sampled_seed & 0x7FFFFFFF)))
     else:
-        if args.styles.strip().lower() == "all":
-            style_names = catalog.list_historical_styles() if historical_era else styles.list_styles()
+        if is_styles_all:
+            if historical_era:
+                style_names = catalog.list_historical_styles()
+            else:
+                base_names = styles.list_styles()
+                known = set(base_names)
+                style_names = base_names + [
+                    p for p in modern_presets.MODERN_PRESET_NAMES if p not in known
+                ]
         else:
-            raw_styles = [s.strip() for s in args.styles.split(",") if s.strip()]
-            if historical_era and args.styles == default_styles_arg:
+            raw_styles = [s.strip() for s in eff_styles_str.split(",") if s.strip()]
+            if historical_era and not has_explicit_styles:
                 style_names = ["beethoven_hurried_autograph", "baroque_quill_neat", "romantic_copyist_oblong"]
             elif historical_era:
                 allowed_hist = set(catalog.list_historical_styles()) | {"19c_sepia_quartet"}

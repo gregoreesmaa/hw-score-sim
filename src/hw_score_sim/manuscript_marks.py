@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -385,6 +385,137 @@ EXTRA_STROKE_GLYPHS: Dict[str, List[List[Tuple[float, float]]]] = {
           [(0.06, 0.02), (0.52, -0.56)]],
     "°": [[(0.26, -0.66), (0.12, -0.52), (0.26, -0.38), (0.40, -0.52), (0.26, -0.66)]],
 }
+
+
+PROSE_LAYOUT_CLASSES: Tuple[str, ...] = (
+    "title",
+    "subtitle",
+    "composer",
+    "lyricist_arranger",
+    "part_label",
+    "section_header",
+    "tempo_prose",
+    "verbal_directive_comment",
+    "copyright_footer",
+    "lyric_block",
+    "page_number",
+)
+
+# Closed-set OMR-native tags that must never leak into canonical ProseLayoutHead GT.
+_EXCLUDED_NON_PROSE_TAGS = frozenset({
+    "chord_symbol",
+    "chordsymbol",
+    "chord",
+    "harmony",
+    "figured_bass",
+    "figuredbass",
+    "fb",
+    "navigation_mark",
+    "navigationmark",
+    "ottava_label",
+    "ottavalabel",
+    "pedal_text",
+    "pedaltext",
+})
+
+# Single canonical Always-OCR mapping from hw-score-sim prose_boxes labels to the 11
+# ProseLayoutHead classes. Shared directly with ml_export.export_prose_gt_boxes.
+_PROSE_LAYOUT_TAG_MAP: Dict[str, str] = {
+    **{c: c for c in PROSE_LAYOUT_CLASSES},
+    "title_header": "title",
+    "worktitle": "title",
+    "movementtitle": "title",
+    "worksubtitle": "subtitle",
+    "composer_credit": "composer",
+    "lyricist": "lyricist_arranger",
+    "arranger": "lyricist_arranger",
+    "translator": "lyricist_arranger",
+    "poet": "lyricist_arranger",
+    "part_name": "part_label",
+    "partname": "part_label",
+    "instrumentname": "part_label",
+    "instrumentlong": "part_label",
+    "instrumentshort": "part_label",
+    "rehearsal_mark": "section_header",
+    "rehearsalmark": "section_header",
+    "rehearsal": "section_header",
+    "movementnumber": "section_header",
+    "header": "section_header",
+    "tempo_marking": "tempo_prose",
+    "tempo": "tempo_prose",
+    "tempoprose": "tempo_prose",
+    "metronome": "tempo_prose",
+    "expression_text": "verbal_directive_comment",
+    "expression": "verbal_directive_comment",
+    "stafftext": "verbal_directive_comment",
+    "systemtext": "verbal_directive_comment",
+    "directive": "verbal_directive_comment",
+    "volta_label": "verbal_directive_comment",
+    "voltatext": "verbal_directive_comment",
+    "volta": "verbal_directive_comment",
+    "footnote": "verbal_directive_comment",
+    "comment": "verbal_directive_comment",
+    "performance_note": "verbal_directive_comment",
+    "tacet": "verbal_directive_comment",
+    "prose_paragraph": "verbal_directive_comment",
+    "prose": "verbal_directive_comment",
+    "editorial_note": "verbal_directive_comment",
+    "copyright": "copyright_footer",
+    "footer": "copyright_footer",
+    "publisher": "copyright_footer",
+    "lyric_line": "lyric_block",
+    "lyrics": "lyric_block",
+    "lyric": "lyric_block",
+    "stanza": "lyric_block",
+    "verse": "lyric_block",
+    "sys_lyr": "lyric_block",
+    "pagenumber": "page_number",
+    "page_num": "page_number",
+    "folio": "page_number",
+}
+
+_PROSE_GT_CLASS_MAP: Dict[str, str] = _PROSE_LAYOUT_TAG_MAP
+
+
+def map_prose_layout_class(raw_class: Any) -> Optional[str]:
+    """Map a raw renderer prose tag to one of the 11 canonical ``ProseLayoutHead`` classes.
+
+    Explicitly excludes native-OMR classes such as ``chord_symbol``, ``figured_bass``,
+    ``navigation_mark``, ``ottava_label``, and ``pedal_text``.
+    """
+    if raw_class is None:
+        return None
+    key = str(raw_class).strip().lower().replace("-", "_").replace(" ", "_")
+    if not key or key in _EXCLUDED_NON_PROSE_TAGS:
+        return None
+    if key in _PROSE_LAYOUT_TAG_MAP:
+        return _PROSE_LAYOUT_TAG_MAP[key]
+    compact = key.replace("_", "")
+    if compact in _EXCLUDED_NON_PROSE_TAGS:
+        return None
+    return _PROSE_LAYOUT_TAG_MAP.get(compact)
+
+
+def canonicalize_prose_gt_boxes(
+    prose_boxes: Optional[Sequence[Mapping[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Map ``prose_boxes`` to the 11 canonical ``ProseLayoutHead`` classes and drop OMR-native tags."""
+    if not prose_boxes:
+        return []
+    out: List[Dict[str, Any]] = []
+    for box in prose_boxes:
+        if not isinstance(box, Mapping):
+            continue
+        raw_cls = box.get("class_name") or box.get("cls")
+        canon_cls = map_prose_layout_class(raw_cls)
+        if canon_cls is None:
+            continue
+        rec = dict(box)
+        rec["class_name"] = canon_cls
+        if "cls" in rec:
+            rec["cls"] = canon_cls
+        out.append(rec)
+    return out
 
 
 def _append_prose_box(
@@ -2400,7 +2531,7 @@ def apply_crossing_markup(
             "non_gt_text_leak": False,
             "erased_noteheads": False,
             "furniture_tags": [],
-            "prose_gt_boxes": list(prose_boxes or []),
+            "prose_gt_boxes": canonicalize_prose_gt_boxes(prose_boxes),
             "crossing_markup_tags": [],
             "residual_ink_contrast_min": 1.0,
             "crossing_mark_frac": 0.0,
@@ -2521,7 +2652,7 @@ def apply_crossing_markup(
         "non_gt_text_leak": False,
         "erased_noteheads": False,
         "furniture_tags": furniture_tags,
-        "prose_gt_boxes": list(prose_boxes or []),
+        "prose_gt_boxes": canonicalize_prose_gt_boxes(prose_boxes),
         "crossing_markup_tags": crossing_tags,
         "residual_ink_contrast_min": round(float(min_res_contrast), 4),
         "crossing_mark_frac": round(float(n_crossing / max(1, n_drawn)), 4) if n_drawn > 0 else 0.0,
@@ -2885,7 +3016,7 @@ def apply_post_notation_manuscript_marks(
         "non_gt_text_leak": False,
         "erased_noteheads": False,
         "furniture_tags": [str(style.get("page_furniture_mode"))] if style.get("page_furniture_mode") not in (None, "", "none") else [],
-        "prose_gt_boxes": combined_prose_boxes,
+        "prose_gt_boxes": canonicalize_prose_gt_boxes(combined_prose_boxes),
         "crossing_markup_tags": [],
         "residual_ink_contrast_min": 1.0,
         "crossing_mark_frac": 0.0,
