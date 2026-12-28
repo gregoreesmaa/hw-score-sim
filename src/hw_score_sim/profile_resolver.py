@@ -28,7 +28,7 @@ from .catalog import (
     score_legibility,
 )
 from .expressive_glyphs import resolve_expressive_archetypes
-from .styles import is_18c_19c_historical_era, resolve_keysig_hard_negative_prob
+from .styles import is_18c_19c_historical_era
 
 
 # ---------------------------------------------------------------------------
@@ -2905,6 +2905,20 @@ def resolve_page_and_expressive_profile(
         resolved["keysig_hard_negative_prob"] = round(float(np.clip(float(_khn_raw), 0.0, 1.0)), 4)
         if _eff_v47_keysig_boost and st.get("keysig_hard_negative_prob") is not None:
             resolved["_keysig_hard_negative_prob_explicit"] = True
+
+    if (
+        resolved.get("keysig_archetype") == "flat_sharp_lookalike_hardneg"
+        or st.get("keysig_archetype") == "flat_sharp_lookalike_hardneg"
+    ):
+        _cur_bf = resolved.get("flat_belly_fill_prob")
+        if _cur_bf is None:
+            _cur_bf = st.get("flat_belly_fill_prob")
+        resolved["flat_belly_fill_prob"] = round(max(float(_cur_bf or 0.0), 0.35), 4)
+        _cur_fsh = resolved.get("flat_stem_height_sp")
+        if _cur_fsh is None:
+            _cur_fsh = st.get("flat_stem_height_sp")
+        _target_fsh = 1.85 if _cur_fsh is None else max(float(_cur_fsh), 1.85)
+        resolved["flat_stem_height_sp"] = round(float(np.clip(_target_fsh, 1.05, 2.05)), 4)
 
     # G2/G5/M10/W3: Resolve hw_spacing_mode, crossing_markup_prob, m10_distractor_prob,
     # omit_cont_header_prob, pedal_style, and system_divider_mode cleanly.

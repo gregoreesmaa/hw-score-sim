@@ -525,6 +525,55 @@ class TestBalancedKeysigSampling(unittest.TestCase):
                 self.assertTrue(seen_none_arches)
                 self.assertEqual(set(seen_none_arches), {None})
 
+    def test_flat_sharp_lookalike_hardneg_upgraded_parameters_and_render(self) -> None:
+        from hw_score_sim import profile_resolver as pr, stroke_engine as se, styles as styles_mod
+
+        base_st = dict(styles_mod.get_style("19c_sepia_quartet"))
+        base_st["flat_belly_fill_prob"] = 0.0
+        base_st["flat_stem_height_sp"] = 1.45
+
+        local_hn, cfg_hn = sg._keysig_params("flat_sharp_lookalike_hardneg", base_st)
+        self.assertGreaterEqual(local_hn["flat_belly_fill_prob"], 0.35)
+        self.assertGreaterEqual(local_hn["flat_stem_height_sp"], 1.85)
+        self.assertLessEqual(local_hn["flat_stem_height_sp"], 2.05)
+        self.assertTrue(cfg_hn["bleed_shoulder"])
+
+        resolved_hn = pr.resolve_page_and_expressive_profile(
+            dict(base_st, keysig_archetype="flat_sharp_lookalike_hardneg"),
+            clean_paper=True,
+        )
+        self.assertGreaterEqual(resolved_hn["flat_belly_fill_prob"], 0.35)
+        self.assertGreaterEqual(resolved_hn["flat_stem_height_sp"], 1.85)
+        self.assertLessEqual(resolved_hn["flat_stem_height_sp"], 2.05)
+
+        # Render flat_sharp_lookalike_hardneg across multiple seeds cleanly and verify tall stem + bleed shoulder
+        bg = (0.98, 0.96, 0.92)
+        bg_arr = np.asarray(bg, dtype=np.float32).reshape(1, 1, 3)
+        sp = 16.0
+        y_top_mins = []
+        for s_i in range(8):
+            rng_s = np.random.default_rng(700 + s_i)
+            canvas = StrokeCanvas(120, 140, bg, rng=rng_s)
+            sg.draw_accidental_variant(
+                canvas,
+                60.0,
+                80.0,
+                sp,
+                "flat",
+                "flat_sharp_lookalike_hardneg",
+                dict(base_st, is_tablet_stylus=True),
+                np.random.default_rng(800 + s_i),
+                color_rgb=(0.05, 0.05, 0.05),
+            )
+            ink_mask = np.abs(canvas.buf - bg_arr).mean(axis=2) > 0.04
+            ink_px = int(ink_mask.sum())
+            self.assertGreater(ink_px, 40)
+            ys = np.where(ink_mask)[0]
+            y_top_mins.append(int(ys.min()))
+
+        # At least one seed reaches near -2.05 * 1.22 * sp (~40 px above cy=80 -> y <= 45)
+        self.assertLessEqual(min(y_top_mins), 45)
+
 
 if __name__ == "__main__":
     unittest.main()

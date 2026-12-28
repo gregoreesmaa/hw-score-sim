@@ -1481,6 +1481,7 @@ def _keysig_params(archetype: str, style: dict) -> Tuple[dict, dict]:
         "pointed": False,
         "hurried_x": False,
         "baroque_upright": False,
+        "bleed_shoulder": False,
         "crossbar_mult": 1.60,
         "mode": archetype,
     }
@@ -1536,8 +1537,27 @@ def _keysig_params(archetype: str, style: dict) -> Tuple[dict, dict]:
     elif archetype == "jagged_zigzag_acc":
         cfg.update(sx=1.06, sy=1.04, slant=4.0, w_mult=1.06, spacing_sp=1.02, jagged=True)
     elif archetype == "flat_sharp_lookalike_hardneg":
-        # Flats written narrow, steeply slanted and pointed so they read like sharps.
-        cfg.update(sx=0.74, sy=1.22, slant=16.0, w_mult=0.98, spacing_sp=0.70, pointed=True)
+        # Flats written narrow, steeply slanted and pointed so they read like sharps,
+        # with tall stems up to -2.05 sp (crossing toward line 5), filled-belly pooling
+        # (>= 0.35), and slight horizontal ink-bleed shoulder on the flat belly.
+        cfg.update(
+            sx=0.74,
+            sy=1.22,
+            slant=16.0,
+            w_mult=0.98,
+            spacing_sp=0.70,
+            pointed=True,
+            bleed_shoulder=True,
+        )
+        local["flat_belly_fill_prob"] = max(
+            float(local.get("flat_belly_fill_prob", 0.0) or 0.0),
+            0.35,
+        )
+        cur_stem = local.get("flat_stem_height_sp")
+        if cur_stem is None:
+            local["flat_stem_height_sp"] = 1.85
+        else:
+            local["flat_stem_height_sp"] = float(np.clip(max(float(cur_stem), 1.85), 1.05, 2.05))
     elif archetype == "sharp_flat_lookalike_hardneg":
         # Sharps with tiny crossbars, upright and compact so they read like flats.
         cfg.update(sx=0.80, sy=1.10, slant=-4.0, w_mult=1.12, spacing_sp=0.84, crossbar_mult=0.55, open_loop=True)
@@ -1852,10 +1872,14 @@ def draw_accidental_variant(
         return
 
     if kind == "flat":
+        max_stem_h = 2.05 if arch == "flat_sharp_lookalike_hardneg" else 1.95
         if local_style.get("flat_stem_height_sp") is not None:
-            stem_top = -float(np.clip(float(local_style["flat_stem_height_sp"]), 1.05, 1.95))
+            stem_top = -float(np.clip(float(local_style["flat_stem_height_sp"]), 1.05, max_stem_h))
         else:
             stem_top = -1.68 if not cfg["baroque_upright"] else -1.85
+        if arch == "flat_sharp_lookalike_hardneg":
+            # Allow stem_top up to -2.05 sp (crossing toward line 5) on 18c/19c cursive hardneg flats
+            stem_top = min(stem_top, -float(rng.uniform(1.78, 2.05)))
         stem_bot = 0.62
         # 3-point gently bowed vertical stem + optional top entry flick
         stem_bow = float(rng.normal(0.0, 0.065))
@@ -1913,7 +1937,7 @@ def draw_accidental_variant(
             curve = _eval_cubic(cpts[0], cpts[1], cpts[2], cpts[3], 14) if not cfg["jagged"] else cpts
             _emit_acc_stroke(canvas, curve, ink, base_w * 1.16, local_style, cfg, sp, rng)
 
-        # Wave A-3: optional ink-pooled / filled flat belly (realistic range 0..0.25)
+        # Wave A-3: optional ink-pooled / filled flat belly (realistic range 0..0.25, >=0.35 on hardneg)
         belly_fill_p = float(np.clip(local_style.get("flat_belly_fill_prob", 0.0) or 0.0, 0.0, 1.0))
         if belly_fill_p > 0.0 and float(rng.random()) < belly_fill_p:
             pt_fill = _xform(np.array([[0.10, 0.08]], dtype=np.float64), jit=0.015)[0]
@@ -1924,6 +1948,32 @@ def draw_accidental_variant(
                 max(1.1, sp * 0.26 * sx),
                 max(1.0, sp * 0.22 * sy),
                 slant,
+                ink,
+                local_style,
+                hollow=False,
+            )
+
+        if cfg.get("bleed_shoulder"):
+            # Slight horizontal ink-bleed shoulder on the flat belly so UniOMR learns
+            # vertical staff-line anchor discrimination (B4 vs F5).
+            shoulder_y = float(rng.uniform(-0.28, -0.06))
+            shoulder_pts = _xform(
+                np.array([
+                    [-0.42, shoulder_y + 0.04],
+                    [0.08, shoulder_y - 0.03],
+                    [0.52, shoulder_y - 0.06],
+                ], dtype=np.float64),
+                jit=0.015,
+            )
+            _emit_acc_stroke(canvas, shoulder_pts, ink, base_w * 0.88, local_style, cfg, sp, rng)
+            pt_bleed = _xform(np.array([[0.12, shoulder_y]], dtype=np.float64), jit=0.015)[0]
+            draw_filled_blob(
+                canvas,
+                pt_bleed[0],
+                pt_bleed[1],
+                max(1.2, sp * 0.24 * sx),
+                max(0.8, sp * 0.11 * sy),
+                slant * 0.35,
                 ink,
                 local_style,
                 hollow=False,
