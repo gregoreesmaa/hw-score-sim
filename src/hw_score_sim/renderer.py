@@ -3970,12 +3970,14 @@ def _draw_realbook_minus_bar(
     style: Dict[str, Any],
     np_rng: np.random.Generator,
     sub_boxes: Optional[List[Dict[str, Any]]] = None,
+    dy_tilt_range: Optional[Tuple[float, float]] = None,
 ) -> float:
-    """Draw a crisp, mid-height horizontal Real Book minor minus stroke (never a low tiny hyphen)."""
+    """Draw a crisp horizontal Real Book minor minus stroke (mid-height or high-superscript)."""
     x0 = float(x_start)
     x1 = x0 + float(width_px)
     xm = 0.5 * (x0 + x1)
-    dy_tilt = float(np_rng.uniform(-0.04, 0.04)) * width_px
+    t_lo, t_hi = dy_tilt_range if dy_tilt_range is not None else (-0.04, 0.04)
+    dy_tilt = float(np_rng.uniform(t_lo, t_hi)) * width_px
     dy_bow = float(np_rng.uniform(-0.03, 0.03)) * width_px
     pts = np.array(
         [
@@ -4299,12 +4301,18 @@ def _draw_harmony_symbol(
             ) * eff_scale
             m_x0 = max(cx, float(last_x1) + gap_pre)
             m_w = sz_in * float(np_rng.uniform(0.44, 0.56))
+            minus_tilt_range: Optional[Tuple[float, float]] = None
             if use_raised_root_acc and root_ends_flat:
                 m_frac = float(np_rng.uniform(0.38, 0.48))
             elif ext and not use_sup:
                 m_frac = float(np_rng.uniform(0.38, 0.48))
             elif ext:
                 m_frac = float(np_rng.uniform(0.48, 0.58))
+            elif float(np_rng.random()) < 0.40:
+                # Real Book 1970s high-superscript bare minus mode ('E-', 'A-', etc.):
+                # sits near top of cap height with a slight upward left-to-right tilt.
+                m_frac = float(np_rng.uniform(0.68, 0.85))
+                minus_tilt_range = (-0.10, -0.02)
             else:
                 m_frac = float(np_rng.uniform(0.44, 0.54))
             m_y = y_in - root_cap_h * m_frac
@@ -4320,6 +4328,7 @@ def _draw_harmony_symbol(
                 chord_style,
                 np_rng,
                 sub_boxes=sub_boxes,
+                dy_tilt_range=minus_tilt_range,
             )
             last_x1 = sub_boxes[-1]["x1"]
 
@@ -5087,6 +5096,55 @@ def _draw_page_furniture(
     drew_left_credit = False
     cred_anchor_y = top_y + sp0 * 1.45
 
+    def _maybe_draw_realbook_title_staff(title_baseline_y: float, title_sz: float) -> bool:
+        raw_prob = style.get("decorative_title_staff_prob")
+        if raw_prob is None:
+            is_realbook = (
+                mode == "jazz_realbook_chart"
+                or str(style.get("modern_preset") or "").strip().lower() == "jazz_leadsheet"
+                or str(style.get("annotation_persona") or "").strip().lower() == "jazz_realbook_chart"
+            )
+            eff_prob = 0.18 if is_realbook else 0.0
+        else:
+            eff_prob = float(np.clip(float(raw_prob), 0.0, 1.0))
+        if eff_prob <= 0.0 or float(np_rng.random()) >= eff_prob:
+            return False
+        dec_sp = max(4.0, min(sp0, max(4.0, (first_staff_top - 12.0) / 6.0)))
+        if first_staff_top < 5.0 * dec_sp + 6.0:
+            return False
+        use_sys_span = float(ref_sys.x_right) > float(ref_sys.x_left) + sp0 * 8.0
+        dec_x0 = float(ref_sys.x_left) if use_sys_span else margin_x
+        dec_x1 = float(ref_sys.x_right) if use_sys_span else (page_w - margin_x)
+        dec_yc = max(
+            2.0 * dec_sp + 4.0,
+            min(float(title_baseline_y) - float(title_sz) * 0.35, first_staff_top - 3.0 * dec_sp),
+        )
+        dec_rgb = style.get("staff_ink_rgb", ink_rgb)
+        dec_lw_ratio = float(np.clip(style.get("staff_line_width_ratio", 0.085), 0.045, 0.225))
+        dec_lw = max(
+            float(style.get("staff_line_min_px", 1.0)),
+            dec_sp * dec_lw_ratio * float(style.get("stroke_scale", 1.0)),
+        )
+        dec_style = dict(style)
+        dec_style["staff_pre_ruled"] = True
+        dec_style["staff_wobble_px"] = min(0.35, float(style.get("staff_wobble_px", 0.35)))
+        dec_style["staff_dry_skip_prob"] = 0.0
+        dec_style["staff_opacity"] = float(np.clip(float(style.get("staff_opacity", 0.72)) * 0.85, 0.35, 0.80))
+        dec_style["stroke_opacity"] = dec_style["staff_opacity"]
+        dec_style["sp"] = dec_sp
+        for li in (-2, -1, 0, 1, 2):
+            ly = dec_yc + float(li) * dec_sp
+            stroke_engine.draw_staff_line(
+                canvas=canvas,
+                x0=dec_x0,
+                x1=dec_x1,
+                y_fn=lambda x, y=ly: y if not hasattr(x, "shape") else np.full_like(x, y, dtype=np.float64),
+                color_rgb=dec_rgb,
+                base_width=dec_lw,
+                style=dec_style,
+            )
+        return True
+
     if mode == "none":
         title_y = max(28.0, min(top_y, first_staff_top - sp0 * 4.2)) if first_staff_top > sp0 * 5.0 else top_y
         next_y = title_y
@@ -5094,6 +5152,7 @@ def _draw_page_furniture(
             t_sz, t_x = _fit_text_size_and_x(
                 title, sp0 * 1.85, min_sz, max_title_w, page_w, align="center", margin_x=margin_x,
             )
+            _maybe_draw_realbook_title_staff(title_y, t_sz)
             _draw_handwritten_text(
                 canvas, stroke_engine, title, t_x, title_y, t_sz, ink_rgb, style, np_rng,
                 bold=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header",
@@ -5115,6 +5174,7 @@ def _draw_page_furniture(
         sz, tx = _fit_text_size_and_x(
             t_up, sp0 * 2.1, min_sz, max_title_w, page_w, align="center", margin_x=margin_x, char_w_ratio=0.56,
         )
+        _maybe_draw_realbook_title_staff(top_y, sz)
         end_x = _draw_handwritten_text(canvas, stroke_engine, t_up, tx, top_y, sz, ink_rgb, style, np_rng, bold=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
         _ul_bow = float(np_rng.uniform(-0.10, 0.10)) * sp0 if float(style.get("glyph_tilt_jitter_deg", 0.0) or 0.0) > 1e-4 else 0.0
         stroke_engine.draw_calligraphic_polyline(
@@ -5189,6 +5249,7 @@ def _draw_page_furniture(
             t_sz, t_tx = _fit_text_size_and_x(
                 title, sp0 * 1.55, min_sz, max_title_w * 0.72, page_w, align="center", margin_x=margin_x,
             )
+            _maybe_draw_realbook_title_staff(top_y + sp0 * 1.4, t_sz)
             _draw_handwritten_text(canvas, stroke_engine, title, t_tx, top_y + sp0 * 1.4, t_sz, ink_rgb, style, np_rng, bold=True, preserve_case=True, sp=sp0, prose_boxes=prose_boxes, prose_class="title_header")
             cred_anchor_y = top_y + sp0 * 1.4 + t_sz * 1.15
 

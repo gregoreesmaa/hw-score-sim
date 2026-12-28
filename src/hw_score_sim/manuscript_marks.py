@@ -146,7 +146,10 @@ TOOL_PROFILES: Dict[str, Dict[str, Any]] = {
 
 _CHORD_VOCABS: Dict[str, Tuple[str, ...]] = {
     "diatonic_folk": ("D", "G", "A7", "Bm", "Em", "F#m", "D/F#", "A", "G/B", "D"),
-    "jazz_realbook": ("Dmaj7", "Bm7", "Em9", "A13", "F#m7", "B7#9", "Em7", "A7alt", "Gmaj7", "C#ø7"),
+    "jazz_realbook": (
+        "Dmaj7", "Bm7", "Em9", "A13", "F#m7", "B7#9", "Em", "A7alt",
+        "Gmaj7", "C#ø7", "Am7", "D7", "Dm7", "G7", "Cmaj7", "Am",
+    ),
     "pop_slash": ("D/F#", "Gadd9", "A/C#", "Bm7", "G/B", "D2", "Asus4", "A", "Em7/A", "D"),
     "nashville_roman": ("I", "vi7", "ii7", "V7", "IV", "iii", "V/V", "I", "IV", "V7"),
 }
