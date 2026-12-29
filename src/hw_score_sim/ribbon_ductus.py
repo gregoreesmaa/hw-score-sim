@@ -53,6 +53,8 @@ class PreCompositeInkContext:
     micro_mask: np.ndarray
     ribbon_mask: np.ndarray
     strength: float
+    ledger_mask: np.ndarray | None = None
+    staff_thin_mask: np.ndarray | None = None
 
 
 PreCompositeModulator = Callable[[np.ndarray, np.ndarray, PreCompositeInkContext], np.ndarray]
@@ -202,6 +204,203 @@ def label_connected_components_np(mask: np.ndarray) -> tuple[np.ndarray, int]:
             next_id += 1
         out[y, x] = mapped
     return out, next_id - 1
+
+
+def _label_4conn_np(mask: np.ndarray) -> tuple[np.ndarray, int]:
+    """4-connected component labeling with pure-NumPy fallback when ``scipy`` is absent."""
+    m = np.asarray(mask, dtype=bool)
+    if m.ndim != 2:
+        raise ValueError(f"Expected 2D mask, got shape {m.shape}")
+    if not np.any(m):
+        return np.zeros(m.shape, dtype=np.int32), 0
+    if _scipy_label is not None:
+        struct = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.int32)
+        labels, n = _scipy_label(m, structure=struct)
+        return labels.astype(np.int32), int(n)
+
+    h, w = m.shape
+    labels = np.zeros((h, w), dtype=np.int32)
+    parent: list[int] = [0]
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra == rb:
+            return
+        if ra < rb:
+            parent[rb] = ra
+        else:
+            parent[ra] = rb
+
+    ys, xs = np.nonzero(m)
+    for y, x in zip(ys.tolist(), xs.tolist()):
+        top = int(labels[y - 1, x]) if y > 0 else 0
+        left = int(labels[y, x - 1]) if x > 0 else 0
+        if top and left:
+            best = min(left, top)
+            labels[y, x] = best
+            if top != left:
+                _union(top, left)
+        elif top:
+            labels[y, x] = top
+        elif left:
+            labels[y, x] = left
+        else:
+            lbl = len(parent)
+            parent.append(lbl)
+            labels[y, x] = lbl
+
+    remap: dict[int, int] = {0: 0}
+    next_id = 1
+    out = np.zeros((h, w), dtype=np.int32)
+    for y, x in zip(ys.tolist(), xs.tolist()):
+        r_id = _find(int(labels[y, x]))
+        mapped = remap.get(r_id)
+        if mapped is None:
+            mapped = next_id
+            remap[r_id] = mapped
+            next_id += 1
+        out[y, x] = mapped
+    return out, next_id - 1
+
+
+def compute_counter_aperture_lock_np(fg_support: np.ndarray, sp: float) -> np.ndarray:
+    """Enclosed 4-connected background holes in ``fg_support`` with ``area <= 1.2 * sp^2``."""
+    fg = np.asarray(fg_support, dtype=bool)
+    h, w = fg.shape
+    sp_f = float(sp)
+    if h < 3 or w < 3 or not math.isfinite(sp_f) or sp_f <= 0.0:
+        return np.zeros((h, w), dtype=bool)
+    max_area = 1.2 * sp_f * sp_f
+    bg = ~fg
+    if not np.any(bg):
+        return np.zeros((h, w), dtype=bool)
+    lbl, n_bg = _label_4conn_np(bg)
+    if n_bg <= 0:
+        return np.zeros((h, w), dtype=bool)
+
+    border_ids = np.unique(
+        np.concatenate([lbl[0, :], lbl[h - 1, :], lbl[:, 0], lbl[:, w - 1]])
+    )
+    is_border = np.zeros(n_bg + 1, dtype=bool)
+    is_border[border_ids] = True
+    areas = np.bincount(lbl.ravel(), minlength=n_bg + 1)
+    lock_lut = (np.arange(n_bg + 1) > 0) & (~is_border) & (areas <= max_area)
+    if not np.any(lock_lut):
+        return np.zeros((h, w), dtype=bool)
+    return lock_lut[lbl]
+
+
+def compute_non_bridging_lock_np(
+    fg_support: np.ndarray,
+    ribbon_mask: np.ndarray,
+    radius: int,
+) -> np.ndarray:
+    """Lock halo pixels in ``~fg`` that would bridge distinct 8-connected ``D_0 > 0`` components.
+
+    Uses exact multi-source 8-neighbor Voronoi propagation strictly inside ``ribbon_mask``
+    (pure NumPy, zero SciPy required):
+      - Any unassigned halo pixel reached simultaneously by >= 2 distinct labels is marked
+        conflict (``-1``) and locked to ``0.0``.
+      - After ``r + 1`` propagation steps, any halo pixel adjacent to a different positive
+        component label (or still unassigned/conflict) is locked to ``0.0``.
+    This guarantees by induction that no 8-connected component of ``d_out > 0`` can ever
+    contain pixels originating from two distinct ``D_0 > 0`` connected components.
+    """
+    fg = np.asarray(fg_support, dtype=bool)
+    omega = np.asarray(ribbon_mask, dtype=bool)
+    r = int(radius)
+    if r <= 0 or not np.any(omega & (~fg)):
+        return np.zeros(fg.shape, dtype=bool)
+
+    labels, n_comp = label_connected_components_np(fg)
+    if n_comp <= 1:
+        return np.zeros(fg.shape, dtype=bool)
+
+    h, w = fg.shape
+    cur = labels.copy()
+    halo = omega & (~fg)
+    inf_lbl = np.int32(0x7FFFFFFF)
+    offsets = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
+
+    # Propagate component IDs across halo for r + 1 synchronous wavefront steps.
+    for _ in range(r + 1):
+        pending = halo & (cur == 0)
+        if not np.any(pending):
+            break
+        padded = np.pad(cur, 1, mode="constant", constant_values=0)
+        mn = np.full((h, w), inf_lbl, dtype=np.int32)
+        mx = np.zeros((h, w), dtype=np.int32)
+        for dy, dx in offsets:
+            nb = padded[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+            pos = nb > 0
+            mn = np.where(pos & (nb < mn), nb, mn)
+            mx = np.where(pos & (nb > mx), nb, mx)
+        reached = pending & (mx > 0)
+        if not np.any(reached):
+            break
+        cur = np.where(reached, np.where(mn == mx, mn, np.int32(-1)), cur)
+
+    # Lock every halo pixel that is conflicted, unreached, or 8-adjacent to another label.
+    lock = halo & (cur <= 0)
+    padded_f = np.pad(cur, 1, mode="constant", constant_values=0)
+    halo_pos = halo & (cur > 0)
+    if np.any(halo_pos):
+        for dy, dx in offsets:
+            nb = padded_f[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+            lock |= halo_pos & (nb > 0) & (nb != cur)
+    return lock
+
+
+def compute_ledger_tip_lock_np(
+    fg_support: np.ndarray,
+    ledger_mask: np.ndarray | None,
+    radius: int,
+) -> np.ndarray:
+    """Lock halo pixels extending ``> 1 px`` horizontally past free horizontal ledger-line tips."""
+    fg = np.asarray(fg_support, dtype=bool)
+    h, w = fg.shape
+    r = int(radius)
+    if ledger_mask is None or r < 2:
+        return np.zeros((h, w), dtype=bool)
+    led = np.asarray(ledger_mask, dtype=bool)
+    if led.shape != fg.shape:
+        raise ValueError(f"ledger_mask shape mismatch: expected {fg.shape}, got {led.shape}")
+    led_fg = led & fg
+    if not np.any(led_fg):
+        return np.zeros((h, w), dtype=bool)
+
+    pad = np.pad(fg, ((1, 1), (1, 1)), mode="constant", constant_values=False)
+    left_fg = pad[0:h, 0:w] | pad[1 : h + 1, 0:w] | pad[2 : h + 2, 0:w]
+    right_fg = pad[0:h, 2 : w + 2] | pad[1 : h + 1, 2 : w + 2] | pad[2 : h + 2, 2 : w + 2]
+    free_left = led_fg & (~left_fg)
+    free_right = led_fg & (~right_fg)
+    if not (np.any(free_left) or np.any(free_right)):
+        return np.zeros((h, w), dtype=bool)
+
+    r2 = r * r
+    lock = np.zeros((h, w), dtype=bool)
+    if np.any(free_left):
+        pl = np.pad(free_left, ((r, r), (0, r)), mode="constant", constant_values=False)
+        for dx in range(2, r + 1):
+            for dy in range(-r, r + 1):
+                if dy * dy + dx * dx <= r2:
+                    y0 = r - dy
+                    lock |= pl[y0 : y0 + h, dx : dx + w]
+    if np.any(free_right):
+        pr = np.pad(free_right, ((r, r), (r, 0)), mode="constant", constant_values=False)
+        for dx in range(2, r + 1):
+            for dy in range(-r, r + 1):
+                if dy * dy + dx * dx <= r2:
+                    y0 = r - dy
+                    x0 = r - dx
+                    lock |= pr[y0 : y0 + h, x0 : x0 + w]
+    return lock & (~fg)
 
 
 def detect_micro_components_np(
@@ -436,12 +635,19 @@ def enforce_ribbon_topology_lock(
     *,
     ribbon_mask: np.ndarray | None = None,
     gap_guard: np.ndarray | None = None,
+    ledger_mask: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Enforce exact algebraic support, gap, halo, and micro-component OD invariants.
+    """Enforce exact algebraic support, gap, aperture, non-bridging, ledger-tip, and OD invariants.
 
     Guarantees:
       - ``bg_spurious_blobs == 0`` outside ``Omega_ribbon = dilate_r(D_0 > 0)``.
       - Zero halo fill across ``gap_guard`` (narrow inter-beam / stacked-ledger gaps).
+      - Counter-aperture lock: zero halo fill inside enclosed 4-connected holes with
+        ``area <= 1.2 * sp^2`` (preserving hollow half/whole noteheads & accidental eyes).
+      - 2D non-bridging lock: zero halo fill that merges distinct 8-connected ``D_0 > 0``
+        components within ``<= 2*r + 1 px``.
+      - Free ledger-tip lock: zero halo extension ``> 1 px`` horizontally past free
+        horizontal ledger-line tips (derived from ``ledger_mask`` when provided).
       - Halo density capped at ``0.70 * local_max(D_0)``.
       - ``erased_micro_components == 0`` via micro-component & foreground-core OD floors.
     """
@@ -469,15 +675,19 @@ def enforce_ribbon_topology_lock(
         if gap_guard is not None
         else compute_inter_beam_gap_guard_np(fg)
     )
+    aperture_lock = compute_counter_aperture_lock_np(fg, sp)
+    non_bridge_lock = compute_non_bridging_lock_np(fg, omega, r)
+    ledger_tip_lock = compute_ledger_tip_lock_np(fg, ledger_mask, r)
+    blocked_halo = eff_gap | aperture_lock | non_bridge_lock | ledger_tip_lock
 
     # 1. Hard Support Lock: strictly zero outside Omega_ribbon.
     d_out = np.where(omega, dc, np.float32(0.0))
 
-    # 2. Inter-beam gap guard: never bridge narrow vertical background gaps.
-    d_out = np.where((~fg) & eff_gap, np.float32(0.0), d_out)
+    # 2. Algebraic halo locks: gap guard, counter-aperture, 2D non-bridging, ledger tips.
+    d_out = np.where((~fg) & blocked_halo, np.float32(0.0), d_out)
 
     # 3. Halo density cap: prevent spurious high-contrast specks inside the r-px halo.
-    halo = omega & (~fg) & (~eff_gap)
+    halo = omega & (~fg) & (~blocked_halo)
     if np.any(halo):
         local_max = _max_filter_disk_np(d0, max(1, r))
         d_out = np.where(halo, np.minimum(d_out, np.float32(0.70) * local_max), d_out)
@@ -619,6 +829,7 @@ def apply_ribbon_ductus_modulator(
         cfg,
         ribbon_mask=omega,
         gap_guard=gap_guard,
+        ledger_mask=ctx.ledger_mask,
     )
 
     if not return_diagnostics:
