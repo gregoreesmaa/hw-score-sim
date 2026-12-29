@@ -1431,6 +1431,12 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "m10_distractor_prob": (0.0, 1.0),
     "omit_cont_header_prob": (0.0, 1.0),
     "omit_cont_time_prob": (0.0, 1.0),
+    # Topology-locked pre-composite ribbon ductus knobs
+    "ribbon_ductus_strength": (0.0, 1.0),
+    "ribbon_warp_amp_sp": (0.0, 0.15),
+    "ribbon_twin_rail": (0.0, 1.0),
+    "ribbon_starvation": (0.0, 1.0),
+    "ribbon_capillary_feather": (0.0, 1.0),
 }
 
 _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
@@ -1565,6 +1571,12 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "motor_coupling_strength": 1.0,
     "staff_ink_alpha": 0.90,
     "note_ink_alpha": 0.92,
+    # Topology-locked pre-composite ribbon ductus neutral defaults (disabled when strength == 0.0)
+    "ribbon_ductus_strength": 0.0,
+    "ribbon_warp_amp_sp": 0.11,
+    "ribbon_twin_rail": 0.35,
+    "ribbon_starvation": 0.28,
+    "ribbon_capillary_feather": 0.30,
 }
 
 # Conservative default probabilities for VARIANCE.md v6.5 Tier-1/Tier-2
@@ -2396,7 +2408,13 @@ def sample_random_scribe(
         for key, (lo, hi) in _NUMERIC_CLAMP_BOUNDS.items():
             if key in _OPTIONAL_NUMERIC_DEFAULTS and key not in scribe:
                 continue
-            if key in ("crossing_markup_prob", "m10_distractor_prob", "omit_cont_header_prob", "omit_cont_time_prob"):
+            if key in (
+                "crossing_markup_prob",
+                "m10_distractor_prob",
+                "omit_cont_header_prob",
+                "omit_cont_time_prob",
+                "ribbon_ductus_strength",
+            ):
                 continue
             val = float(scribe[key])
             span = hi - lo

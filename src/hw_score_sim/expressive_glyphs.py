@@ -1286,25 +1286,29 @@ def draw_articulation_variant(
                 [cx, cy - s * sp * 0.45 * _ar_sy],
             ], dtype=np.float64)
             draw_calligraphic_polyline(canvas, _rot_about(pts, cx, cy, art_tilt), color_rgb, w * 1.15, style, kind="articulation")
-            draw_filled_blob(canvas, cx, cy + s * sp * 0.04 * _ar_sy, max(1.1, sp * 0.13 * _ar_sx), max(1.4, sp * 0.20 * _ar_sy), math.degrees(art_tilt), color_rgb, style)
+            with canvas.micro_component_scope():
+                draw_filled_blob(canvas, cx, cy + s * sp * 0.04 * _ar_sy, max(1.1, sp * 0.13 * _ar_sx), max(1.4, sp * 0.20 * _ar_sy), math.degrees(art_tilt), color_rgb, style)
         elif arch == "hurried_slash_flick" or (_ar_rng is not None and float(_ar_rng.random()) < 0.22):
             pts = np.array([[cx - sp * 0.14 * _ar_sx, cy + sp * 0.16 * _ar_sy], [cx + sp * 0.18 * _ar_sx, cy - sp * 0.18 * _ar_sy]], dtype=np.float64)
-            draw_calligraphic_polyline(
-                canvas,
-                _rot_about(pts, cx, cy, art_tilt),
-                color_rgb, w * 1.1, style, kind="articulation",
-            )
+            with canvas.micro_component_scope():
+                draw_calligraphic_polyline(
+                    canvas,
+                    _rot_about(pts, cx, cy, art_tilt),
+                    color_rgb, w * 1.1, style, kind="articulation",
+                )
         elif arch == "flat_squared_fermata":
             pts = np.array([[cx - sp * 0.18 * _ar_sx, cy], [cx + sp * 0.18 * _ar_sx, cy]], dtype=np.float64)
-            draw_calligraphic_polyline(
-                canvas,
-                _rot_about(pts, cx, cy, art_tilt),
-                color_rgb, w * 1.35, style, kind="articulation",
-            )
+            with canvas.micro_component_scope():
+                draw_calligraphic_polyline(
+                    canvas,
+                    _rot_about(pts, cx, cy, art_tilt),
+                    color_rgb, w * 1.35, style, kind="articulation",
+                )
         else:
             r = max(1.4, sp * (0.24 if arch == "horseshoe_deep_fermata" else 0.17)) * (0.5 * (_ar_sx + _ar_sy))
             rx, ry, ang = _quill_dot_params(r, style, rng)
-            draw_filled_blob(canvas, cx, cy, rx, ry, ang, color_rgb, style)
+            with canvas.micro_component_scope():
+                draw_filled_blob(canvas, cx, cy, rx, ry, ang, color_rgb, style)
     elif art == "staccatissimo":
         # Solid filled narrow teardrop/wedge pointing toward the notehead (never an open-chevron marcato '^')
         hh = sp * 0.46 * _ar_sy
@@ -1315,13 +1319,14 @@ def draw_articulation_variant(
             [cx + hw_w, cy + s * hh],
             [cx - hw_w, cy + s * hh],
         ], dtype=np.float64)
-        draw_calligraphic_polyline(canvas, _rot_about(pts, cx, cy, art_tilt), color_rgb, w * 1.10, style, kind="articulation")
-        draw_filled_blob(canvas, cx, cy + s * hh * 0.42, max(1.2, hw_w * 0.95), max(1.8, hh * 0.50), math.degrees(art_tilt), color_rgb, style)
-        draw_calligraphic_polyline(
-            canvas,
-            _rot_about(np.array([[cx, cy + s * hh * 0.78], [cx, cy - s * hh * 0.55]], dtype=np.float64), cx, cy, art_tilt),
-            color_rgb, w * 1.35, style, kind="articulation",
-        )
+        with canvas.micro_component_scope():
+            draw_calligraphic_polyline(canvas, _rot_about(pts, cx, cy, art_tilt), color_rgb, w * 1.10, style, kind="articulation")
+            draw_filled_blob(canvas, cx, cy + s * hh * 0.42, max(1.2, hw_w * 0.95), max(1.8, hh * 0.50), math.degrees(art_tilt), color_rgb, style)
+            draw_calligraphic_polyline(
+                canvas,
+                _rot_about(np.array([[cx, cy + s * hh * 0.78], [cx, cy - s * hh * 0.55]], dtype=np.float64), cx, cy, art_tilt),
+                color_rgb, w * 1.35, style, kind="articulation",
+            )
     elif art == "tenuto":
         hw = sp * (0.64 if arch == "heavy_jazz_marker" else 0.46 if arch == "flat_squared_fermata" else 0.54) * _ar_sx
         _ten_bow = float(_ar_rng.uniform(-0.07, 0.07)) * sp if _ar_rng is not None else 0.0
@@ -1344,7 +1349,8 @@ def draw_articulation_variant(
         )
         r = max(1.35, sp * 0.17)
         rx, ry, ang = _quill_dot_params(r, style, rng)
-        draw_filled_blob(canvas, cx, y_dot, rx, ry, ang, color_rgb, style)
+        with canvas.micro_component_scope():
+            draw_filled_blob(canvas, cx, y_dot, rx, ry, ang, color_rgb, style)
     elif art in ("up-bow", "up_bow"):
         if bow_arch == "tall_narrow_v":
             hw, hh = sp * 0.22 * _ar_sx, sp * 0.68 * _ar_sy
@@ -1520,7 +1526,8 @@ def draw_articulation_variant(
         draw_calligraphic_polyline(canvas, _rot_about(arch_pts, cx, cy, art_tilt), color_rgb, w * 1.35, _st(style, taper_start=0.22, taper_end=0.22), kind="fermata")
         r = max(1.5, sp * 0.19)
         rx, ry, ang = _quill_dot_params(r, style, rng)
-        draw_filled_blob(canvas, cx + asym * hw * 0.18, cy + s * hh * 0.26, rx, ry, ang, color_rgb, style)
+        with canvas.micro_component_scope():
+            draw_filled_blob(canvas, cx + asym * hw * 0.18, cy + s * hh * 0.26, rx, ry, ang, color_rgb, style)
     elif art in ("trill", "baroque_plus", "mordent", "inverted_mordent", "turn", "inverted_turn", "inverted-turn"):
         if art == "baroque_plus" or (art == "trill" and (eff_trill_style == "baroque_plus" or (eff_trill_style is None and arch == "keil_baroque_wedge"))):
             hl = sp * 0.44
@@ -1678,27 +1685,28 @@ def draw_augmentation_dot_variant(
     arch = archetype or resolve_expressive_archetype(style, "dot_archetype")
     cx = cx + float(rng.normal(0.0, 0.025 * sp))
     cy = cy + float(rng.normal(0.0, 0.025 * sp))
-    if arch == "tiny_pinprick":
-        r = max(1.45, sp * 0.125)
-        rx, ry, ang = _quill_dot_params(r, style, rng)
-        draw_filled_blob(canvas, cx, cy, rx, ry, ang, color_rgb, style)
-    elif arch == "heavy_ink_blot":
-        r = max(1.9, sp * 0.24)
-        draw_filled_blob(canvas, cx, cy, r * 1.15, r * 0.92, float(rng.uniform(-20, 20)), color_rgb, style)
-    elif arch == "diagonal_pen_flick":
-        d = sp * 0.18
-        pts = np.array([[cx - d, cy + d * 0.85], [cx + d, cy - d * 0.85]], dtype=np.float64)
-        draw_calligraphic_polyline(canvas, pts, color_rgb, max(1.1, sp * 0.14), style, kind="dot")
-    elif arch == "horizontal_micro_dash":
-        d = sp * 0.22
-        draw_calligraphic_polyline(canvas, np.array([[cx - d, cy], [cx + d, cy]], dtype=np.float64), color_rgb, max(1.2, sp * 0.16), style, kind="dot")
-    elif arch == "diamond_broad_nib":
-        r = max(1.5, sp * 0.17)
-        draw_filled_blob(canvas, cx, cy, r * 1.25, r * 0.65, -42.0, color_rgb, style)
-    else:
-        r = max(1.4, sp * 0.145)
-        rx, ry, ang = _quill_dot_params(r, style, rng)
-        draw_filled_blob(canvas, cx, cy, rx, ry, ang, color_rgb, style)
+    with canvas.micro_component_scope():
+        if arch == "tiny_pinprick":
+            r = max(1.45, sp * 0.125)
+            rx, ry, ang = _quill_dot_params(r, style, rng)
+            draw_filled_blob(canvas, cx, cy, rx, ry, ang, color_rgb, style)
+        elif arch == "heavy_ink_blot":
+            r = max(1.9, sp * 0.24)
+            draw_filled_blob(canvas, cx, cy, r * 1.15, r * 0.92, float(rng.uniform(-20, 20)), color_rgb, style)
+        elif arch == "diagonal_pen_flick":
+            d = sp * 0.18
+            pts = np.array([[cx - d, cy + d * 0.85], [cx + d, cy - d * 0.85]], dtype=np.float64)
+            draw_calligraphic_polyline(canvas, pts, color_rgb, max(1.1, sp * 0.14), style, kind="dot")
+        elif arch == "horizontal_micro_dash":
+            d = sp * 0.22
+            draw_calligraphic_polyline(canvas, np.array([[cx - d, cy], [cx + d, cy]], dtype=np.float64), color_rgb, max(1.2, sp * 0.16), style, kind="dot")
+        elif arch == "diamond_broad_nib":
+            r = max(1.5, sp * 0.17)
+            draw_filled_blob(canvas, cx, cy, r * 1.25, r * 0.65, -42.0, color_rgb, style)
+        else:
+            r = max(1.4, sp * 0.145)
+            rx, ry, ang = _quill_dot_params(r, style, rng)
+            draw_filled_blob(canvas, cx, cy, rx, ry, ang, color_rgb, style)
 
 
 # ---------------------------------------------------------------------------

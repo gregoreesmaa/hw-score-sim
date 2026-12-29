@@ -1713,10 +1713,11 @@ def draw_accidental_variant(
             return
         # Default: "classic_blobs"
         dr = max(0.9, sp * 0.14 * min(sx, sy) * (1.2 if cfg["w_mult"] > 1.3 else 1.0))
-        for cx_s in (-r * 0.85, r * 0.85):
-            for cy_s in (-r * 0.85, r * 0.85):
-                pt = _xform(np.array([[cx_s, cy_s]], dtype=np.float64), jit=0.015)[0]
-                draw_filled_blob(canvas, pt[0], pt[1], dr, dr, 0.0, ink, local_style, hollow=False)
+        with canvas.micro_component_scope():
+            for cx_s in (-r * 0.85, r * 0.85):
+                for cy_s in (-r * 0.85, r * 0.85):
+                    pt = _xform(np.array([[cx_s, cy_s]], dtype=np.float64), jit=0.015)[0]
+                    draw_filled_blob(canvas, pt[0], pt[1], dr, dr, 0.0, ink, local_style, hollow=False)
         return
 
     if kind == "double_flat":
@@ -2365,15 +2366,17 @@ def _draw_repeat_dots_arch(
             aspect = 1.0 + ac_clef * float(rng.uniform(0.15, 0.50))
             s_a = math.sqrt(aspect)
             nib_deg = float(local_style.get("nib_angle_deg", -38.0))
-            draw_filled_blob(
-                canvas, px, py, r * s_a, r / s_a,
-                nib_deg + float(rng.uniform(-12.0, 12.0)), ink, local_style, hollow=False,
-            )
+            with canvas.micro_component_scope():
+                draw_filled_blob(
+                    canvas, px, py, r * s_a, r / s_a,
+                    nib_deg + float(rng.uniform(-12.0, 12.0)), ink, local_style, hollow=False,
+                )
         else:
-            draw_filled_blob(
-                canvas, px, py, r, r * float(rng.uniform(0.90, 1.10)),
-                float(rng.uniform(-20.0, 20.0)), ink, local_style, hollow=False,
-            )
+            with canvas.micro_component_scope():
+                draw_filled_blob(
+                    canvas, px, py, r, r * float(rng.uniform(0.90, 1.10)),
+                    float(rng.uniform(-20.0, 20.0)), ink, local_style, hollow=False,
+                )
 
 
 def _is_realbook_or_jazz_style(style: Mapping[str, Any]) -> bool:

@@ -136,6 +136,16 @@ from .real_hw_calibration import (
     sample_real_paper_patch,
     tile_paper_patch_non_periodic,
 )
+from .ribbon_ductus import (
+    PreCompositeInkContext,
+    PreCompositeModulator,
+    RibbonDuctusConfig,
+    apply_ribbon_ductus_modulator,
+    compute_ribbon_radius_px,
+    enforce_ribbon_topology_lock,
+    recomposite_beer_lambert,
+    separate_beer_lambert_manuscript,
+)
 from .styles import (
     BEAM_ARCHETYPES,
     BEAM_GROUPING_MODES,
@@ -306,6 +316,15 @@ __all__ = [
     "sample_real_paper_patch",
     "tile_paper_patch_non_periodic",
     "composite_ink_onto_paper_beer_lambert",
+    # Topology-locked pre-composite ribbon ductus & RibbonFlow-S2R seam
+    "PreCompositeInkContext",
+    "PreCompositeModulator",
+    "RibbonDuctusConfig",
+    "apply_ribbon_ductus_modulator",
+    "compute_ribbon_radius_px",
+    "enforce_ribbon_topology_lock",
+    "recomposite_beer_lambert",
+    "separate_beer_lambert_manuscript",
 ]
 
 # Optional re-exports from sibling modules (sampler & catalog)

@@ -33,6 +33,7 @@ from . import (
     glyph_variants,
     manuscript_marks,
     renderer,
+    ribbon_ductus,
     structural_glyphs,
     styles,
 )
@@ -1377,6 +1378,7 @@ def render_sample(
     hide_empty_staves: Optional[bool] = None,
     v47_keysig_18c19c_boost: bool = False,
     v47_mrep_inject_prob: float = 0.0,
+    pre_composite_modulator: Optional[ribbon_ductus.PreCompositeModulator] = None,
 ) -> RenderSample:
     """Render a score in memory and return a `RenderSample` with schema-1.0 GT metadata.
 
@@ -1460,6 +1462,7 @@ def render_sample(
             hide_empty_staves=hide_empty_staves,
             v47_keysig_18c19c_boost=bool(v47_keysig_18c19c_boost),
             v47_mrep_inject_prob=float(v47_mrep_inject_prob or 0.0),
+            pre_composite_modulator=pre_composite_modulator,
         )
 
         # Synchronize any v47 injected measure repeats and cutaway setting onto parsed_score for MusicXML slices

@@ -8,9 +8,10 @@ pressure taper/pooling, dry-brush dropout, paper-tooth grain, and ink variation.
 
 from __future__ import annotations
 
+from contextlib import contextmanager, nullcontext
 import hashlib
 import math
-from typing import Callable, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterator, Optional, Sequence, Tuple, Union
 
 import numpy as np
 from PIL import Image
@@ -235,13 +236,32 @@ class StrokeCanvas:
         rng: Optional[np.random.Generator] = None,
         init_buf: Optional[np.ndarray] = None,
         non_periodic_tile: bool = False,
+        pre_composite_ink_field: bool = False,
+        track_micro_mask: bool = False,
     ) -> None:
         self.width = int(width)
         self.height = int(height)
         self.bg_rgb = _normalize_rgb(bg_rgb)
         self.rng = rng if rng is not None else np.random.default_rng()
         self.non_periodic_tile = bool(non_periodic_tile)
-        if (
+        self._deferred_paper_buf: Optional[np.ndarray] = None
+        if pre_composite_ink_field:
+            if (
+                init_buf is not None
+                and isinstance(init_buf, np.ndarray)
+                and init_buf.shape == (self.height, self.width, 3)
+                and init_buf.dtype == np.float32
+            ):
+                self._deferred_paper_buf = init_buf
+            else:
+                paper = np.empty((self.height, self.width, 3), dtype=np.float32)
+                paper[:, :, 0] = self.bg_rgb[0]
+                paper[:, :, 1] = self.bg_rgb[1]
+                paper[:, :, 2] = self.bg_rgb[2]
+                self._deferred_paper_buf = paper
+            # Unit transmittance canvas (T_0 = 1.0 -> D_0 = 0.0) before Beer-Lambert multiply.
+            self.buf = np.ones((self.height, self.width, 3), dtype=np.float32)
+        elif (
             init_buf is not None
             and isinstance(init_buf, np.ndarray)
             and init_buf.shape == (self.height, self.width, 3)
@@ -253,6 +273,12 @@ class StrokeCanvas:
             self.buf[:, :, 0] = self.bg_rgb[0]
             self.buf[:, :, 1] = self.bg_rgb[1]
             self.buf[:, :, 2] = self.bg_rgb[2]
+        self.micro_mask: Optional[np.ndarray] = (
+            np.zeros((self.height, self.width), dtype=bool)
+            if (pre_composite_ink_field or track_micro_mask)
+            else None
+        )
+        self._micro_tag_depth: int = 0
         self._tooth_tile: Optional[np.ndarray] = None
         self._tooth_full: Optional[np.ndarray] = None
         self._pool_tile: Optional[np.ndarray] = None
@@ -372,6 +398,133 @@ class StrokeCanvas:
             return True
         return False
 
+    @contextmanager
+    def micro_component_scope(self) -> Iterator[None]:
+        """Mark ink deposited within this scope into ``self.micro_mask``."""
+        self._micro_tag_depth += 1
+        try:
+            yield
+        finally:
+            self._micro_tag_depth -= 1
+
+    def extract_pre_composite_ink_field(
+        self,
+        *,
+        sp: float = 12.0,
+        d_support_eps: float = 1e-4,
+    ) -> Dict[str, np.ndarray]:
+        """Extract separated ``(D_0, D_rgb, spectral_profile, micro_mask, ribbon_mask)``."""
+        from . import ribbon_ductus as rd
+
+        t_rgb = np.clip(self.buf, np.float32(1e-4), np.float32(1.0))
+        d_rgb = -np.log(t_rgb)
+        d_0 = d_rgb.mean(axis=2)
+        fg = d_0 > np.float32(d_support_eps)
+        r = rd.compute_ribbon_radius_px(sp)
+        omega = rd.binary_dilate_disk_np(fg, r)
+        spec_prof = rd.propagate_spectral_profile_in_ribbon(
+            d_rgb, d_0, omega, r, d_support_eps=d_support_eps
+        )
+        eff_micro = rd.detect_micro_components_np(
+            d_0, sp, self.micro_mask, d_support_eps=d_support_eps
+        )
+        return {
+            "D_0": d_0.astype(np.float32),
+            "D_rgb": d_rgb.astype(np.float32),
+            "spectral_profile": spec_prof.astype(np.float32),
+            "micro_mask": eff_micro,
+            "ribbon_mask": omega,
+            "ribbon_radius_px": np.array(r, dtype=np.int32),
+        }
+
+    def finalize_pre_composite(
+        self,
+        modulator: Optional[Callable[..., np.ndarray]] = None,
+        *,
+        sp: float = 12.0,
+        seed: int = 42,
+        style: Optional[Dict[str, Any]] = None,
+        ribbon_config: Optional[Any] = None,
+        enforce_lock: bool = True,
+    ) -> Dict[str, Any]:
+        """Run optional pre-composite modulator on ``D_0`` and Beer-Lambert multiply onto paper."""
+        if self._deferred_paper_buf is None:
+            return {"active": False, "reason": "not_pre_composite"}
+
+        from . import ribbon_ductus as rd
+
+        st = style if style is not None else {}
+        cfg = (
+            ribbon_config
+            if ribbon_config is not None
+            else rd.RibbonDuctusConfig(
+                strength=float(np.clip(st.get("ribbon_ductus_strength", 0.0) or 0.0, 0.0, 1.0)),
+                warp_amp_sp=float(np.clip(st.get("ribbon_warp_amp_sp", 0.11) or 0.11, 0.0, 0.15)),
+                twin_rail_strength=float(np.clip(st.get("ribbon_twin_rail", 0.35) or 0.35, 0.0, 1.0)),
+                starvation_strength=float(np.clip(st.get("ribbon_starvation", 0.28) or 0.28, 0.0, 1.0)),
+                capillary_feather_strength=float(
+                    np.clip(st.get("ribbon_capillary_feather", 0.30) or 0.30, 0.0, 1.0)
+                ),
+            )
+        )
+        field = self.extract_pre_composite_ink_field(sp=sp, d_support_eps=cfg.d_support_eps)
+        d_0 = field["D_0"]
+        eff_micro = field["micro_mask"]
+        omega = field["ribbon_mask"]
+        spec_prof = field["spectral_profile"]
+        r = int(field["ribbon_radius_px"])
+        paper = self._deferred_paper_buf
+
+        ctx = rd.PreCompositeInkContext(
+            sp=float(sp),
+            seed=int(seed),
+            style=st,
+            paper_rgb=paper,
+            spectral_profile=spec_prof,
+            ribbon_radius_px=r,
+            micro_mask=eff_micro,
+            ribbon_mask=omega,
+            strength=float(cfg.strength),
+        )
+        diag: Dict[str, Any]
+        if modulator is not None:
+            d_cand = np.asarray(modulator(d_0, eff_micro, ctx), dtype=np.float32)
+            if enforce_lock:
+                d_out = rd.enforce_ribbon_topology_lock(
+                    d_0, d_cand, eff_micro, float(sp), cfg, ribbon_mask=omega
+                )
+            else:
+                d_out = np.clip(d_cand, np.float32(0.0), np.float32(cfg.max_od))
+            eps = np.float32(cfg.d_support_eps)
+            _, n_bg = rd.label_connected_components_np((d_out > eps) & (~omega))
+            erased_micro = int(np.sum(eff_micro & (d_out <= eps)))
+            diag = {
+                "active": True,
+                "mode": "external_modulator",
+                "ribbon_radius_px": r,
+                "lock_enforced": bool(enforce_lock),
+                "bg_spurious_blobs": int(n_bg),
+                "erased_micro_components": int(erased_micro),
+            }
+        elif cfg.strength > 1e-6:
+            d_out, diag = rd.apply_ribbon_ductus_modulator(
+                d_0, eff_micro, ctx, cfg, return_diagnostics=True
+            )
+            diag["mode"] = "procedural_ribbon_ductus"
+        else:
+            d_out = d_0
+            diag = {
+                "active": False,
+                "mode": "identity",
+                "ribbon_radius_px": r,
+                "bg_spurious_blobs": 0,
+                "erased_micro_components": 0,
+            }
+
+        self.buf = rd.recomposite_beer_lambert(paper, d_out, spec_prof)
+        self._deferred_paper_buf = None
+        return diag
+
     def composite_patch(
         self,
         x0: int,
@@ -385,9 +538,13 @@ class StrokeCanvas:
         if x1 <= x0 or y1 <= y0:
             return
         a = alpha if alpha.dtype == np.float32 else alpha.astype(np.float32)
-        a3 = np.clip(a, np.float32(0.0), np.float32(1.0))[..., None]
+        a_clip = np.clip(a, np.float32(0.0), np.float32(1.0))
+        a3 = a_clip[..., None]
         dst = self.buf[y0:y1, x0:x1]
-        if self._use_over_blend(ink_rgb):
+        if self._deferred_paper_buf is not None and self._use_over_blend(ink_rgb):
+            # Opaque whiteout in transmittance space restores clean paper (T = 1.0).
+            dst += a3 * (np.float32(1.0) - dst)
+        elif self._use_over_blend(ink_rgb):
             diff = ink_rgb[None, None, :] - dst
             diff *= a3
             dst += diff
@@ -397,6 +554,8 @@ class StrokeCanvas:
             att = np.float32(1.0) - ink_rgb[None, None, :]
             att = np.float32(1.0) - a3 * att
             dst *= att
+        if self._micro_tag_depth > 0 and self.micro_mask is not None:
+            self.micro_mask[y0:y1, x0:x1] |= a_clip > np.float32(0.05)
 
     def composite_local_patch(
         self,
@@ -412,9 +571,12 @@ class StrokeCanvas:
         if x1 <= x0 or y1 <= y0:
             return
         a = alpha if alpha.dtype == np.float32 else alpha.astype(np.float32)
-        a3 = np.clip(a, np.float32(0.0), np.float32(1.0))[..., None]
+        a_clip = np.clip(a, np.float32(0.0), np.float32(1.0))
+        a3 = a_clip[..., None]
         dst = self.buf[y0:y1, x0:x1]
-        if self._use_over_blend(ref_ink_rgb):
+        if self._deferred_paper_buf is not None and self._use_over_blend(ref_ink_rgb):
+            dst += a3 * (np.float32(1.0) - dst)
+        elif self._use_over_blend(ref_ink_rgb):
             diff = local_ink - dst
             diff *= a3
             dst += diff
@@ -425,6 +587,8 @@ class StrokeCanvas:
             att *= a3
             np.subtract(np.float32(1.0), att, out=att)
             dst *= att
+        if self._micro_tag_depth > 0 and self.micro_mask is not None:
+            self.micro_mask[y0:y1, x0:x1] |= a_clip > np.float32(0.05)
 
     def to_uint8(self) -> np.ndarray:
         """Convert buffer to uint8 RGB ndarray (H, W, 3)."""
@@ -1024,9 +1188,14 @@ def draw_calligraphic_polyline(
     if len(pts_arr) == 1:
         r = np.array([max(0.5, bw * 0.5)], dtype=np.float64)
         a = np.array([1.0], dtype=np.float64)
-        _stamp_discs_to_canvas(
-            canvas, pts_arr[:, 0], pts_arr[:, 1], r, a, ink_rgb, stroke_opacity, grain_strength
-        )
+        with (
+            canvas.micro_component_scope()
+            if (canvas.micro_mask is not None and kind in ("dot", "ledger", "accidental"))
+            else nullcontext()
+        ):
+            _stamp_discs_to_canvas(
+                canvas, pts_arr[:, 0], pts_arr[:, 1], r, a, ink_rgb, stroke_opacity, grain_strength
+            )
         return
 
     step_px = max(0.45, min(1.15, bw * 0.35))
@@ -1349,6 +1518,11 @@ def draw_calligraphic_polyline(
 
     radii = np.maximum(0.28, 0.5 * widths)
 
+    _micro_ctx = (
+        canvas.micro_component_scope()
+        if (canvas.micro_mask is not None and kind in ("dot", "ledger", "accidental"))
+        else nullcontext()
+    )
     # 6. Optional pressure-gated split-nib double-edge (parted quill/fountain-pen tines).
     split_nib_prob = float(np.clip(style.get("split_nib_prob", 0.0), 0.0, 1.0))
     if split_nib_prob > 0.0 and bw >= 1.2 and total_len > 4.0 and float(rng.random()) < split_nib_prob:
@@ -1363,17 +1537,42 @@ def draw_calligraphic_polyline(
         r_hi = np.maximum(0.25, radii * (1.0 - 0.44 * pressure_gate))
         r_lo = np.maximum(0.25, radii * (1.0 - 0.52 * pressure_gate))
         ps_both = np.concatenate((pool_strengths, pool_strengths)) if pool_strengths is not None else None
+        with _micro_ctx:
+            _stamp_discs_to_canvas(
+                canvas,
+                np.concatenate((res_pts[:, 0] + nx2 * sep, res_pts[:, 0] - nx2 * sep)),
+                np.concatenate((res_pts[:, 1] + ny2 * sep, res_pts[:, 1] - ny2 * sep)),
+                np.concatenate((r_hi, r_lo)),
+                np.concatenate((alphas * (1.0 - 0.08 * pressure_gate), alphas * (1.0 - 0.22 * pressure_gate))),
+                ink_rgb,
+                stroke_opacity,
+                grain_strength,
+                ink_feather=ink_feather,
+                pool_strengths=ps_both,
+                edge_crispness=edge_crispness,
+                nib_anisotropy=nib_anisotropy,
+                nib_angle_rad=nib_angle,
+                ink_mass=ink_mass,
+                ink_granulation=ink_granulation,
+                ink_shoulder=ink_shoulder,
+                ink_pooling=ink_pooling,
+                pencil_striation=pencil_striation,
+                stroke_angle_rad=stroke_angle_rad,
+            )
+        return
+
+    with _micro_ctx:
         _stamp_discs_to_canvas(
             canvas,
-            np.concatenate((res_pts[:, 0] + nx2 * sep, res_pts[:, 0] - nx2 * sep)),
-            np.concatenate((res_pts[:, 1] + ny2 * sep, res_pts[:, 1] - ny2 * sep)),
-            np.concatenate((r_hi, r_lo)),
-            np.concatenate((alphas * (1.0 - 0.08 * pressure_gate), alphas * (1.0 - 0.22 * pressure_gate))),
+            res_pts[:, 0],
+            res_pts[:, 1],
+            radii,
+            alphas,
             ink_rgb,
             stroke_opacity,
             grain_strength,
             ink_feather=ink_feather,
-            pool_strengths=ps_both,
+            pool_strengths=pool_strengths,
             edge_crispness=edge_crispness,
             nib_anisotropy=nib_anisotropy,
             nib_angle_rad=nib_angle,
@@ -1384,29 +1583,6 @@ def draw_calligraphic_polyline(
             pencil_striation=pencil_striation,
             stroke_angle_rad=stroke_angle_rad,
         )
-        return
-
-    _stamp_discs_to_canvas(
-        canvas,
-        res_pts[:, 0],
-        res_pts[:, 1],
-        radii,
-        alphas,
-        ink_rgb,
-        stroke_opacity,
-        grain_strength,
-        ink_feather=ink_feather,
-        pool_strengths=pool_strengths,
-        edge_crispness=edge_crispness,
-        nib_anisotropy=nib_anisotropy,
-        nib_angle_rad=nib_angle,
-        ink_mass=ink_mass,
-        ink_granulation=ink_granulation,
-        ink_shoulder=ink_shoulder,
-        ink_pooling=ink_pooling,
-        pencil_striation=pencil_striation,
-        stroke_angle_rad=stroke_angle_rad,
-    )
 
     # Round 25A (Historical-ONLY): tiny oblique (~40-45 deg) quill-nib entry/exit ticks on stem & barline terminals
     qth = float(np.clip(style.get("quill_terminal_hook", 0.0) or 0.0, 0.0, 1.0))

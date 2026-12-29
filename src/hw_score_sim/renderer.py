@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 from PIL import Image
 
-from . import _substrate_cal, catalog, expressive_glyphs, glyph_variants, layout_quirks, manuscript_marks, profile_resolver, real_hw_calibration, stroke_engine, structural_glyphs, styles, text_layout
+from . import _substrate_cal, catalog, expressive_glyphs, glyph_variants, layout_quirks, manuscript_marks, profile_resolver, real_hw_calibration, ribbon_ductus, stroke_engine, structural_glyphs, styles, text_layout
 from .musescore_compat import (
     NoteEvent,
     ParsedScore,
@@ -6343,6 +6343,7 @@ def render_score_handwritten(
     hide_empty_staves: Optional[bool] = None,
     v47_keysig_18c19c_boost: bool = False,
     v47_mrep_inject_prob: float = 0.0,
+    pre_composite_modulator: Optional[ribbon_ductus.PreCompositeModulator] = None,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -6533,9 +6534,15 @@ def render_score_handwritten(
     is_tablet_stylus = bool(style.get("is_tablet_stylus", False))
     surface_mode = _detect_surface_mode(style, is_tablet_stylus=is_tablet_stylus)
     use_non_periodic_tile = bool(style.get("non_periodic_tile", True))
+    _ribbon_strength = float(np.clip(style.get("ribbon_ductus_strength", 0.0) or 0.0, 0.0, 1.0))
+    _use_pre_composite = (
+        (_ribbon_strength > 1e-6 or pre_composite_modulator is not None)
+        and surface_mode != "tablet_dark"
+    )
     if "font_seed" not in style or style.get("font_seed") is None:
         style["font_seed"] = int(seed)
     used_real_paper_patch: Optional[str] = None
+    manuscript_marks_log: List[Dict[str, Any]] = []
     if clean_paper or is_tablet_stylus or is_clean_for_degrade:
         if clean_paper:
             canvas_bg_rgb = (1.0, 1.0, 1.0)
@@ -6543,19 +6550,39 @@ def render_score_handwritten(
             canvas_bg_rgb = paper_rgb if surface_mode == "tablet_dark" else (1.0, 1.0, 1.0)
         else:
             canvas_bg_rgb = paper_rgb
-        canvas = stroke_engine.StrokeCanvas(
-            width=page_w,
-            height=page_h,
-            bg_rgb=canvas_bg_rgb,
-            rng=np_rng,
-            non_periodic_tile=use_non_periodic_tile,
-        )
-        if is_clean_for_degrade and not clean_paper:
-            # Keep scribe/stationery pre-ruled music frames and quill ink-spatter specks
-            # in hw-score-sim while offloading paper aging/foxing/bindings/scanner-bed to doc-photo-degrade.
-            layout_quirks.apply_pre_ruled_music_frame(canvas.buf, style, ink_rgb)
-            if not is_tablet_stylus:
-                layout_quirks.apply_ink_spatter_specks(canvas.buf, style, ink_rgb, np_rng)
+        if _use_pre_composite:
+            paper_f32_pre = np.empty((page_h, page_w, 3), dtype=np.float32)
+            paper_f32_pre[:, :, 0] = float(canvas_bg_rgb[0])
+            paper_f32_pre[:, :, 1] = float(canvas_bg_rgb[1])
+            paper_f32_pre[:, :, 2] = float(canvas_bg_rgb[2])
+            if is_clean_for_degrade and not clean_paper:
+                layout_quirks.apply_pre_ruled_music_frame(paper_f32_pre, style, ink_rgb)
+                if not is_tablet_stylus:
+                    layout_quirks.apply_ink_spatter_specks(paper_f32_pre, style, ink_rgb, np_rng)
+            canvas = stroke_engine.StrokeCanvas(
+                width=page_w,
+                height=page_h,
+                bg_rgb=canvas_bg_rgb,
+                rng=np_rng,
+                init_buf=paper_f32_pre,
+                non_periodic_tile=use_non_periodic_tile,
+                pre_composite_ink_field=True,
+                track_micro_mask=True,
+            )
+        else:
+            canvas = stroke_engine.StrokeCanvas(
+                width=page_w,
+                height=page_h,
+                bg_rgb=canvas_bg_rgb,
+                rng=np_rng,
+                non_periodic_tile=use_non_periodic_tile,
+            )
+            if is_clean_for_degrade and not clean_paper:
+                # Keep scribe/stationery pre-ruled music frames and quill ink-spatter specks
+                # in hw-score-sim while offloading paper aging/foxing/bindings/scanner-bed to doc-photo-degrade.
+                layout_quirks.apply_pre_ruled_music_frame(canvas.buf, style, ink_rgb)
+                if not is_tablet_stylus:
+                    layout_quirks.apply_ink_spatter_specks(canvas.buf, style, ink_rgb, np_rng)
     else:
         from .real_hw_calibration import (
             load_real_paper_bank,
@@ -6589,6 +6616,18 @@ def render_score_handwritten(
                 if float(np.max(paper_f32)) > 1.0 + 1e-3:
                     paper_f32 = paper_f32 / 255.0
                     np.clip(paper_f32, 0.0, 1.0, out=paper_f32)
+        if _use_pre_composite and paper_f32.shape == (page_h, page_w, 3):
+            # Bake pre-ink folds/foxing onto paper substrate before starting separated D_0 field.
+            _paper_tmp = stroke_engine.StrokeCanvas(
+                width=page_w,
+                height=page_h,
+                bg_rgb=paper_rgb,
+                rng=np_rng,
+                init_buf=paper_f32,
+                non_periodic_tile=use_non_periodic_tile,
+            )
+            manuscript_marks.apply_pre_ink_manuscript_layers(_paper_tmp, style, np_rng, manuscript_marks_log)
+            paper_f32 = _paper_tmp.buf
         canvas = stroke_engine.StrokeCanvas(
             width=page_w,
             height=page_h,
@@ -6596,13 +6635,14 @@ def render_score_handwritten(
             rng=np_rng,
             init_buf=paper_f32 if paper_f32.shape == (page_h, page_w, 3) else None,
             non_periodic_tile=use_non_periodic_tile,
+            pre_composite_ink_field=_use_pre_composite,
+            track_micro_mask=_use_pre_composite,
         )
-        if canvas.buf is not paper_f32 and hasattr(canvas, "buf") and canvas.buf.shape == paper_f32.shape:
+        if (not _use_pre_composite) and canvas.buf is not paper_f32 and hasattr(canvas, "buf") and canvas.buf.shape == paper_f32.shape:
             canvas.buf[:] = paper_f32
 
     # 2b. Pre-ink living-manuscript layers (fold crease, foxing clusters)
     # Skipped on clean_paper, clean_for_degrade, AND digital tablet stylus pages.
-    manuscript_marks_log: List[Dict[str, Any]] = []
     layer3_counts: Dict[str, int] = {
         "harmonies": 0,
         "chord_frames": 0,
@@ -6618,7 +6658,7 @@ def render_score_handwritten(
         "courtesy_accidental_brackets": 0,
         "vs_page_turns": 0,
     }
-    if not clean_paper and not is_tablet_stylus and not is_clean_for_degrade:
+    if not clean_paper and not is_tablet_stylus and not is_clean_for_degrade and not _use_pre_composite:
         manuscript_marks.apply_pre_ink_manuscript_layers(canvas, style, np_rng, manuscript_marks_log)
 
     # Hoist page-invariant ductus & beam parameters out of measure/note loops.
@@ -11560,6 +11600,20 @@ def render_score_handwritten(
         post_marks_style = dict(style)
         post_marks_style["ink_blot_prob"] = 0.0 if "fair_copy" in name_low else min(float(style.get("ink_blot_prob", 0.0)), 0.015)
 
+    # Finalize separated pre-composite ink field D_0 onto paper BEFORE post-notation wear/marks.
+    _ribbon_diag: Optional[Dict[str, Any]] = None
+    if _use_pre_composite:
+        _min_sp = min(
+            (float(st.sp) for s in systems if not s.is_blank_prerule for st in s.staves),
+            default=12.0,
+        )
+        _ribbon_diag = canvas.finalize_pre_composite(
+            modulator=pre_composite_modulator,
+            sp=_min_sp,
+            seed=int(seed),
+            style=style,
+        )
+
     manuscript_summary = manuscript_marks.apply_post_notation_manuscript_marks(
         canvas=canvas,
         systems=systems,
@@ -11936,6 +11990,8 @@ def render_score_handwritten(
         gt_payload["hide_empty_staves"] = True
     if mrep_injected_measures is not None:
         gt_payload["mrep_injected_measures"] = mrep_injected_measures
+    if _ribbon_diag is not None and _ribbon_diag.get("active"):
+        gt_payload["ribbon_ductus"] = _ribbon_diag
     if manuscript_marks_log:
         gt_payload["manuscript_marks"] = manuscript_marks_log
         gt_payload["manuscript_summary"] = manuscript_summary
