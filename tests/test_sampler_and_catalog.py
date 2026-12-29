@@ -207,7 +207,7 @@ class TestDifficultyPresetsAndSampler(unittest.TestCase):
 class TestCatalogAndFilterStyles(unittest.TestCase):
     def test_all_234_styles_mapped_cleanly(self) -> None:
         all_names = list_styles()
-        self.assertEqual(len(all_names), 234)
+        self.assertEqual(len(all_names), 239)
         self.assertEqual(filter_styles(), all_names)
 
         seen_eras: set[str] = set()

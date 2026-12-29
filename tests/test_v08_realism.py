@@ -189,7 +189,7 @@ class TestV08StylePackAndSamplerDiversity(unittest.TestCase):
     def test_v08_diversity_style_presets_loaded_and_valid(self) -> None:
         v08_styles = list_archival_v08_presets()
         self.assertGreaterEqual(len(v08_styles), 10)
-        self.assertEqual(len(list_styles()), 234)
+        self.assertEqual(len(list_styles()), 239)
         for name in v08_styles:
             s = get_archival_v08_preset(name)
             validate_style(s)

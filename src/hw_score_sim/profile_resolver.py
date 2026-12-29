@@ -2957,7 +2957,7 @@ def resolve_page_and_expressive_profile(
     elif clean_paper or historical_clean:
         resolved["m10_distractor_prob"] = 0.0
     else:
-        resolved["m10_distractor_prob"] = 0.12
+        resolved["m10_distractor_prob"] = 0.36
 
     _raw_och_prob = st.get("omit_cont_header_prob")
     if _raw_och_prob is None:

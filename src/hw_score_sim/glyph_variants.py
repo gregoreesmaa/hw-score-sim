@@ -3651,16 +3651,15 @@ def draw_ledger_line(
     x_eff = x + (float(rng.uniform(-0.18 * lj, 0.18 * lj)) * sp if lj > 1e-4 else 0.0)
     tilt_extra_rad = math.radians(float(rng.uniform(-4.5 * lj, 4.5 * lj))) if lj > 1e-4 else 0.0
 
-    # Round 48: subtle per-ledger-line overhang length (±14%) & tilt (±2.2 deg) drift on all non-tablet styles
-    if (
-        not bool(style.get("is_tablet_stylus", False))
-        and not bool(style.get("dense_archival", False))
-        and not bool(style.get("hairline_ink_mode"))
-    ):
+    # Round 48 + v0.10.20: subtle per-ledger-line overhang length (±14%), tilt (±2.2 deg),
+    # and stroke-weight jitter (±12%) on non-tablet styles (dense 3-6 ledger lines stay unoccluded).
+    if not bool(style.get("is_tablet_stylus", False)) and not bool(style.get("hairline_ink_mode")):
         _lg_seed = (int(round(x * 16.0)) * 73856093 ^ int(round(y * 16.0)) * 19349663 ^ 0x481ED6) & 0x7FFFFFFF
         _lg_rng = np.random.default_rng(_lg_seed)
-        len_mult *= float(_lg_rng.uniform(0.86, 1.15))
-        tilt_extra_rad += math.radians(float(_lg_rng.uniform(-2.2, 2.2)))
+        if not bool(style.get("dense_archival", False)):
+            len_mult *= float(_lg_rng.uniform(0.86, 1.16))
+            tilt_extra_rad += math.radians(float(_lg_rng.uniform(-2.2, 2.2)))
+        w_base *= float(_lg_rng.uniform(0.88, 1.12))
 
     # Wave A-3: optional asymmetric left/right ledger overhang (-0.35..+0.45)
     ledger_asym = float(np.clip(style.get("ledger_asymmetry", 0.0) or 0.0, -0.35, 0.45))

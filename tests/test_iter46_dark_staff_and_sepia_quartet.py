@@ -229,7 +229,7 @@ def test_configurable_staff_vs_note_ink_alpha_bidirectional(tmp_path: Path) -> N
 
 def test_19c_sepia_quartet_preset_properties_and_backward_compat() -> None:
     """Verify 19c_sepia_quartet accessors, warm sepia R>G>B, bleed, and 234-style compatibility."""
-    assert len(list_styles()) == 234
+    assert len(list_styles()) == 239
 
     p1 = get_19c_sepia_quartet_preset()
     p2 = get_style("19c_sepia_quartet")

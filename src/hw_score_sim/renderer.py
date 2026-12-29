@@ -2196,6 +2196,168 @@ def _compute_beat_x_map(
     return ev_xs, beat_to_x
 
 
+def _resolve_cross_voice_collisions(
+    events: Sequence[ScoreEvent],
+    ev_xs: Sequence[float],
+    sp: float,
+    seed: int,
+    sys_idx: int,
+    m_idx: int,
+    s_idx: int,
+    x_lo: float,
+    x_hi: float,
+) -> List[float]:
+    """Resolve simultaneous cross-voice unisons, 2nds, and voice crossings deterministically.
+
+    - Single-voice measures (or beats with <= 1 voice) return ``list(ev_xs)`` unchanged
+      without touching any RNG, preserving bit-identical single-voice rendering.
+    - Shared pitch step (|step1 - step2| == 0):
+      * Merges homogeneous compatible filled/half heads (quarter/eighth/16th + matching dot parity)
+        onto the exact same anchor x so they never partial-smear.
+      * Offsets heterogeneous unisons (half+quarter, whole+stemmed, dotted+undotted, whole+whole)
+        by >= 1.05 * sp (60/40 Gould-standard vs slight-handwritten within M9/E4).
+    - Cross-voice 2nds (|step1 - step2| == 1) or inverted voice crossings (v1_min <= v2_max):
+      * Applies deterministic horizontal offset 1.05-1.15 * sp so neither notehead occludes.
+    """
+    out = list(ev_xs)
+    if len(events) < 2 or len(out) != len(events):
+        return out
+
+    beat_groups: Dict[int, List[int]] = {}
+    for idx, ev in enumerate(events):
+        if not isinstance(ev, NoteEvent) or ev.is_grace or not getattr(ev, "staff_steps", None):
+            continue
+        bk = int(round(float(getattr(ev, "beat_offset", 0.0)) * 96.0))
+        beat_groups.setdefault(bk, []).append(idx)
+
+    multi_voice_bks = [
+        bk
+        for bk, idxs in beat_groups.items()
+        if len(idxs) >= 2 and len({int(getattr(events[i], "voice", 1) or 1) for i in idxs}) >= 2
+    ]
+    if not multi_voice_bks:
+        return out
+
+    cv_rng = np.random.default_rng(
+        [int(seed) & 0xFFFFFFFF, int(sys_idx), int(m_idx), int(s_idx), 0x43564F49]
+    )
+    filled_stemmed = {"quarter", "eighth", "16th", "32nd", "64th", "128th", "filled"}
+    modified_voices: set[int] = set()
+
+    def _is_merge_compatible(e1: NoteEvent, e2: NoteEvent) -> bool:
+        d1 = str(e1.duration_kind).strip().lower()
+        d2 = str(e2.duration_kind).strip().lower()
+        if d1 not in filled_stemmed or d2 not in filled_stemmed:
+            return False
+        if int(getattr(e1, "dots", 0) or 0) != int(getattr(e2, "dots", 0) or 0):
+            return False
+        nh1 = tuple(str(x or "").strip().lower() for x in (getattr(e1, "noteheads", ()) or ()))
+        nh2 = tuple(str(x or "").strip().lower() for x in (getattr(e2, "noteheads", ()) or ()))
+        if any(x not in ("", "normal") for x in nh1) or any(x not in ("", "normal") for x in nh2):
+            return False
+        return True
+
+    for bk in sorted(multi_voice_bks):
+        grp = sorted(
+            beat_groups[bk],
+            key=lambda i: (int(getattr(events[i], "voice", 1) or 1), i),
+        )
+        i_anchor = grp[0]
+        ev_a = events[i_anchor]
+        assert isinstance(ev_a, NoteEvent)
+        steps_a = list(ev_a.staff_steps)
+        set_a = set(steps_a)
+        v_a_min, v_a_max = min(steps_a), max(steps_a)
+        dur_a = str(ev_a.duration_kind).strip().lower()
+
+        placed: List[Tuple[int, float]] = [(i_anchor, float(out[i_anchor]))]
+
+        for i_b in grp[1:]:
+            ev_b = events[i_b]
+            assert isinstance(ev_b, NoteEvent)
+            if int(getattr(ev_b, "voice", 1) or 1) == int(getattr(ev_a, "voice", 1) or 1):
+                continue
+            steps_b = list(ev_b.staff_steps)
+            set_b = set(steps_b)
+            v_b_min, v_b_max = min(steps_b), max(steps_b)
+            dur_b = str(ev_b.duration_kind).strip().lower()
+
+            shared = set_a & set_b
+            non_shared_second = any(
+                abs(sa - sb) == 1 for sa in steps_a for sb in steps_b if sa != sb
+            )
+            has_second = any(abs(sa - sb) == 1 for sa in steps_a for sb in steps_b)
+            has_crossing = v_a_min <= v_b_max
+
+            if shared and not non_shared_second and _is_merge_compatible(ev_a, ev_b):
+                # Homogeneous compatible unison: align exactly onto anchor x (no random slop smear)
+                out[i_b] = float(out[i_anchor])
+                modified_voices.add(int(getattr(ev_b, "voice", 1) or 1))
+                placed.append((i_b, float(out[i_b])))
+            elif shared:
+                # Heterogeneous unison (half+quarter, whole+stemmed, dotted+undotted, whole+whole)
+                is_gould = float(cv_rng.random()) < 0.60
+                base_gap = 1.05 * sp if is_gould else float(cv_rng.uniform(1.06, 1.16)) * sp
+                whole_set = {"whole", "breve", "semibreve", "1", "double-whole", "double_whole"}
+                # Gould places whole note on the right of a stemmed note
+                whole_a = dur_a in whole_set
+                whole_b = dur_b in whole_set
+                put_a_right = (whole_a and not whole_b) and is_gould
+                if put_a_right:
+                    x_left = float(out[i_anchor])
+                    dot_pad = 0.08 * sp if int(getattr(ev_b, "dots", 0) or 0) > 0 else 0.0
+                    out[i_b] = x_left
+                    out[i_anchor] = x_left + base_gap + dot_pad
+                    modified_voices.add(int(getattr(ev_a, "voice", 1) or 1))
+                    modified_voices.add(int(getattr(ev_b, "voice", 1) or 1))
+                    placed[0] = (i_anchor, float(out[i_anchor]))
+                    placed.append((i_b, float(out[i_b])))
+                else:
+                    dot_pad = 0.08 * sp if int(getattr(ev_a, "dots", 0) or 0) > 0 else 0.0
+                    cand_x = max(x_px for _, x_px in placed) + base_gap + dot_pad
+                    out[i_b] = cand_x
+                    modified_voices.add(int(getattr(ev_b, "voice", 1) or 1))
+                    placed.append((i_b, cand_x))
+            elif has_second or has_crossing:
+                # Cross-voice 2nd or inverted voice crossing
+                gap = float(cv_rng.uniform(1.05, 1.15)) * sp
+                cand_x = max(x_px for _, x_px in placed) + gap
+                out[i_b] = cand_x
+                modified_voices.add(int(getattr(ev_b, "voice", 1) or 1))
+                placed.append((i_b, cand_x))
+
+    # Preserve per-voice monotonic order and min_onset_gap >= 0.90 * sp on modified voices
+    if modified_voices:
+        min_gap_px = 0.90 * sp
+        avail = max(1e-3, float(x_hi) - float(x_lo))
+        for v_mod in sorted(modified_voices):
+            idxs_v = [
+                i
+                for i, ev in enumerate(events)
+                if isinstance(ev, NoteEvent)
+                and not ev.is_grace
+                and int(getattr(ev, "voice", 1) or 1) == v_mod
+            ]
+            if len(idxs_v) < 2:
+                if len(idxs_v) == 1:
+                    out[idxs_v[0]] = float(np.clip(out[idxs_v[0]], x_lo, x_hi))
+                continue
+            eff_gap = min_gap_px if (len(idxs_v) - 1) * min_gap_px <= avail else (avail / float(len(idxs_v) - 1))
+            for k_i in range(1, len(idxs_v)):
+                p_i, c_i = idxs_v[k_i - 1], idxs_v[k_i]
+                if out[c_i] < out[p_i] + eff_gap:
+                    out[c_i] = out[p_i] + eff_gap
+            if out[idxs_v[-1]] > x_hi:
+                ov = out[idxs_v[-1]] - x_hi
+                for k_i in idxs_v:
+                    out[k_i] -= ov
+                if out[idxs_v[0]] < x_lo:
+                    for pos_i, k_i in enumerate(idxs_v):
+                        out[k_i] = float(x_lo + (pos_i / float(len(idxs_v) - 1)) * avail)
+
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Local Calligraphic Primitives
 # ---------------------------------------------------------------------------
@@ -2624,7 +2786,11 @@ _STROKE_FONT: Dict[str, List[List[Tuple[float, float]]]] = {
     "D": [[(0.10, -0.92), (0.08, 0.02)], [(0.10, -0.92), (0.38, -0.88), (0.54, -0.66), (0.54, -0.26), (0.38, -0.02), (0.08, 0.02)]],
     "E": [[(0.10, -0.92), (0.08, 0.02)], [(0.10, -0.92), (0.52, -0.92)], [(0.10, -0.48), (0.44, -0.48)], [(0.08, 0.02), (0.52, 0.02)]],
     "F": [[(0.10, -0.92), (0.08, 0.02)], [(0.10, -0.92), (0.52, -0.92)], [(0.10, -0.48), (0.44, -0.48)]],
-    "G": [[(0.52, -0.78), (0.36, -0.94), (0.14, -0.84), (0.06, -0.46), (0.16, -0.06), (0.38, 0.02), (0.54, -0.12), (0.54, -0.44), (0.32, -0.44)]],
+    "G": [
+        [(0.54, -0.78), (0.36, -0.94), (0.14, -0.84), (0.06, -0.46), (0.16, -0.06), (0.38, 0.02), (0.54, -0.12), (0.54, -0.44)],
+        [(0.24, -0.44), (0.58, -0.44)],
+        [(0.54, -0.44), (0.54, 0.04)],
+    ],
     "H": [[(0.10, -0.92), (0.08, 0.02)], [(0.52, -0.92), (0.50, 0.02)], [(0.09, -0.48), (0.51, -0.48)]],
     "I": [[(0.30, -0.92), (0.28, 0.02)], [(0.14, -0.92), (0.46, -0.92)], [(0.12, 0.02), (0.46, 0.02)]],
     "J": [[(0.46, -0.92), (0.44, -0.16), (0.34, 0.00), (0.18, 0.02), (0.08, -0.14)]],
@@ -6150,6 +6316,7 @@ def render_score_handwritten(
     historical_clean: bool = False,
     historical_era: bool = False,
     omit_cont_header_prob: Optional[float] = None,
+    omit_cont_time_prob: Optional[float] = None,
     sepia_mode: Optional[str] = None,
     verso_bleed: Optional[float] = None,
     dense_landscape: bool = False,
@@ -6493,8 +6660,7 @@ def render_score_handwritten(
             or style.get("hide_empty_staves", False)
         )
     )
-    if eff_hide_empty_staves:
-        style["hide_empty_staves"] = True
+    style["hide_empty_staves"] = bool(eff_hide_empty_staves)
 
     eff_mrep_inject_prob = float(
         np.clip(
@@ -6676,6 +6842,16 @@ def render_score_handwritten(
                 if any(tok in _jazz_rb_blob for tok in ("jazz", "realbook", "real_book")):
                     eff_omit_cont_prob = 0.35
     any_cont_header_omitted: bool = bool(eff_omit_cont_clefs_keys or eff_is_continuation_page)
+    if omit_cont_time_prob is not None:
+        eff_omit_cont_time_prob = float(np.clip(omit_cont_time_prob, 0.0, 1.0))
+    else:
+        _raw_omit_time_cfg = style.get("omit_cont_time_prob")
+        if _raw_omit_time_cfg is None:
+            _raw_omit_time_cfg = raw_style.get("omit_cont_time_prob")
+        eff_omit_cont_time_prob = float(
+            np.clip(_raw_omit_time_cfg if _raw_omit_time_cfg is not None else 0.0, 0.0, 1.0)
+        )
+    any_cont_time_omitted: bool = bool(eff_is_continuation_page)
     sys0_part_header: Dict[int, Tuple[str, int]] = {}
     part_in_hyphen: Dict[int, Dict[int, bool]] = {}
     active_sys_idx = 0
@@ -7325,7 +7501,11 @@ def render_score_handwritten(
         elif eff_omit_cont_clefs_keys:
             sys_omit_clef = True
             sys_omit_key = True
-            sys_omit_time = False
+            if eff_omit_cont_time_prob > 0.0:
+                _sys_omit_time_rng = np.random.default_rng([int(seed) & 0xFFFFFFFF, int(cur_active_sys_idx), 0x4F6D546D])
+                sys_omit_time = bool(float(_sys_omit_time_rng.random()) < eff_omit_cont_time_prob)
+            else:
+                sys_omit_time = False
         elif eff_omit_cont_prob > 0.0:
             _sys_omit_rng = np.random.default_rng([int(seed) & 0xFFFFFFFF, int(cur_active_sys_idx), 0x4F6D6974])
             if float(_sys_omit_rng.random()) < eff_omit_cont_prob:
@@ -7338,9 +7518,18 @@ def render_score_handwritten(
                     sys_omit_clef, sys_omit_key = False, True
             else:
                 sys_omit_clef, sys_omit_key = False, False
-            sys_omit_time = False
+            if eff_omit_cont_time_prob > 0.0:
+                _sys_omit_time_rng = np.random.default_rng([int(seed) & 0xFFFFFFFF, int(cur_active_sys_idx), 0x4F6D546D])
+                sys_omit_time = bool(float(_sys_omit_time_rng.random()) < eff_omit_cont_time_prob)
+            else:
+                sys_omit_time = False
         else:
-            sys_omit_clef, sys_omit_key, sys_omit_time = False, False, False
+            sys_omit_clef, sys_omit_key = False, False
+            if eff_omit_cont_time_prob > 0.0:
+                _sys_omit_time_rng = np.random.default_rng([int(seed) & 0xFFFFFFFF, int(cur_active_sys_idx), 0x4F6D546D])
+                sys_omit_time = bool(float(_sys_omit_time_rng.random()) < eff_omit_cont_time_prob)
+            else:
+                sys_omit_time = False
 
         # Correlated system-level beat grid across all staves in multi-staff systems
         system_beat_to_x_map: Dict[int, Callable[[float], float]] = {}
@@ -7374,7 +7563,7 @@ def render_score_handwritten(
                             )
                             omit_clef_m = bool(sys_omit_clef and _can_omit_m)
                             omit_key_m = bool(sys_omit_key and _can_omit_m)
-                            omit_time_m = False
+                            omit_time_m = bool(sys_omit_time and not mm.time_change)
                     else:
                         omit_clef_m = False
                         omit_key_m = False
@@ -7613,7 +7802,9 @@ def render_score_handwritten(
                         )
                         omit_clef_here = bool(sys_omit_clef and _can_omit_cont_here)
                         omit_key_here = bool(sys_omit_key and _can_omit_cont_here)
-                        omit_time_here = False
+                        omit_time_here = bool(sys_omit_time and not meas.time_change)
+                        if omit_time_here and m_idx == 0:
+                            any_cont_time_omitted = True
                         if omit_clef_here or omit_key_here:
                             any_cont_header_omitted = True
                 else:
@@ -8269,6 +8460,22 @@ def render_score_handwritten(
                                     )
                                     for _pos_v, _i_v in enumerate(_idxs_v):
                                         ev_xs[_i_v] = _clamped_v[_pos_v]
+
+                    # Cross-voice unison & 2nd onset collision resolution (single-voice measures bit-identical)
+                    if meas.events and ev_xs:
+                        _cv_x_lo = float(cursor_x) + sp * 0.4 + float(grace_lead_pad)
+                        _cv_x_hi = max(_cv_x_lo + sp * 1.5, float(bx1) - float(right_bar_pad))
+                        ev_xs = _resolve_cross_voice_collisions(
+                            meas.events,
+                            ev_xs,
+                            sp=sp,
+                            seed=seed,
+                            sys_idx=cur_active_sys_idx,
+                            m_idx=m_idx,
+                            s_idx=s_idx,
+                            x_lo=_cv_x_lo,
+                            x_hi=_cv_x_hi,
+                        )
 
                     # Record rendered G2 spatial metrics (per-voice consecutive non-grace onset gaps & dx/dt)
                     _spatial_bar_ws.append(max(1.0, float(bx1 - bx0)))
@@ -11241,7 +11448,7 @@ def render_score_handwritten(
                 layer3_counts["system_dividers"] = int(layer3_counts.get("system_dividers", 0)) + len(sides)
             _prev_active_sys_bot_y = cur_bot_y
 
-    # M10 Non-Token Visual Distractors ('0', '①'-'⑤', 'p i m a', 'V.S.') — strictly 0 GT semantic token flip
+    # M10 Non-Token Visual Distractors ('0', '①'-'⑤', 'p i m a', 'V.S.', 'I'-'IV') - strictly 0 GT semantic token flip
     _req_m10_dist = style.get("m10_distractors")
     _m10_dist_prob = float(np.clip(style.get("m10_distractor_prob", 0.0) or 0.0, 0.0, 1.0))
     _active_sys_list = [s for s in systems if not s.is_blank_prerule and s.staves]
@@ -11249,7 +11456,7 @@ def render_score_handwritten(
     if isinstance(_req_m10_dist, (list, tuple)):
         _m10_kinds = [str(k).strip().lower() for k in _req_m10_dist if str(k).strip()]
     elif _m10_dist_prob > 0.0 and float(np_rng.random()) < _m10_dist_prob:
-        _all_d = ("open_string_0", "circled_string", "rh_fingering", "volti_subito")
+        _all_d = ("open_string_0", "circled_string", "rh_fingering", "volti_subito", "roman_string")
         _n_pick = int(np_rng.integers(1, 3))
         _m10_kinds = [str(_all_d[int(i_d)]) for i_d in np_rng.choice(len(_all_d), size=_n_pick, replace=False)]
 
@@ -11264,7 +11471,7 @@ def render_score_handwritten(
                     canvas, stroke_engine, "V.S.", _vs_x, _vs_y, _sp_vs * 0.95, ink_rgb, style, np_rng, italic=True, sp=_sp_vs
                 )
                 _m10_distractors_drawn.append("volti_subito")
-            elif _dk_m10 in ("open_string_0", "circled_string", "rh_fingering"):
+            elif _dk_m10 in ("open_string_0", "circled_string", "rh_fingering", "roman_string"):
                 _pick_sys = _active_sys_list[int(np_rng.integers(0, len(_active_sys_list)))]
                 _pick_st = _pick_sys.staves[0]
                 _sp_d = float(_pick_st.sp)
@@ -11284,6 +11491,11 @@ def render_score_handwritten(
                     _circ_pts = np.column_stack((_dx_d + _r_c * np.cos(_phis_c), _dy_d + _r_c * np.sin(_phis_c)))
                     stroke_engine.draw_calligraphic_polyline(
                         canvas, _circ_pts, ink_rgb, max(0.8, _sp_d * 0.09), style, kind="articulation"
+                    )
+                elif _dk_m10 == "roman_string":
+                    _rom_tok = str(("I", "II", "III", "IV")[int(np_rng.integers(0, 4))])
+                    _draw_handwritten_text(
+                        canvas, stroke_engine, _rom_tok, _dx_d, _dy_d, _sp_d * 0.85, ink_rgb, style, np_rng, preserve_case=True, sp=_sp_d
                     )
                 else:  # rh_fingering: p i m a
                     _rh_tok = str(("p", "i", "m", "a")[int(np_rng.integers(0, 4))])
@@ -11705,6 +11917,8 @@ def render_score_handwritten(
         "verso_bleed_alpha": verso_bleed_val,
         "omit_cont_header_prob": float(eff_omit_cont_prob),
         "omit_cont_header": bool(any_cont_header_omitted),
+        "omit_cont_time_prob": float(eff_omit_cont_time_prob),
+        "omit_cont_time": bool(any_cont_time_omitted),
         "omit_continuation_clefs_keys": bool(eff_omit_cont_clefs_keys),
         "is_continuation_page": bool(eff_is_continuation_page),
         "l3_script_style": l3_script_style_val,

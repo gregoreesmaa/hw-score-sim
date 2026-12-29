@@ -1430,6 +1430,7 @@ _NUMERIC_CLAMP_BOUNDS: dict[str, tuple[float, float]] = {
     "crossing_markup_prob": (0.0, 1.0),
     "m10_distractor_prob": (0.0, 1.0),
     "omit_cont_header_prob": (0.0, 1.0),
+    "omit_cont_time_prob": (0.0, 1.0),
 }
 
 _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
@@ -1518,6 +1519,7 @@ _OPTIONAL_NUMERIC_DEFAULTS: dict[str, float] = {
     "crossing_markup_prob": 0.0,
     "m10_distractor_prob": 0.0,
     "omit_cont_header_prob": 0.0,
+    "omit_cont_time_prob": 0.0,
     "ditto_repeat_prob": 0.0,
     "whiteout_pasteover_prob": 0.0,
     # v0.3.0 Layer 4 neutral defaults
@@ -1679,7 +1681,7 @@ def sample_v70_variance_options(
             0.0 if (is_tablet or is_hist_clean) else round(float(rng.uniform(0.08, 0.12)), 4)
         )
     if style.get("m10_distractor_prob") is None:
-        out["m10_distractor_prob"] = round(float(rng.uniform(0.10, 0.18)), 4)
+        out["m10_distractor_prob"] = round(float(rng.uniform(0.32, 0.44)), 4)
     if style.get("omit_cont_header_prob") is None:
         if is_jazz and not is_tablet and not is_hist_clean:
             out["omit_cont_header_prob"] = round(float(rng.uniform(0.08, 0.15)), 4)
@@ -2394,7 +2396,7 @@ def sample_random_scribe(
         for key, (lo, hi) in _NUMERIC_CLAMP_BOUNDS.items():
             if key in _OPTIONAL_NUMERIC_DEFAULTS and key not in scribe:
                 continue
-            if key in ("crossing_markup_prob", "m10_distractor_prob", "omit_cont_header_prob"):
+            if key in ("crossing_markup_prob", "m10_distractor_prob", "omit_cont_header_prob", "omit_cont_time_prob"):
                 continue
             val = float(scribe[key])
             span = hi - lo

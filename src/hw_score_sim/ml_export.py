@@ -198,47 +198,84 @@ def build_hw_meta(
     implement = _infer_implement(meta, st, preset, is_tablet, era_val)
     paper_tone = _infer_paper_tone(meta, st, substrate)
 
-    raw_subera = str(st.get("subera") or "").strip()
-    raw_era_bucket = str(st.get("era_bucket") or "").strip()
+    raw_subera = str(st.get("subera") or meta.get("subera") or "").strip()
+    raw_era_bucket = str(st.get("era_bucket") or meta.get("era_bucket") or "").strip()
+    _subera_alias = {
+        "<=18c": "historical_le18c",
+        "19c": "historical_19c",
+        "early_20c_1900_1959": "early_20c_1900_1959",
+        "contemporary_1960_2026": "contemporary_1960_2026",
+    }
     if raw_subera in HW_META_SUBERAS:
         subera = raw_subera
-    elif raw_era_bucket in ("<=18c", "19c", "early_20c_1900_1959", "contemporary_1960_2026"):
-        subera = {
-            "<=18c": "historical_le18c",
-            "19c": "historical_19c",
-            "early_20c_1900_1959": "early_20c_1900_1959",
-            "contemporary_1960_2026": "contemporary_1960_2026",
-        }[raw_era_bucket]
+    elif raw_subera in _subera_alias:
+        subera = _subera_alias[raw_subera]
+    elif raw_era_bucket in _subera_alias:
+        subera = _subera_alias[raw_era_bucket]
     elif era_val == "<=18c":
         subera = "historical_le18c"
     elif era_val == "19c":
         subera = "historical_19c"
     elif era_val == "20c_21c":
-        if is_tablet or substrate in (
-            "bright_white",
-            "tablet_white",
-            "eink_gray",
-            "tablet_dark",
-            "photocopy_gray",
-            "spiral_notebook",
-            "lined_notebook",
-            "grid_notebook",
-        ):
+        is_modern_preset = bool(st.get("modern_preset")) or preset.lower().startswith("modern_") or preset.lower() == "jazz_leadsheet"
+        blob_20c = (
+            f"{preset} {st.get('name') or ''} {st.get('pack') or ''} "
+            f"{st.get('era') or ''} {st.get('description') or ''} "
+            f"{' '.join(str(t) for t in (st.get('tags') or []))}"
+        ).lower()
+        is_archival_20c = any(
+            k in blob_20c
+            for k in (
+                "early_20c",
+                "1900",
+                "1910",
+                "1920",
+                "1930",
+                "1940",
+                "1950",
+                "archival",
+                "vintage",
+                "modernist_20c",
+                "impressionist",
+                "stravinsky",
+                "debussy",
+                "ravel",
+                "bartok",
+                "prokofiev",
+                "shostakovich",
+                "schoenberg",
+                "webern",
+                "hindemith",
+                "poulenc",
+                "messiaen",
+                "mahler",
+                "elgar",
+                "holst",
+                "puccini",
+                "strauss",
+                "tin_pan_alley",
+            )
+        )
+        if is_tablet or is_modern_preset:
             subera = "contemporary_1960_2026"
-        elif preset in ("modern_pencil_hb", "modern_fineliner_jazz") and substrate in (
-            "cream_manuscript",
-            "aged_manila",
-        ):
-            subera = "early_20c_1900_1959"
-        elif any(k in preset.lower() for k in ("early_20c", "1900", "archival", "vintage")):
+        elif is_archival_20c:
             subera = "early_20c_1900_1959"
         else:
             subera = "contemporary_1960_2026"
     else:
-        if bool(meta.get("historical_era", False)) or bool(meta.get("historical_clean", False)):
+        blob_unk = f"{preset} {st.get('name') or ''} {st.get('pack') or ''} {st.get('description') or ''}".lower()
+        if (
+            bool(meta.get("historical_era", False))
+            or bool(meta.get("historical_clean", False))
+            or implement in ("quill_or_nib", "dip_nib")
+            or paper_tone == "aged_sepia"
+            or substrate in ("aged_rag", "parchment")
+        ):
             subera = "historical_19c"
+        elif substrate == "aged_manila" or any(k in blob_unk for k in ("early_20c", "archival", "vintage")):
+            subera = "early_20c_1900_1959"
         else:
-            subera = "unknown"
+            subera = "contemporary_1960_2026"
 
     era_bucket = {
         "historical_le18c": "<=18c",
@@ -478,13 +515,19 @@ def build_micro_v6(
         harm_style = st.get("chord_font_style") or "auto"
 
     hm = meta.get("handoff_meta") if isinstance(meta.get("handoff_meta"), dict) else {}
-    hide_empty_staves_val = bool(
-        meta.get("hide_empty_staves")
-        or st.get("hide_empty_staves")
-        or hm.get("hide_empty_staves")
-        or meta.get("frenched_collapse_empty_staves")
-        or st.get("frenched_collapse_empty_staves")
-    )
+    if "hide_empty_staves" in meta and meta["hide_empty_staves"] is not None:
+        hide_empty_staves_val = bool(meta["hide_empty_staves"])
+    elif "hide_empty_staves" in hm and hm["hide_empty_staves"] is not None:
+        hide_empty_staves_val = bool(hm["hide_empty_staves"])
+    elif meta.get("m10_cutaway_mode") is not None or st.get("m10_cutaway_mode") is not None:
+        cut_mode = str(meta.get("m10_cutaway_mode") or st.get("m10_cutaway_mode") or "").strip().lower()
+        hide_empty_staves_val = cut_mode in ("true", "1", "yes", "cutaway", "hide_empty", "hide_empty_staves")
+    else:
+        hide_empty_staves_val = bool(
+            st.get("hide_empty_staves")
+            or meta.get("frenched_collapse_empty_staves")
+            or st.get("frenched_collapse_empty_staves")
+        )
 
     out: Dict[str, Any] = {
         "schema": "micro_v6",
@@ -967,6 +1010,12 @@ def to_canonical_row(
         hw_meta = dict(existing["hw_meta"])
         if photo_profile is not None:
             hw_meta["photo_profile"] = _nfc(photo_profile)
+        cur_sub = str(hw_meta.get("subera") or "").strip()
+        if cur_sub not in HW_META_SUBERAS:
+            inferred_hm = build_hw_meta(meta, style_meta, photo_profile=photo_profile)
+            hw_meta["subera"] = inferred_hm["subera"]
+            if not hw_meta.get("era_bucket") or hw_meta.get("era_bucket") == "unknown":
+                hw_meta["era_bucket"] = inferred_hm["era_bucket"]
         hw_meta = _nfc_deep(hw_meta)
     else:
         hw_meta = build_hw_meta(meta, style_meta, photo_profile=photo_profile)
@@ -1310,6 +1359,7 @@ def render_sample(
     historical_clean: bool = False,
     historical_era: bool = False,
     omit_cont_header_prob: Optional[float] = None,
+    omit_cont_time_prob: Optional[float] = None,
     sepia_mode: Optional[str] = None,
     verso_bleed: Optional[float] = None,
     dense_landscape: bool = False,
@@ -1395,6 +1445,7 @@ def render_sample(
             historical_clean=bool(historical_clean),
             historical_era=bool(historical_era),
             omit_cont_header_prob=omit_cont_header_prob,
+            omit_cont_time_prob=omit_cont_time_prob,
             sepia_mode=sepia_mode,
             verso_bleed=verso_bleed,
             dense_landscape=bool(dense_landscape),
@@ -1510,6 +1561,7 @@ def render_sample(
     effective_style = dict(resolved_style)
     if isinstance(post_style_meta, dict):
         effective_style.update(post_style_meta)
+    effective_style["hide_empty_staves"] = bool(eff_hide_empty)
     style_meta_out = _extract_style_metadata(effective_style, display_name)
     if isinstance(post_style_meta, dict):
         for k, v in post_style_meta.items():
@@ -1578,8 +1630,7 @@ def render_sample(
         meta["context_g5"] = raw_gt["context_g5"]
     if "m10_distractors" in raw_gt:
         meta["m10_distractors"] = list(raw_gt["m10_distractors"])
-    if raw_gt.get("hide_empty_staves"):
-        meta["hide_empty_staves"] = True
+    meta["hide_empty_staves"] = bool(eff_hide_empty)
     if "mrep_injected_measures" in raw_gt:
         meta["mrep_injected_measures"] = list(raw_gt["mrep_injected_measures"])
     meta["prose_boxes"] = _normalize_prose_boxes(raw_gt.get("prose_boxes", []))

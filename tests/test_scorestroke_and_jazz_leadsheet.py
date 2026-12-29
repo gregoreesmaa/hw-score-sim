@@ -290,7 +290,7 @@ def test_scorestroke_enriches_all_five_glyph_classes_when_present(tmp_path: Path
 
 def test_jazz_leadsheet_preset_properties_and_determinism() -> None:
     # Registry invariants preserved
-    assert len(styles.list_styles()) == 234
+    assert len(styles.list_styles()) == 239
     assert "jazz_leadsheet" in mp.MODERN_PRESET_NAMES
 
     base = mp.get_jazz_leadsheet_preset()
