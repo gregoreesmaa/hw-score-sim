@@ -293,6 +293,169 @@ def test_trainers_dry_run_cli_smoke(tmp_path: pathlib.Path) -> None:
     assert (rf_dir / "ribbonflow_s2r_ema.pt").is_file()
 
 
+def test_stroke_canvas_emits_ledger_and_staff_masks_and_locks_tips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hw_score_sim import stroke_engine as se
+
+    # 1. No-ledger canvas gracefully emits ledger_mask=None while still populating staff_thin_mask.
+    paper = np.full((64, 96, 3), [0.94, 0.91, 0.84], dtype=np.float32)
+    ink = np.array([0.20, 0.16, 0.12], dtype=np.float32)
+    style = {"wobble_px": 0.0, "tremor_px": 0.0, "staff_wobble_px": 0.0, "staff_tremor_px": 0.0, "ink_dropout": 0.0, "grain_strength": 0.0}
+
+    c_no_led = StrokeCanvas(
+        96, 64, bg_rgb=(0.94, 0.91, 0.84), rng=np.random.default_rng(1),
+        init_buf=paper.copy(), pre_composite_ink_field=True, track_micro_mask=True,
+    )
+    se.draw_staff_line(c_no_led, 10.0, 86.0, lambda x: np.full_like(x, 20.0, dtype=np.float64), ink, 1.2, style)
+    f_no_led = c_no_led.extract_pre_composite_ink_field(sp=15.0)
+    assert f_no_led["ledger_mask"] is None
+    assert f_no_led["staff_thin_mask"] is not None
+    assert int(np.sum(f_no_led["staff_thin_mask"])) > 0
+
+    # 2. Canvas with ledger stroke + staff line populates both masks and invokes compute_ledger_tip_lock_np.
+    sp = 15.0  # r = 3 px so unrestricted halo reaches 3 px past ledger tips
+    canvas = StrokeCanvas(
+        96, 64, bg_rgb=(0.94, 0.91, 0.84), rng=np.random.default_rng(2),
+        init_buf=paper.copy(), pre_composite_ink_field=True, track_micro_mask=True,
+    )
+    se.draw_staff_line(canvas, 8.0, 88.0, lambda x: np.full_like(x, 16.0, dtype=np.float64), ink, 1.2, style)
+    led_pts = np.array([[30.0, 42.0], [60.0, 42.0]], dtype=np.float64)
+    se.draw_calligraphic_polyline(canvas, led_pts, ink, 1.2, style, kind="ledger")
+
+    seen_calls: list[dict[str, object]] = []
+    orig_tip_lock = rd.compute_ledger_tip_lock_np
+
+    def _spy_tip_lock(fg_support: np.ndarray, ledger_mask: np.ndarray | None, radius: int) -> np.ndarray:
+        seen_calls.append({"has_ledger": ledger_mask is not None, "ledger_px": int(np.sum(ledger_mask)) if ledger_mask is not None else 0, "radius": int(radius)})
+        return orig_tip_lock(fg_support, ledger_mask, radius)
+
+    monkeypatch.setattr(rd, "compute_ledger_tip_lock_np", _spy_tip_lock)
+    seen_ctx: dict[str, object] = {}
+
+    def _adv_mod(d_0: np.ndarray, _micro: np.ndarray, ctx: rd.PreCompositeInkContext) -> np.ndarray:
+        seen_ctx["ledger_mask"] = ctx.ledger_mask
+        seen_ctx["staff_thin_mask"] = ctx.staff_thin_mask
+        # Try to flood the entire dilated ribbon (would extend ledger tips by 3 px without lock).
+        return np.where(ctx.ribbon_mask, np.maximum(d_0, np.float32(0.9)), np.float32(0.0))
+
+    diag = canvas.finalize_pre_composite(modulator=_adv_mod, sp=sp, seed=2, enforce_lock=True)
+    assert diag["active"] is True
+    assert diag["bg_spurious_blobs"] == 0
+    assert diag["erased_micro_components"] == 0
+    assert diag["ledger_pixels"] > 0
+    assert diag["staff_thin_pixels"] > 0
+    assert seen_ctx["ledger_mask"] is not None
+    assert seen_ctx["staff_thin_mask"] is not None
+    assert len(seen_calls) == 1
+    assert seen_calls[0]["has_ledger"] is True
+    assert int(seen_calls[0]["ledger_px"]) > 0
+    assert seen_calls[0]["radius"] == 3
+
+    # Verify post-composite optical density stays clean paper >= 2 px left/right of the ledger tips.
+    led_m = np.asarray(seen_ctx["ledger_mask"], dtype=bool)
+    led_ys, led_xs = np.nonzero(led_m)
+    min_x, max_x = int(led_xs.min()), int(led_xs.max())
+    y_lo, y_hi = int(led_ys.min()), int(led_ys.max()) + 1
+    assert np.allclose(canvas.buf[y_lo:y_hi, : max(0, min_x - 1)], paper[y_lo:y_hi, : max(0, min_x - 1)], atol=1e-3)
+    assert np.allclose(canvas.buf[y_lo:y_hi, min(96, max_x + 2) :], paper[y_lo:y_hi, min(96, max_x + 2) :], atol=1e-3)
+
+
+def test_fullpage_render_emits_ledger_and_staff_masks(tmp_path: pathlib.Path) -> None:
+    import hw_score_sim as hss
+    from hw_score_sim import ribbon_ductus as rd_mod
+
+    xml_path = tmp_path / "ledger_page.musicxml"
+    xml_path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list><score-part id="P1"><part-name>Violin</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+        <key><fifths>0</fifths></key>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      <note><pitch><step>C</step><octave>6</octave></pitch><duration>1</duration><type>quarter</type></note>
+      <note><pitch><step>E</step><octave>6</octave></pitch><duration>1</duration><type>quarter</type></note>
+      <note><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration><type>quarter</type></note>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>
+    </measure>
+  </part>
+</score-partwise>
+""",
+        encoding="utf-8",
+    )
+    captured: dict[str, object] = {}
+
+    def _inspect_hook(d_0: np.ndarray, _micro: np.ndarray, ctx: rd_mod.PreCompositeInkContext) -> np.ndarray:
+        captured["ledger_px"] = int(np.sum(ctx.ledger_mask)) if ctx.ledger_mask is not None else 0
+        captured["staff_px"] = int(np.sum(ctx.staff_thin_mask)) if ctx.staff_thin_mask is not None else 0
+        return d_0
+
+    hss.render_sample(
+        xml_path, "mozart_flowing_cursive", seed=42, page_w=900, page_h=600,
+        pre_composite_modulator=_inspect_hook,
+    )
+    assert int(captured["ledger_px"]) > 0
+    assert int(captured["staff_px"]) > 0
+
+
+def test_eval_ink_refiner_poc_ribbonflow_s2r_dry_run_cli(tmp_path: pathlib.Path) -> None:
+    env = os.environ.copy()
+    env["CUDA_VISIBLE_DEVICES"] = "-1"
+    env["TMP"] = "D:\\tmp"
+    env["TEMP"] = "D:\\tmp"
+    repo = pathlib.Path(__file__).resolve().parent.parent
+    out_json = tmp_path / "rf_eval.json"
+
+    res = subprocess.run(
+        [
+            sys.executable,
+            "scripts/eval_ink_refiner_poc.py",
+            "--mode",
+            "ribbonflow_s2r",
+            "--n-pages",
+            "2",
+            "--compare-procedural-ribbon-ductus",
+            "--retrain-ink-bearing-patch16-auc",
+            "--hf-upload-eval",
+            "dummy/repo:evals/dry_run.json",
+            "--out-json",
+            str(out_json),
+            "--dry-run",
+        ],
+        cwd=str(repo),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    payload = json.loads(res.stdout)
+    assert out_json.is_file()
+    assert payload["mode"] == "ribbonflow_s2r"
+    assert payload["dry_run"] is True
+    assert payload["n_pages"] == 2
+    assert payload["bg_spurious_blobs"] == 0
+    assert payload["erased_micro_components"] == 0
+    assert 0.0 <= payload["min_fg_pixel_recall"] <= 1.0
+    assert payload["uniomr_delta_ser"] is None
+    assert payload["uniomr_skipped"] is True
+    assert payload["uniomr_token_agreement"]["delta_ser"] is None
+    assert payload["uniomr_token_agreement"]["uniomr_skipped"] is True
+    assert payload["retrain_ink_bearing_patch16_auc"]["enabled"] is True
+    assert payload["hf_upload"]["skipped"] is True
+    assert payload["hf_upload"]["uploaded"] is False
+    cmp_proc = payload["procedural_ribbon_ductus_comparison"]
+    assert cmp_proc["bg_spurious_blobs"] == 0
+    assert cmp_proc["erased_micro_components"] == 0
+    assert 0.0 <= cmp_proc["min_fg_pixel_recall"] <= 1.0
+    assert "delta_vs_procedural" in cmp_proc
+
+
 def test_no_em_dash_in_ribbonflow_files() -> None:
     repo = pathlib.Path(__file__).resolve().parent.parent
     for rel in (

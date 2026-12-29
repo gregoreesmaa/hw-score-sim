@@ -948,15 +948,663 @@ def _load_center_crop_mask01(path: Path, crop_size: int) -> np.ndarray:
     return _center_crop_or_pad(_load_mask01(path), crop_size, pad_val=0.0)
 
 
+def _maybe_upload_eval_json(
+    hf_target: str,
+    out_json: str,
+    *,
+    dry_run: bool,
+) -> Dict[str, Any]:
+    """Optionally upload eval JSON to a Hugging Face dataset repo (graceful skip)."""
+    target = str(hf_target or "").strip()
+    if not target:
+        return {"requested": False, "uploaded": False, "skipped": True, "reason": "unset"}
+    if dry_run:
+        return {
+            "requested": True,
+            "target": target,
+            "uploaded": False,
+            "skipped": True,
+            "reason": "dry_run",
+        }
+    if not out_json or not Path(out_json).is_file():
+        return {
+            "requested": True,
+            "target": target,
+            "uploaded": False,
+            "skipped": True,
+            "reason": "no_out_json",
+        }
+    if ":" in target:
+        repo_id, path_in_repo = target.split(":", 1)
+    else:
+        repo_id, path_in_repo = target, f"evals/{Path(out_json).name}"
+    repo_id = repo_id.strip()
+    path_in_repo = path_in_repo.strip().lstrip("/") or f"evals/{Path(out_json).name}"
+    try:
+        from huggingface_hub import HfApi  # type: ignore[import-not-found]
+
+        api = HfApi()
+        api.upload_file(
+            path_or_fileobj=str(out_json),
+            path_in_repo=path_in_repo,
+            repo_id=repo_id,
+            repo_type="dataset",
+        )
+        return {
+            "requested": True,
+            "target": target,
+            "repo_id": repo_id,
+            "path_in_repo": path_in_repo,
+            "uploaded": True,
+            "skipped": False,
+        }
+    except Exception as exc:  # noqa: BLE001 - optional upload must degrade gracefully
+        return {
+            "requested": True,
+            "target": target,
+            "repo_id": repo_id,
+            "path_in_repo": path_in_repo,
+            "uploaded": False,
+            "skipped": True,
+            "reason": f"upload_failed: {exc}",
+        }
+
+
+def _build_dry_run_ribbonflow_page(
+    size: int,
+    sp: float,
+    seed: int,
+) -> dict[str, Any]:
+    """Render a deterministic StrokeCanvas page with staves, notes, micro dots, and ledgers."""
+    from hw_score_sim import ribbon_ductus as rd
+    from hw_score_sim.stroke_engine import StrokeCanvas, draw_calligraphic_polyline, draw_staff_line
+
+    h = max(128, int(size))
+    w = max(128, int(size))
+    rng = np.random.default_rng(int(seed))
+    paper_base = np.array(
+        [
+            float(rng.uniform(0.90, 0.96)),
+            float(rng.uniform(0.86, 0.93)),
+            float(rng.uniform(0.77, 0.86)),
+        ],
+        dtype=np.float32,
+    )
+    paper = np.broadcast_to(paper_base[None, None, :], (h, w, 3)).copy()
+    canvas = StrokeCanvas(
+        w,
+        h,
+        bg_rgb=paper_base,
+        rng=np.random.default_rng(int(seed) + 101),
+        init_buf=paper.copy(),
+        pre_composite_ink_field=True,
+        track_micro_mask=True,
+    )
+    ink = np.array([0.22, 0.17, 0.13], dtype=np.float32)
+    style_clean = {
+        "wobble_px": 0.18,
+        "tremor_px": 0.08,
+        "staff_wobble_px": 0.12,
+        "staff_tremor_px": 0.05,
+        "ink_dropout": 0.0,
+        "grain_strength": 0.04,
+        "ink_pooling": 0.10,
+        "ink_var": 0.02,
+        "stroke_opacity": 0.92,
+    }
+
+    y_top = float(max(24, h // 4))
+    x0 = float(max(12, w // 12))
+    x1 = float(w - max(12, w // 12))
+    for k in range(5):
+        yk = y_top + k * float(sp)
+        draw_staff_line(
+            canvas,
+            x0,
+            x1,
+            lambda x, y=yk: np.full_like(x, y, dtype=np.float64),
+            ink,
+            max(1.0, float(sp) * 0.095),
+            style_clean,
+        )
+
+    # Noteheads, stems, and a beam
+    n_notes = 4
+    xs_notes = np.linspace(x0 + 2.2 * sp, x1 - 2.2 * sp, n_notes)
+    stem_tops: list[tuple[float, float]] = []
+    for idx, nx in enumerate(xs_notes):
+        ny = y_top + float(rng.uniform(0.8, 3.2)) * float(sp)
+        rx = max(2.5, 0.48 * float(sp))
+        ry = max(2.0, 0.36 * float(sp))
+        # Filled notehead patch
+        bx0 = max(0, int(nx - rx - 1))
+        bx1 = min(w, int(nx + rx + 2))
+        by0 = max(0, int(ny - ry - 1))
+        by1 = min(h, int(ny + ry + 2))
+        yy, xx = np.ogrid[by0:by1, bx0:bx1]
+        nh = (((xx - nx) / rx) ** 2 + ((yy - ny) / ry) ** 2 <= 1.0).astype(np.float32) * np.float32(0.95)
+        canvas.composite_patch(bx0, by0, bx1, by1, nh, ink)
+        sx = nx + rx * 0.85
+        sy_top = max(8.0, ny - 2.4 * float(sp))
+        stem_tops.append((sx, sy_top))
+        stem_pts = np.array([[sx, ny], [sx, sy_top]], dtype=np.float64)
+        draw_calligraphic_polyline(canvas, stem_pts, ink, max(1.1, 0.11 * float(sp)), style_clean, kind="stem")
+        # Staccato micro dot below each note
+        with canvas.micro_component_scope():
+            dy = min(h - 6, round(y_top + 4.9 * sp + (idx % 2) * 3))
+            dx = max(4, min(w - 6, round(nx)))
+            canvas.composite_patch(dx, dy, dx + 2, dy + 2, np.ones((2, 2), dtype=np.float32), ink)
+
+    # Beam connecting first two stems
+    beam_pts = np.array([stem_tops[0], stem_tops[1]], dtype=np.float64)
+    draw_calligraphic_polyline(canvas, beam_pts, ink, max(2.2, 0.30 * float(sp)), style_clean, kind="beam")
+
+    # Explicit horizontal ledger strokes below and above staff
+    for lx_c, ly_off in ((xs_notes[0], -1.0 * sp), (xs_notes[-1], 5.0 * sp)):
+        ly = float(np.clip(y_top + ly_off, 8.0, float(h - 8)))
+        l_pts = np.array([[lx_c - 0.9 * sp, ly], [lx_c + 0.9 * sp, ly]], dtype=np.float64)
+        draw_calligraphic_polyline(
+            canvas, l_pts, ink, max(1.0, 0.095 * float(sp)), style_clean, kind="ledger"
+        )
+
+    # Second staff lower on canvas so patch16 finds plenty of ink-bearing and background patches
+    y_bot = float(min(h - 4.5 * sp - 12.0, y_top + 7.2 * sp))
+    if y_bot > y_top + 5.6 * sp:
+        for k in range(5):
+            yk = y_bot + k * float(sp)
+            draw_staff_line(
+                canvas,
+                x0,
+                x1,
+                lambda x, y=yk: np.full_like(x, y, dtype=np.float64),
+                ink,
+                max(1.0, float(sp) * 0.095),
+                style_clean,
+            )
+
+    field = canvas.extract_pre_composite_ink_field(sp=float(sp))
+    d_0 = field["D_0"]
+    spec_prof = field["spectral_profile"]
+    raw_rgb = rd.recomposite_beer_lambert(paper, d_0, spec_prof)
+
+    # Build a distinct textured reference crop (simulated archival grain/warmth, non-identical)
+    real_rng = np.random.default_rng(int(seed) + 777)
+    real_paper = paper.copy()
+    real_paper += real_rng.normal(0.0, 0.018, size=real_paper.shape).astype(np.float32)
+    real_paper = np.clip(real_paper - np.array([0.01, 0.02, 0.04], dtype=np.float32), 0.05, 1.0)
+    d_real = np.clip(
+        d_0 * real_rng.uniform(0.78, 1.22, size=d_0.shape).astype(np.float32),
+        0.0,
+        4.0,
+    )
+    real_rgb = rd.recomposite_beer_lambert(real_paper, d_real, spec_prof)
+
+    return {
+        "raw_rgb": raw_rgb,
+        "real_rgb": real_rgb,
+        "paper_rgb": paper,
+        "d_0": d_0,
+        "spectral_profile": spec_prof,
+        "micro_mask": field["micro_mask"],
+        "ribbon_mask": field["ribbon_mask"],
+        "ribbon_radius_px": int(field["ribbon_radius_px"]),
+        "ledger_mask": field["ledger_mask"],
+        "staff_thin_mask": field["staff_thin_mask"],
+        "stroke_mask": np.clip(d_0 / np.float32(0.60), 0.0, 1.0).astype(np.float32),
+        "style": {"era": "19c", "ribbon_ductus_strength": 1.0},
+    }
+
+
+def _load_front_ink_separator(ckpt_path: str, device: torch.device) -> Any:
+    from hw_score_sim import ribbonflow_s2r as rf
+
+    payload = torch.load(str(ckpt_path), map_location=device, weights_only=False)
+    sep = rf.FrontInkSeparator(**payload.get("model_config", {})).to(device).eval()
+    sep.load_state_dict(payload.get("ema_state_dict") or payload["model_state_dict"], strict=True)
+    return sep
+
+
+def _separate_rgb_for_ribbonflow(
+    raw_rgb: np.ndarray,
+    *,
+    sp: float,
+    separator: Any | None,
+    device: torch.device,
+    era_str: str = "19c",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    from hw_score_sim import ribbon_ductus as rd
+    from hw_score_sim import ribbonflow_s2r as rf
+
+    sep_bl = rd.separate_beer_lambert_manuscript(raw_rgb, sp=float(sp))
+    paper_rgb = sep_bl["paper_rgb"]
+    spec_prof = sep_bl["spectral_profile"]
+    if separator is None:
+        return paper_rgb, sep_bl["D_ink"], spec_prof
+    era_i = rf.resolve_era_idx(era_str)
+    with torch.inference_mode():
+        pt = torch.from_numpy(raw_rgb.transpose(2, 0, 1)).unsqueeze(0).to(device=device, dtype=torch.float32)
+        et = torch.tensor([era_i], device=device, dtype=torch.long)
+        out = separator(pt, et)
+        d_front = out["d_front_ink"][0, 0].detach().cpu().numpy().astype(np.float32)
+        paper_pred = out["paper_rgb"][0].detach().cpu().numpy().transpose(1, 2, 0).astype(np.float32)
+    return np.clip(paper_pred, 0.0, 1.0), np.maximum(d_front, 0.0), spec_prof
+
+
+def _run_ribbonflow_s2r_eval(args: argparse.Namespace, device: torch.device) -> dict[str, Any]:
+    """Evaluate EXP-ITER49-06 RibbonFlow-S2R Phase 1c on real or --dry-run synthetic pages."""
+    from hw_score_sim import ribbon_ductus as rd
+    from hw_score_sim import ribbonflow_s2r as rf
+
+    eff_n = (
+        int(args.n_pages)
+        if args.n_pages is not None
+        else (2 if args.dry_run else int(args.n_samples))
+    )
+    if eff_n <= 0:
+        raise ValueError(f"--n-pages / --n-samples must be > 0, got {eff_n}")
+
+    sp_val = float(args.sp)
+    ribbon_strength = float(np.clip(args.ribbon_strength, 0.0, 1.0))
+    rf_ckpt = str(args.ribbonflow_ckpt or args.ckpt)
+    eff_uniomr_ckpt = str(args.frozen_uniomr_ckpt or args.uniomr_ckpt)
+    eff_halo_radius = (
+        int(args.halo_radius)
+        if args.halo_radius is not None
+        else max(1, rd.compute_ribbon_radius_px(sp_val))
+    )
+    use_real_dirs = bool(args.sim_dir and args.real_dir)
+
+    if not args.dry_run:
+        if not use_real_dirs:
+            raise ValueError("Provide --sim-dir and --real-dir for --mode ribbonflow_s2r (or use --dry-run).")
+        if not rf_ckpt:
+            raise ValueError("Provide --ribbonflow-ckpt for --mode ribbonflow_s2r (or use --dry-run).")
+
+    random_init = False
+    if rf_ckpt:
+        rf_mod = rf.RibbonFlowPreCompositeModulator.from_checkpoint(
+            rf_ckpt,
+            device=str(device),
+            ot_steps=int(args.ot_steps),
+        )
+    else:
+        torch.manual_seed(int(args.seed))
+        rf_net = rf.RibbonFlowS2RNet()
+        rf_mod = rf.RibbonFlowPreCompositeModulator(
+            rf_net,
+            ot_steps=int(args.ot_steps),
+            device="cpu",
+        )
+        random_init = True
+
+    separator = (
+        _load_front_ink_separator(args.separator_ckpt, device)
+        if args.separator_ckpt
+        else None
+    )
+
+    pages: list[dict[str, Any]] = []
+    sim_records: list[dict[str, Any]] = []
+    if use_real_dirs:
+        sim_records = _collect_image_records(args.sim_dir, eff_n, seed=args.seed)
+        real_records = _collect_image_records(
+            args.real_dir, eff_n, eras=(args.real_era or None), seed=args.seed
+        )
+        if not sim_records or not real_records:
+            raise ValueError(
+                f"Need non-empty sim ({len(sim_records)}) and real ({len(real_records)}) image sets."
+            )
+        n = min(len(sim_records), len(real_records))
+        sim_records = sim_records[:n]
+        real_records = real_records[:n]
+        for i in range(n):
+            raw_crop = _load_center_crop_rgb01(sim_records[i]["image_path"], args.crop_size)
+            real_crop = _load_center_crop_rgb01(real_records[i]["image_path"], args.crop_size)
+            era_str = str((sim_records[i].get("row") or {}).get("era") or "19c")
+            paper_rgb, d_0, spec_prof = _separate_rgb_for_ribbonflow(
+                raw_crop, sp=sp_val, separator=separator, device=device, era_str=era_str
+            )
+            mp = sim_records[i]["mask_path"]
+            explicit_micro = (
+                _load_center_crop_mask01(mp, args.crop_size) > 0.25 if mp is not None else None
+            )
+            eff_micro = rd.detect_micro_components_np(d_0, sp_val, explicit_micro)
+            r = rd.compute_ribbon_radius_px(sp_val)
+            omega = rd.binary_dilate_disk_np(d_0 > 1e-4, r)
+            stroke_mask = (
+                _load_center_crop_mask01(mp, args.crop_size)
+                if mp is not None
+                else np.clip(d_0 / np.float32(0.60), 0.0, 1.0).astype(np.float32)
+            )
+            pages.append(
+                {
+                    "raw_rgb": raw_crop,
+                    "real_rgb": real_crop,
+                    "paper_rgb": paper_rgb,
+                    "d_0": d_0,
+                    "spectral_profile": spec_prof,
+                    "micro_mask": eff_micro,
+                    "ribbon_mask": omega,
+                    "ribbon_radius_px": int(r),
+                    "ledger_mask": None,
+                    "staff_thin_mask": None,
+                    "stroke_mask": stroke_mask,
+                    "style": {"era": era_str, "ribbon_ductus_strength": ribbon_strength},
+                }
+            )
+    else:
+        synth_size = min(int(args.crop_size), 256)
+        for i in range(eff_n):
+            pages.append(_build_dry_run_ribbonflow_page(synth_size, sp_val, int(args.seed) + i))
+        n = len(pages)
+
+    raw_sim_crops: list[np.ndarray] = []
+    real_crops: list[np.ndarray] = []
+    refined_rf_crops: list[np.ndarray] = []
+    rf_audits: list[dict[str, Any]] = []
+    proc_crops: list[np.ndarray] = []
+    proc_audits: list[dict[str, Any]] = []
+
+    cfg_proc = rd.RibbonDuctusConfig(strength=ribbon_strength)
+    for i, pg in enumerate(pages):
+        d_0 = pg["d_0"]
+        eff_micro = pg["micro_mask"]
+        ctx = rd.PreCompositeInkContext(
+            sp=sp_val,
+            seed=int(args.seed) + i,
+            style=pg["style"],
+            paper_rgb=pg["paper_rgb"],
+            spectral_profile=pg["spectral_profile"],
+            ribbon_radius_px=int(pg["ribbon_radius_px"]),
+            micro_mask=eff_micro,
+            ribbon_mask=pg["ribbon_mask"],
+            strength=ribbon_strength,
+            ledger_mask=pg["ledger_mask"],
+            staff_thin_mask=pg["staff_thin_mask"],
+        )
+        d_rf = rf_mod(d_0, eff_micro, ctx)
+        rgb_rf = rd.recomposite_beer_lambert(pg["paper_rgb"], d_rf, pg["spectral_profile"])
+        audit_rf = audit_zero_drift_geometry(
+            pg["stroke_mask"],
+            rgb_rf,
+            halo_radius=eff_halo_radius,
+            fg_threshold=float(args.fg_threshold),
+            min_fg_recall=float(args.min_fg_recall),
+        )
+        audit_rf["ledger_pixels"] = int(np.sum(pg["ledger_mask"])) if pg["ledger_mask"] is not None else 0
+        audit_rf["staff_thin_pixels"] = (
+            int(np.sum(pg["staff_thin_mask"])) if pg["staff_thin_mask"] is not None else 0
+        )
+        audit_rf["modulator_bg_spurious_blobs"] = int(rf_mod.last_diagnostics.get("bg_spurious_blobs", 0))
+        audit_rf["modulator_erased_micro_components"] = int(
+            rf_mod.last_diagnostics.get("erased_micro_components", 0)
+        )
+        raw_sim_crops.append(pg["raw_rgb"])
+        real_crops.append(pg["real_rgb"])
+        refined_rf_crops.append(rgb_rf)
+        rf_audits.append(audit_rf)
+
+        if args.compare_procedural_ribbon_ductus:
+            d_proc, diag_proc = rd.apply_ribbon_ductus_modulator(
+                d_0, eff_micro, ctx, cfg_proc, return_diagnostics=True
+            )
+            rgb_proc = rd.recomposite_beer_lambert(pg["paper_rgb"], d_proc, pg["spectral_profile"])
+            audit_proc = audit_zero_drift_geometry(
+                pg["stroke_mask"],
+                rgb_proc,
+                halo_radius=eff_halo_radius,
+                fg_threshold=float(args.fg_threshold),
+                min_fg_recall=float(args.min_fg_recall),
+            )
+            audit_proc["modulator_bg_spurious_blobs"] = int(diag_proc.get("bg_spurious_blobs", 0))
+            audit_proc["modulator_erased_micro_components"] = int(
+                diag_proc.get("erased_micro_components", 0)
+            )
+            proc_crops.append(rgb_proc)
+            proc_audits.append(audit_proc)
+
+    total_erased_micro = sum(a["erased_micro_components"] for a in rf_audits)
+    total_erased_comp = sum(a["erased_components"] for a in rf_audits)
+    total_spurious_blobs = sum(a["bg_spurious_blobs"] for a in rf_audits)
+    min_fg_recall = min(a["fg_pixel_recall"] for a in rf_audits)
+    zero_drift_passed = all(a["passed"] for a in rf_audits)
+
+    patch16_report = compute_patch16_antifingerprint_auc(
+        real_crops=real_crops,
+        raw_sim_crops=raw_sim_crops,
+        refined_sim_crops=refined_rf_crops,
+        seed=args.seed,
+    )
+
+    if eff_uniomr_ckpt:
+        if use_real_dirs:
+            def _iter_raw_full() -> Iterable[np.ndarray]:
+                for rec in sim_records:
+                    yield _load_full_rgb01(rec["image_path"])
+
+            def _iter_refined_full() -> Iterable[np.ndarray]:
+                for i, rec in enumerate(sim_records):
+                    raw_full = _load_full_rgb01(rec["image_path"])
+                    era_str = str((rec.get("row") or {}).get("era") or "19c")
+                    paper_rgb, d_0, spec_prof = _separate_rgb_for_ribbonflow(
+                        raw_full, sp=sp_val, separator=separator, device=device, era_str=era_str
+                    )
+                    mp = rec["mask_path"]
+                    exp_micro = _load_mask01(mp) > 0.25 if mp is not None else None
+                    eff_micro = rd.detect_micro_components_np(d_0, sp_val, exp_micro)
+                    r = rd.compute_ribbon_radius_px(sp_val)
+                    omega = rd.binary_dilate_disk_np(d_0 > 1e-4, r)
+                    ctx = rd.PreCompositeInkContext(
+                        sp=sp_val,
+                        seed=int(args.seed) + i,
+                        style={"era": era_str, "ribbon_ductus_strength": ribbon_strength},
+                        paper_rgb=paper_rgb,
+                        spectral_profile=spec_prof,
+                        ribbon_radius_px=int(r),
+                        micro_mask=eff_micro,
+                        ribbon_mask=omega,
+                        strength=ribbon_strength,
+                    )
+                    d_rf = rf_mod(d_0, eff_micro, ctx)
+                    yield rd.recomposite_beer_lambert(paper_rgb, d_rf, spec_prof)
+
+            uniomr_report = evaluate_uniomr_token_agreement(
+                raw_images=_iter_raw_full(),
+                refined_images=_iter_refined_full(),
+                uniomr_ckpt=eff_uniomr_ckpt,
+                max_delta_ser=args.max_delta_ser,
+                device=str(device),
+            )
+        else:
+            uniomr_report = evaluate_uniomr_token_agreement(
+                raw_images=raw_sim_crops,
+                refined_images=refined_rf_crops,
+                uniomr_ckpt=eff_uniomr_ckpt,
+                max_delta_ser=args.max_delta_ser,
+                device=str(device),
+            )
+        uniomr_report["uniomr_delta_ser"] = uniomr_report.get("delta_ser")
+        uniomr_report["uniomr_skipped"] = False
+    else:
+        uniomr_report = {
+            "enabled": False,
+            "passed": True,
+            "delta_ser": None,
+            "uniomr_delta_ser": None,
+            "uniomr_skipped": True,
+        }
+
+    zero_drift_gate: dict[str, Any] = {
+        "passed": bool(zero_drift_passed),
+        "halo_radius": int(eff_halo_radius),
+        "min_fg_recall_thresh": float(args.min_fg_recall),
+        "fg_threshold": float(args.fg_threshold),
+        "min_fg_pixel_recall": round(float(min_fg_recall), 6),
+        "total_erased_components": int(total_erased_comp),
+        "total_erased_micro_components": int(total_erased_micro),
+        "total_bg_spurious_blobs": int(total_spurious_blobs),
+        "per_sample": rf_audits,
+    }
+
+    report: dict[str, Any] = {
+        "mode": "ribbonflow_s2r",
+        "dry_run": bool(args.dry_run),
+        "random_init_weights": bool(random_init),
+        "synthetic_dry_run_pages": bool(not use_real_dirs),
+        "ckpt": rf_ckpt if rf_ckpt else None,
+        "separator_ckpt": str(args.separator_ckpt) if args.separator_ckpt else None,
+        "ot_steps": int(args.ot_steps),
+        "n_samples": int(n),
+        "n_pages": int(n),
+        "bg_spurious_blobs": int(total_spurious_blobs),
+        "erased_micro_components": int(total_erased_micro),
+        "min_fg_pixel_recall": round(float(min_fg_recall), 6),
+        "uniomr_delta_ser": uniomr_report["delta_ser"],
+        "uniomr_skipped": bool(uniomr_report["uniomr_skipped"]),
+        "zero_drift_gate": zero_drift_gate,
+        "patch16_antifingerprint": patch16_report,
+        "uniomr_token_agreement": uniomr_report,
+        "overall_passed": bool(zero_drift_passed and uniomr_report["passed"]),
+    }
+
+    if args.retrain_ink_bearing_patch16_auc:
+        ink_sub = patch16_report["ink_bearing"]
+        report["retrain_ink_bearing_patch16_auc"] = {
+            "enabled": True,
+            "n_patches_per_domain": int(ink_sub["n_patches_per_domain"]),
+            "insufficient_patches": bool(ink_sub["insufficient_patches"]),
+            "auc_before": ink_sub["auc_before"],
+            "auc_after_frozen": ink_sub["auc_after_frozen"],
+            "auc_after_retrained": ink_sub["auc_after_retrained"],
+            "auc_delta_retrained": ink_sub["auc_delta_retrained"],
+        }
+
+    if args.compare_procedural_ribbon_ductus:
+        proc_erased_micro = sum(a["erased_micro_components"] for a in proc_audits)
+        proc_erased_comp = sum(a["erased_components"] for a in proc_audits)
+        proc_spurious_blobs = sum(a["bg_spurious_blobs"] for a in proc_audits)
+        proc_min_fg_recall = min(a["fg_pixel_recall"] for a in proc_audits)
+        proc_passed = all(a["passed"] for a in proc_audits)
+        proc_patch16 = compute_patch16_antifingerprint_auc(
+            real_crops=real_crops,
+            raw_sim_crops=raw_sim_crops,
+            refined_sim_crops=proc_crops,
+            seed=args.seed,
+        )
+        rf_ink_auc = float(patch16_report["ink_bearing"]["auc_after_retrained"])
+        proc_ink_auc = float(proc_patch16["ink_bearing"]["auc_after_retrained"])
+        report["procedural_ribbon_ductus_comparison"] = {
+            "bg_spurious_blobs": int(proc_spurious_blobs),
+            "erased_micro_components": int(proc_erased_micro),
+            "min_fg_pixel_recall": round(float(proc_min_fg_recall), 6),
+            "zero_drift_gate": {
+                "passed": bool(proc_passed),
+                "min_fg_pixel_recall": round(float(proc_min_fg_recall), 6),
+                "total_erased_components": int(proc_erased_comp),
+                "total_erased_micro_components": int(proc_erased_micro),
+                "total_bg_spurious_blobs": int(proc_spurious_blobs),
+                "per_sample": proc_audits,
+            },
+            "patch16_antifingerprint": proc_patch16,
+            "delta_vs_procedural": {
+                "auc_retrained_diff": round(
+                    float(patch16_report["auc_after_retrained"])
+                    - float(proc_patch16["auc_after_retrained"]),
+                    4,
+                ),
+                "ink_bearing_auc_retrained_diff": round(rf_ink_auc - proc_ink_auc, 4),
+                "min_fg_pixel_recall_diff": round(float(min_fg_recall - proc_min_fg_recall), 6),
+                "bg_spurious_blobs_diff": int(total_spurious_blobs - proc_spurious_blobs),
+                "erased_micro_components_diff": int(total_erased_micro - proc_erased_micro),
+            },
+        }
+
+    if args.out_json:
+        out_p = Path(args.out_json)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    report["hf_upload"] = _maybe_upload_eval_json(
+        args.hf_upload_eval,
+        args.out_json,
+        dry_run=bool(args.dry_run),
+    )
+    if args.out_json:
+        Path(args.out_json).write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    return report
+
+
 def build_argparser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Zero-Drift & Anti-Fingerprint Proof Gate for EpeInkRefiner / CUT-RISM")
-    p.add_argument("--ckpt", type=str, required=False, default="", help="Path to trained EpeInkRefiner checkpoint (.pt)")
-    p.add_argument("--cut-ckpt", type=str, required=False, default="", help="Path to trained CUT-RISM generator checkpoint (.pt)")
-    p.add_argument("--sim-dir", type=str, required=True, help="Directory or JSONL manifest of raw hw-score-sim images")
-    p.add_argument("--real-dir", type=str, required=True, help="Directory or JSONL manifest of held-out real HW images")
-    p.add_argument("--real-era", type=str, default="", help="Optional comma-separated era filter for --real-dir manifest (e.g. '<=18c,19c')")
+    p = argparse.ArgumentParser(
+        description="Zero-Drift & Anti-Fingerprint Proof Gate for EpeInkRefiner / CUT-RISM / RibbonFlow-S2R"
+    )
+    p.add_argument(
+        "--mode",
+        type=str,
+        choices=["auto", "epe_ink_refiner", "cut_rism", "ribbonflow_s2r"],
+        default="auto",
+        help="Evaluation mode (auto detects --ckpt vs --cut-ckpt vs --ribbonflow-ckpt)",
+    )
+    p.add_argument(
+        "--ckpt",
+        type=str,
+        required=False,
+        default="",
+        help="Path to trained EpeInkRefiner (or RibbonFlow) checkpoint (.pt)",
+    )
+    p.add_argument(
+        "--cut-ckpt",
+        type=str,
+        required=False,
+        default="",
+        help="Path to trained CUT-RISM generator checkpoint (.pt)",
+    )
+    p.add_argument(
+        "--ribbonflow-ckpt",
+        type=str,
+        required=False,
+        default="",
+        help="Path to trained RibbonFlow-S2R EMA checkpoint (.pt)",
+    )
+    p.add_argument(
+        "--separator-ckpt",
+        type=str,
+        required=False,
+        default="",
+        help="Optional FrontInkSeparator checkpoint (.pt) for ribbonflow_s2r",
+    )
+    p.add_argument("--ot-steps", type=int, default=4, help="Euler OT integration steps for ribbonflow_s2r")
+    p.add_argument("--sp", type=float, default=12.0, help="Estimated staff space in px for ribbonflow_s2r")
+    p.add_argument(
+        "--ribbon-strength",
+        type=float,
+        default=1.0,
+        help="Ribbon modulation strength in [0, 1] for ribbonflow_s2r",
+    )
+    p.add_argument(
+        "--sim-dir",
+        type=str,
+        required=False,
+        default="",
+        help="Directory or JSONL manifest of raw hw-score-sim images",
+    )
+    p.add_argument(
+        "--real-dir",
+        type=str,
+        required=False,
+        default="",
+        help="Directory or JSONL manifest of held-out real HW images",
+    )
+    p.add_argument(
+        "--real-era",
+        type=str,
+        default="",
+        help="Optional comma-separated era filter for --real-dir manifest (e.g. '<=18c,19c')",
+    )
     p.add_argument("--out-json", type=str, default="", help="Optional path to write JSON evaluation report")
     p.add_argument("--n-samples", type=int, default=16)
+    p.add_argument("--n-pages", type=int, default=None, help="Alias/override for --n-samples")
     p.add_argument("--crop-size", type=int, default=512)
     p.add_argument(
         "--halo-radius",
@@ -977,24 +1625,81 @@ def build_argparser() -> argparse.ArgumentParser:
         help="Soft foreground mask threshold in [0, 1] preserving anti-aliased hairlines (default: 0.25)",
     )
     p.add_argument("--device", type=str, choices=["auto", "cuda", "cpu"], default="auto")
-    p.add_argument("--uniomr-ckpt", type=str, default="", help="Optional frozen UniOMR ckpt for full-page ΔSER <= 2% gate")
+    p.add_argument(
+        "--uniomr-ckpt",
+        type=str,
+        default="",
+        help="Optional frozen UniOMR ckpt for full-page delta-SER <= 2% gate",
+    )
+    p.add_argument("--frozen-uniomr-ckpt", type=str, default="", help="Alias/override for --uniomr-ckpt")
+    p.add_argument(
+        "--compare-procedural-ribbon-ductus",
+        action="store_true",
+        help="Compare side-by-side vs procedural ribbon_ductus on the same pages",
+    )
+    p.add_argument(
+        "--retrain-ink-bearing-patch16-auc",
+        action="store_true",
+        help="Explicitly report retrained ink_bearing patch16 ROC-AUC",
+    )
+    p.add_argument(
+        "--hf-upload-eval",
+        type=str,
+        default="",
+        help="Optional HF dataset target repo[:path_in_repo] (gracefully skipped when unset or --dry-run)",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Fast CPU smoke test (defaults to n=2; zero fake UniOMR metrics)",
+    )
     p.add_argument("--max-delta-ser", type=float, default=0.02)
-    p.add_argument("--max-side", type=int, default=2480, help="Max side for full-page translation before tiled blending")
+    p.add_argument(
+        "--max-side",
+        type=int,
+        default=2480,
+        help="Max side for full-page translation before tiled blending",
+    )
     p.add_argument("--seed", type=int, default=42)
     return p
 
 
 def run_eval(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     args = build_argparser().parse_args(argv)
-    if bool(args.ckpt) == bool(args.cut_ckpt):
-        raise ValueError("Provide exactly one of --ckpt (EpeInkRefiner) or --cut-ckpt (CUT-RISM).")
+    mode = str(args.mode)
+    if mode == "auto":
+        if args.ribbonflow_ckpt and not args.ckpt and not args.cut_ckpt:
+            mode = "ribbonflow_s2r"
+        elif bool(args.ckpt) == bool(args.cut_ckpt):
+            raise ValueError("Provide exactly one of --ckpt (EpeInkRefiner) or --cut-ckpt (CUT-RISM).")
+        else:
+            mode = "cut_rism" if args.cut_ckpt else "epe_ink_refiner"
 
     if args.device == "auto":
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     else:
         device = torch.device(args.device)
 
-    use_cut = bool(args.cut_ckpt)
+    if mode == "ribbonflow_s2r":
+        return _run_ribbonflow_s2r_eval(args, device)
+
+    if mode == "epe_ink_refiner" and not args.ckpt:
+        raise ValueError("Provide --ckpt for --mode epe_ink_refiner.")
+    if mode == "cut_rism" and not args.cut_ckpt:
+        raise ValueError("Provide --cut-ckpt for --mode cut_rism.")
+    if args.ckpt and args.cut_ckpt:
+        raise ValueError("Provide exactly one of --ckpt (EpeInkRefiner) or --cut-ckpt (CUT-RISM).")
+    if not args.sim_dir or not args.real_dir:
+        raise ValueError("Provide both --sim-dir and --real-dir.")
+
+    eff_n = (
+        int(args.n_pages)
+        if args.n_pages is not None
+        else (2 if args.dry_run else int(args.n_samples))
+    )
+    eff_uniomr_ckpt = str(args.frozen_uniomr_ckpt or args.uniomr_ckpt)
+
+    use_cut = mode == "cut_rism"
     epe_model: Optional[EpeInkRefiner] = None
     epe_cfg: Optional[EpeInkRefinerConfig] = None
     cut_gen: Any = None
@@ -1017,9 +1722,9 @@ def run_eval(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         eff_halo_radius = int(args.halo_radius) if args.halo_radius is not None else int(epe_cfg.halo_radius)
         bg_kernel = 31
 
-    sim_records = _collect_image_records(args.sim_dir, args.n_samples, seed=args.seed)
+    sim_records = _collect_image_records(args.sim_dir, eff_n, seed=args.seed)
     real_records = _collect_image_records(
-        args.real_dir, args.n_samples, eras=(args.real_era or None), seed=args.seed
+        args.real_dir, eff_n, eras=(args.real_era or None), seed=args.seed
     )
     if not sim_records or not real_records:
         raise ValueError(f"Need non-empty sim ({len(sim_records)}) and real ({len(real_records)}) image sets.")
@@ -1087,7 +1792,7 @@ def run_eval(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         seed=args.seed,
     )
 
-    if args.uniomr_ckpt:
+    if eff_uniomr_ckpt:
         def _iter_raw_full() -> Iterable[np.ndarray]:
             for r in sim_records:
                 yield _load_full_rgb01(r["image_path"])
@@ -1121,14 +1826,14 @@ def run_eval(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         uniomr_report = evaluate_uniomr_token_agreement(
             raw_images=_iter_raw_full(),
             refined_images=_iter_refined_full(),
-            uniomr_ckpt=args.uniomr_ckpt,
+            uniomr_ckpt=eff_uniomr_ckpt,
             max_delta_ser=args.max_delta_ser,
             device=str(device),
         )
     else:
         uniomr_report = {"enabled": False, "passed": True, "delta_ser": None}
 
-    zero_drift_gate: Dict[str, Any] = {
+    zero_drift_gate: dict[str, Any] = {
         "passed": bool(zero_drift_passed),
         "halo_radius": int(eff_halo_radius),
         "min_fg_recall_thresh": float(args.min_fg_recall),
@@ -1153,10 +1858,31 @@ def run_eval(argv: Optional[Sequence[str]] = None) -> Dict[str, Any]:
         "overall_passed": bool(zero_drift_passed and uniomr_report["passed"]),
     }
 
+    if args.retrain_ink_bearing_patch16_auc:
+        ink_sub = patch16_report["ink_bearing"]
+        report["retrain_ink_bearing_patch16_auc"] = {
+            "enabled": True,
+            "n_patches_per_domain": int(ink_sub["n_patches_per_domain"]),
+            "insufficient_patches": bool(ink_sub["insufficient_patches"]),
+            "auc_before": ink_sub["auc_before"],
+            "auc_after_frozen": ink_sub["auc_after_frozen"],
+            "auc_after_retrained": ink_sub["auc_after_retrained"],
+            "auc_delta_retrained": ink_sub["auc_delta_retrained"],
+        }
+
     if args.out_json:
         out_p = Path(args.out_json)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    if args.hf_upload_eval:
+        report["hf_upload"] = _maybe_upload_eval_json(
+            args.hf_upload_eval,
+            args.out_json,
+            dry_run=bool(args.dry_run),
+        )
+        if args.out_json:
+            Path(args.out_json).write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     return report
 

@@ -279,6 +279,18 @@ class StrokeCanvas:
             else None
         )
         self._micro_tag_depth: int = 0
+        self.ledger_mask: Optional[np.ndarray] = (
+            np.zeros((self.height, self.width), dtype=bool)
+            if (pre_composite_ink_field or track_micro_mask)
+            else None
+        )
+        self._ledger_tag_depth: int = 0
+        self.staff_thin_mask: Optional[np.ndarray] = (
+            np.zeros((self.height, self.width), dtype=bool)
+            if (pre_composite_ink_field or track_micro_mask)
+            else None
+        )
+        self._staff_thin_tag_depth: int = 0
         self._tooth_tile: Optional[np.ndarray] = None
         self._tooth_full: Optional[np.ndarray] = None
         self._pool_tile: Optional[np.ndarray] = None
@@ -407,13 +419,31 @@ class StrokeCanvas:
         finally:
             self._micro_tag_depth -= 1
 
+    @contextmanager
+    def ledger_scope(self) -> Iterator[None]:
+        """Mark ink deposited within this scope into ``self.ledger_mask``."""
+        self._ledger_tag_depth += 1
+        try:
+            yield
+        finally:
+            self._ledger_tag_depth -= 1
+
+    @contextmanager
+    def staff_thin_scope(self) -> Iterator[None]:
+        """Mark ink deposited within this scope into ``self.staff_thin_mask``."""
+        self._staff_thin_tag_depth += 1
+        try:
+            yield
+        finally:
+            self._staff_thin_tag_depth -= 1
+
     def extract_pre_composite_ink_field(
         self,
         *,
         sp: float = 12.0,
         d_support_eps: float = 1e-4,
-    ) -> Dict[str, np.ndarray]:
-        """Extract separated ``(D_0, D_rgb, spectral_profile, micro_mask, ribbon_mask)``."""
+    ) -> Dict[str, Any]:
+        """Extract separated ``(D_0, D_rgb, spectral_profile, micro_mask, ribbon_mask, ledger_mask, staff_thin_mask)``."""
         from . import ribbon_ductus as rd
 
         t_rgb = np.clip(self.buf, np.float32(1e-4), np.float32(1.0))
@@ -428,6 +458,16 @@ class StrokeCanvas:
         eff_micro = rd.detect_micro_components_np(
             d_0, sp, self.micro_mask, d_support_eps=d_support_eps
         )
+        eff_ledger: Optional[np.ndarray] = None
+        if self.ledger_mask is not None:
+            led_fg = self.ledger_mask & fg
+            if np.any(led_fg):
+                eff_ledger = led_fg
+        eff_staff_thin: Optional[np.ndarray] = None
+        if self.staff_thin_mask is not None:
+            st_fg = self.staff_thin_mask & fg
+            if np.any(st_fg):
+                eff_staff_thin = st_fg
         return {
             "D_0": d_0.astype(np.float32),
             "D_rgb": d_rgb.astype(np.float32),
@@ -435,6 +475,8 @@ class StrokeCanvas:
             "micro_mask": eff_micro,
             "ribbon_mask": omega,
             "ribbon_radius_px": np.array(r, dtype=np.int32),
+            "ledger_mask": eff_ledger,
+            "staff_thin_mask": eff_staff_thin,
         }
 
     def finalize_pre_composite(
@@ -473,6 +515,10 @@ class StrokeCanvas:
         omega = field["ribbon_mask"]
         spec_prof = field["spectral_profile"]
         r = int(field["ribbon_radius_px"])
+        ledger_mask = field["ledger_mask"]
+        staff_thin_mask = field["staff_thin_mask"]
+        ledger_px = int(np.sum(ledger_mask)) if ledger_mask is not None else 0
+        staff_thin_px = int(np.sum(staff_thin_mask)) if staff_thin_mask is not None else 0
         paper = self._deferred_paper_buf
 
         ctx = rd.PreCompositeInkContext(
@@ -485,13 +531,21 @@ class StrokeCanvas:
             micro_mask=eff_micro,
             ribbon_mask=omega,
             strength=float(cfg.strength),
+            ledger_mask=ledger_mask,
+            staff_thin_mask=staff_thin_mask,
         )
         diag: Dict[str, Any]
         if modulator is not None:
             d_cand = np.asarray(modulator(d_0, eff_micro, ctx), dtype=np.float32)
             if enforce_lock:
                 d_out = rd.enforce_ribbon_topology_lock(
-                    d_0, d_cand, eff_micro, float(sp), cfg, ribbon_mask=omega
+                    d_0,
+                    d_cand,
+                    eff_micro,
+                    float(sp),
+                    cfg,
+                    ribbon_mask=omega,
+                    ledger_mask=ctx.ledger_mask,
                 )
             else:
                 d_out = np.clip(d_cand, np.float32(0.0), np.float32(cfg.max_od))
@@ -505,12 +559,16 @@ class StrokeCanvas:
                 "lock_enforced": bool(enforce_lock),
                 "bg_spurious_blobs": int(n_bg),
                 "erased_micro_components": int(erased_micro),
+                "ledger_pixels": ledger_px,
+                "staff_thin_pixels": staff_thin_px,
             }
         elif cfg.strength > 1e-6:
             d_out, diag = rd.apply_ribbon_ductus_modulator(
                 d_0, eff_micro, ctx, cfg, return_diagnostics=True
             )
             diag["mode"] = "procedural_ribbon_ductus"
+            diag["ledger_pixels"] = ledger_px
+            diag["staff_thin_pixels"] = staff_thin_px
         else:
             d_out = d_0
             diag = {
@@ -519,6 +577,8 @@ class StrokeCanvas:
                 "ribbon_radius_px": r,
                 "bg_spurious_blobs": 0,
                 "erased_micro_components": 0,
+                "ledger_pixels": ledger_px,
+                "staff_thin_pixels": staff_thin_px,
             }
 
         self.buf = rd.recomposite_beer_lambert(paper, d_out, spec_prof)
@@ -554,8 +614,18 @@ class StrokeCanvas:
             att = np.float32(1.0) - ink_rgb[None, None, :]
             att = np.float32(1.0) - a3 * att
             dst *= att
-        if self._micro_tag_depth > 0 and self.micro_mask is not None:
-            self.micro_mask[y0:y1, x0:x1] |= a_clip > np.float32(0.05)
+        if (
+            self._micro_tag_depth > 0
+            or self._ledger_tag_depth > 0
+            or self._staff_thin_tag_depth > 0
+        ):
+            ink_hit = a_clip > np.float32(0.05)
+            if self._micro_tag_depth > 0 and self.micro_mask is not None:
+                self.micro_mask[y0:y1, x0:x1] |= ink_hit
+            if self._ledger_tag_depth > 0 and self.ledger_mask is not None:
+                self.ledger_mask[y0:y1, x0:x1] |= ink_hit
+            if self._staff_thin_tag_depth > 0 and self.staff_thin_mask is not None:
+                self.staff_thin_mask[y0:y1, x0:x1] |= ink_hit
 
     def composite_local_patch(
         self,
@@ -587,8 +657,18 @@ class StrokeCanvas:
             att *= a3
             np.subtract(np.float32(1.0), att, out=att)
             dst *= att
-        if self._micro_tag_depth > 0 and self.micro_mask is not None:
-            self.micro_mask[y0:y1, x0:x1] |= a_clip > np.float32(0.05)
+        if (
+            self._micro_tag_depth > 0
+            or self._ledger_tag_depth > 0
+            or self._staff_thin_tag_depth > 0
+        ):
+            ink_hit = a_clip > np.float32(0.05)
+            if self._micro_tag_depth > 0 and self.micro_mask is not None:
+                self.micro_mask[y0:y1, x0:x1] |= ink_hit
+            if self._ledger_tag_depth > 0 and self.ledger_mask is not None:
+                self.ledger_mask[y0:y1, x0:x1] |= ink_hit
+            if self._staff_thin_tag_depth > 0 and self.staff_thin_mask is not None:
+                self.staff_thin_mask[y0:y1, x0:x1] |= ink_hit
 
     def to_uint8(self) -> np.ndarray:
         """Convert buffer to uint8 RGB ndarray (H, W, 3)."""
@@ -1185,14 +1265,20 @@ def draw_calligraphic_polyline(
     _min_op = 0.05 if (style.get("opacity_override") is not None or style.get("note_ink_alpha") is not None) else 0.12
     stroke_opacity = float(np.clip(stroke_opacity * dip_op_mult, _min_op, 1.0))
 
+    _micro_ctx_single = (
+        canvas.micro_component_scope()
+        if (canvas.micro_mask is not None and kind in ("dot", "ledger", "accidental"))
+        else nullcontext()
+    )
+    _ledger_ctx_single = (
+        canvas.ledger_scope()
+        if (canvas.ledger_mask is not None and kind == "ledger")
+        else nullcontext()
+    )
     if len(pts_arr) == 1:
         r = np.array([max(0.5, bw * 0.5)], dtype=np.float64)
         a = np.array([1.0], dtype=np.float64)
-        with (
-            canvas.micro_component_scope()
-            if (canvas.micro_mask is not None and kind in ("dot", "ledger", "accidental"))
-            else nullcontext()
-        ):
+        with _micro_ctx_single, _ledger_ctx_single:
             _stamp_discs_to_canvas(
                 canvas, pts_arr[:, 0], pts_arr[:, 1], r, a, ink_rgb, stroke_opacity, grain_strength
             )
@@ -1215,9 +1301,10 @@ def draw_calligraphic_polyline(
     if total_len < 1e-4 or len(res_pts) < 2:
         r = np.array([max(0.5, bw * 0.5)], dtype=np.float64)
         a = np.array([1.0], dtype=np.float64)
-        _stamp_discs_to_canvas(
-            canvas, pts_arr[:1, 0], pts_arr[:1, 1], r, a, ink_rgb, stroke_opacity, grain_strength
-        )
+        with _micro_ctx_single, _ledger_ctx_single:
+            _stamp_discs_to_canvas(
+                canvas, pts_arr[:1, 0], pts_arr[:1, 1], r, a, ink_rgb, stroke_opacity, grain_strength
+            )
         return
 
     # Tangents and normals along resampled path.
@@ -1518,11 +1605,8 @@ def draw_calligraphic_polyline(
 
     radii = np.maximum(0.28, 0.5 * widths)
 
-    _micro_ctx = (
-        canvas.micro_component_scope()
-        if (canvas.micro_mask is not None and kind in ("dot", "ledger", "accidental"))
-        else nullcontext()
-    )
+    _micro_ctx = _micro_ctx_single
+    _ledger_ctx = _ledger_ctx_single
     # 6. Optional pressure-gated split-nib double-edge (parted quill/fountain-pen tines).
     split_nib_prob = float(np.clip(style.get("split_nib_prob", 0.0), 0.0, 1.0))
     if split_nib_prob > 0.0 and bw >= 1.2 and total_len > 4.0 and float(rng.random()) < split_nib_prob:
@@ -1537,7 +1621,7 @@ def draw_calligraphic_polyline(
         r_hi = np.maximum(0.25, radii * (1.0 - 0.44 * pressure_gate))
         r_lo = np.maximum(0.25, radii * (1.0 - 0.52 * pressure_gate))
         ps_both = np.concatenate((pool_strengths, pool_strengths)) if pool_strengths is not None else None
-        with _micro_ctx:
+        with _micro_ctx, _ledger_ctx:
             _stamp_discs_to_canvas(
                 canvas,
                 np.concatenate((res_pts[:, 0] + nx2 * sep, res_pts[:, 0] - nx2 * sep)),
@@ -1561,7 +1645,7 @@ def draw_calligraphic_polyline(
             )
         return
 
-    with _micro_ctx:
+    with _micro_ctx, _ledger_ctx:
         _stamp_discs_to_canvas(
             canvas,
             res_pts[:, 0],
@@ -1790,7 +1874,8 @@ def draw_staff_line(
         staff_opacity = float(style.get("staff_opacity", stroke_opacity * (0.82 if pre_ruled else 0.94)))
         min_staff_op = 0.15
     patch *= np.float32(np.clip(staff_opacity, min_staff_op, 1.0))
-    canvas.composite_patch(ix0, iy0, ix1, iy1, patch, ink_rgb)
+    with canvas.staff_thin_scope() if canvas.staff_thin_mask is not None else nullcontext():
+        canvas.composite_patch(ix0, iy0, ix1, iy1, patch, ink_rgb)
 
 
 def draw_rastrum_staff(
