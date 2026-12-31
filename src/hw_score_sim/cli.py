@@ -15,7 +15,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from . import __version__, catalog, modern_presets, renderer, sampler, stroke_engine, structural_glyphs as sg, styles
+from . import __version__, catalog, macro_topologies, modern_presets, renderer, sampler, stroke_engine, structural_glyphs as sg, styles
 
 
 SHOWCASE_MUSICXML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -185,6 +185,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Probability [0.0..1.0] of omitting redundant opening clef & key signature on Systems 2+ when unchanged from System 0 (default: 0.35 with --historical-clean, else 0.0)",
     )
     parser.add_argument(
+        "--group1d",
+        choices=["auto", *macro_topologies.TOPOLOGIES],
+        default=None,
+        help="Group 1D autograph macro-topology (blank rastrum / zero-gap quartet paper with faint braces / deleted bars); 'auto' samples one per page from the declared distributions",
+    )
+    parser.add_argument(
+        "--ink-occupancy-mask",
+        action="store_true",
+        help="Also write <out>.ink_occupancy.png: exact pre-substrate binary ink+staff+text support mask",
+    )
+    parser.add_argument(
         "--list-styles",
         action="store_true",
         help="Print all registered handwritten style names and exit",
@@ -349,6 +360,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 scanner_border_mode=border_mode_arg,
                 bottom_blank_staves=args.bottom_blank_staves,
                 substrate_mode=args.substrate_mode,
+                group1d_topology=args.group1d,
+                return_ink_occupancy_mask=bool(args.ink_occupancy_mask),
             )
         except KeyError:
             all_known = styles.list_styles()

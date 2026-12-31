@@ -291,6 +291,9 @@ class StrokeCanvas:
             else None
         )
         self._staff_thin_tag_depth: int = 0
+        # Group 1D: exact pre-substrate binary ink occupancy (opt-in via enable_ink_occupancy()).
+        self.ink_occupancy_mask: Optional[np.ndarray] = None
+        self._occupancy_suspend_depth: int = 0
         self._tooth_tile: Optional[np.ndarray] = None
         self._tooth_full: Optional[np.ndarray] = None
         self._pool_tile: Optional[np.ndarray] = None
@@ -307,6 +310,30 @@ class StrokeCanvas:
             self._pool_instance_salt = 0
         self._impl_cache_key: Optional[Tuple[int, object, object, object, bool]] = None
         self._impl_cache_val: str = "quill"
+
+    def enable_ink_occupancy(self) -> None:
+        """Start recording the exact binary ink support (``y_ink in {0, 1}``).
+
+        A pixel is set when any ink/staff/text patch deposited with strictly positive
+        alpha touched it (support of the deposited alpha, no threshold). Paper-baked
+        layers (pre-ruled frame, spatter, wear) never call ``composite_*`` and so stay 0;
+        wear/stain layers are excluded via :meth:`occupancy_suspended`.
+        """
+        if self.ink_occupancy_mask is None:
+            self.ink_occupancy_mask = np.zeros((self.height, self.width), dtype=bool)
+
+    @contextmanager
+    def occupancy_suspended(self) -> Iterator[None]:
+        """Do not record deposits made inside this scope (stains, highlighter, wear)."""
+        self._occupancy_suspend_depth += 1
+        try:
+            yield
+        finally:
+            self._occupancy_suspend_depth -= 1
+
+    def _record_occupancy(self, x0: int, y0: int, x1: int, y1: int, a_clip: np.ndarray) -> None:
+        if self.ink_occupancy_mask is not None and self._occupancy_suspend_depth == 0:
+            self.ink_occupancy_mask[y0:y1, x0:x1] |= a_clip > np.float32(0.0)
 
     def resolve_implement(self, style: dict) -> str:
         """Return cached writing implement for ``style`` to avoid per-stroke string scanning."""
@@ -614,6 +641,7 @@ class StrokeCanvas:
             att = np.float32(1.0) - ink_rgb[None, None, :]
             att = np.float32(1.0) - a3 * att
             dst *= att
+        self._record_occupancy(x0, y0, x1, y1, a_clip)
         if (
             self._micro_tag_depth > 0
             or self._ledger_tag_depth > 0
@@ -657,6 +685,7 @@ class StrokeCanvas:
             att *= a3
             np.subtract(np.float32(1.0), att, out=att)
             dst *= att
+        self._record_occupancy(x0, y0, x1, y1, a_clip)
         if (
             self._micro_tag_depth > 0
             or self._ledger_tag_depth > 0

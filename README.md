@@ -239,6 +239,23 @@ Drop your `.json` file into `src/hw_score_sim/style_packs/`, preview it with `hw
 
 ---
 
+## Group 1D Macro-Topologies
+
+Three autograph page topologies, each sampled from declared distributions (`macro_topologies.DECLARED_DISTRIBUTIONS`, RNG keyed on `(seed, "group1d")`) with per-page provenance in the GT JSON:
+
+| Topology | What it draws | GT effect |
+|---|---|---|
+| `debussy_rastrum` | unused pre-ruled staves interleaved inside systems, wider between-system blank runs, optional kept tacet slots | none (blank staves are never parts or tokens) |
+| `quartet_zero_gap` | continuous zero-gap pre-ruled 2-6-staff paper, faint pre-printed braces (also over unused groups) | none |
+| `mozart_deleted_bar` | mid-system full-height crossed-out bars (scribe false start) | bars omitted from GT (`gt_measure_start/end`) |
+
+```bash
+hw-score-sim --input score.musicxml --out-dir out --styles baroque_quill_neat --group1d auto --ink-occupancy-mask
+python scripts/build_group1d_batch.py --inputs scores/ --out-dir wave/ --pages 300 --ink-occupancy-mask
+```
+
+`--ink-occupancy-mask` writes `<page>.ink_occupancy.png`: exact binary support of deposited notation/staff/text ink before the paper substrate (stains, wear and manuscript marks are excluded).
+
 ## Runnable Examples
 
 Explore the `examples/` directory for end-to-end recipes:

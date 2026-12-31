@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 from PIL import Image
 
-from . import _substrate_cal, catalog, expressive_glyphs, glyph_variants, layout_quirks, manuscript_marks, profile_resolver, real_hw_calibration, ribbon_ductus, stroke_engine, structural_glyphs, styles, text_layout
+from . import _substrate_cal, catalog, expressive_glyphs, glyph_variants, layout_quirks, macro_topologies, manuscript_marks, profile_resolver, real_hw_calibration, ribbon_ductus, stroke_engine, structural_glyphs, styles, text_layout
 from .musescore_compat import (
     NoteEvent,
     ParsedScore,
@@ -102,6 +102,8 @@ class SystemLayout:
     sys_slope_deg: float = 0.0
     sys_bow_px: float = 0.0
     part_indices: List[int] = field(default_factory=list)
+    # Group 1D: blank rastrum staff that sits *inside* the system with this index (Debussy topology).
+    intra_system_blank_of: Optional[int] = None
 
 
 def _estimate_system_vertical_extents(
@@ -970,7 +972,12 @@ def layout_score_pages(
     use_hc_unused = is_hist_clean and not is_dense_landscape and not is_dense_archival
     hc_target_unused = rng.randint(1, 3) if use_hc_unused else 0
     hc_placed_unused = 0
-    blank_step_h = (staff_h + inter_system_gap) if (is_dense_landscape or is_dense_archival) else (staff_h + max(4.2 * sp, inter_system_gap * 0.72))
+    # Group 1D quartet paper: continuous zero-gap pre-ruled sheet continues with unused staves.
+    zero_gap_fill = bool(zero_inter_gap and style.get("dense_fill_blank_staves", False))
+    intra_blank_req = int(np.clip(style.get("intra_system_blank_count") or 0, 0, 16))
+    keep_tacet_staves = bool(style.get("prerule_keep_tacet_staves", False))
+    inter_blank_count_max = int(np.clip(style.get("inter_system_blank_count_max") or 2, 1, 16))
+    blank_step_h = (staff_h + inter_system_gap) if (is_dense_landscape or is_dense_archival or zero_gap_fill) else (staff_h + max(4.2 * sp, inter_system_gap * 0.72))
     # Reserve vertical space at bottom for at least 1 unused rastrum staff when page height allows
     hc_bottom_reserve = (inter_system_gap + staff_h) if (use_hc_unused and avail_h >= system_h + inter_system_gap + staff_h * 1.5) else 0.0
     hc_inter_after_sys = rng.randint(0, 1) if (use_hc_unused and hc_target_unused >= 2) else -1
@@ -1115,10 +1122,29 @@ def layout_score_pages(
                 ]
                 if unhidden_pairs:
                     sys_part_pairs = unhidden_pairs
+            # Group 1D: plan unused rastrum staves interleaved inside this system.
+            #   blank_gap_counts[g] = number of blank staves after active staff g (g = -1: above the first).
+            blank_gap_counts: Dict[int, int] = {}
+            _unit_h = staff_h + intra_gap
+            if keep_tacet_staves and can_hide_empty and len(sys_part_pairs) != len(parts):
+                _kept = sorted(p_i for p_i, _p in sys_part_pairs)
+                _kept_set = set(_kept)
+                for _q in range(len(parts)):
+                    if _q not in _kept_set:
+                        _g = sum(1 for _k in _kept if _k < _q) - 1
+                        blank_gap_counts[_g] = blank_gap_counts.get(_g, 0) + 1
+            if intra_blank_req > 0 and len(sys_part_pairs) >= 2:
+                _base_h = len(sys_part_pairs) * staff_h + (len(sys_part_pairs) - 1) * intra_gap
+                _k_fit = int(max(0.0, (avail_h * 0.94 - _base_h) // max(1.0, _unit_h)))
+                for _ib in range(min(intra_blank_req, _k_fit)):
+                    _g = rng.randrange(len(sys_part_pairs) - 1)
+                    blank_gap_counts[_g] = blank_gap_counts.get(_g, 0) + 1
+            n_blank_slots_sys = sum(blank_gap_counts.values())
             if len(sys_part_pairs) != len(parts) or can_hide_empty or can_frenched_collapse:
                 sys_h_here = len(sys_part_pairs) * staff_h + max(0, len(sys_part_pairs) - 1) * intra_gap
             else:
                 sys_h_here = system_h
+            sys_h_here += n_blank_slots_sys * _unit_h
 
             sys_parts = [p for _p_i, p in sys_part_pairs]
             cur_top_ext_sp, cur_bot_ext_sp = _estimate_system_vertical_extents(
@@ -1342,8 +1368,21 @@ def layout_score_pages(
             sp_drift_per_sys = float(np.clip(style.get("sp_drift_per_system", 0.0) or 0.0, -0.08, 0.08))
             sp_nyquist_floor = max(sp_floor_1024, min(float(sp), max(8.2, sp_floor_1024)))
             sp_sys = float(np.clip(sp * (1.0 + sp_drift_per_sys * active_sys_count), sp_nyquist_floor, 30.0))
+            # Slot sequence: blanks above first staff, then each active staff followed by its blank slots.
+            _slot_of_staff: Dict[int, int] = {}
+            _blank_slots: List[int] = []
+            _slot = 0
+            for _ in range(blank_gap_counts.get(-1, 0)):
+                _blank_slots.append(_slot)
+                _slot += 1
+            for _i in range(len(sys_part_pairs)):
+                _slot_of_staff[_i] = _slot
+                _slot += 1
+                for _ in range(blank_gap_counts.get(_i, 0)):
+                    _blank_slots.append(_slot)
+                    _slot += 1
             for local_s_i, (orig_p_i, p) in enumerate(sys_part_pairs):
-                yc = y_cursor + local_s_i * (staff_h + intra_gap)
+                yc = y_cursor + _slot_of_staff[local_s_i] * _unit_h
                 sp_staff = sp_sys
                 if sp_jitter_frac > 1e-4:
                     sp_staff = float(np.clip(sp_sys * (1.0 + rng.uniform(-0.5 * sp_jitter_frac, 0.5 * sp_jitter_frac)), sp_nyquist_floor, 30.0))
@@ -1363,7 +1402,36 @@ def layout_score_pages(
                         raw_part_name=getattr(p, "raw_part_name", None),
                     )
                 )
-            sys_h_here = len(staves) * staff_h + max(0, len(staves) - 1) * intra_gap
+            sys_h_here = (len(staves) + len(_blank_slots)) * staff_h + max(0, len(staves) + len(_blank_slots) - 1) * intra_gap
+
+            # Blank rastrum staves inside this system are emitted as is_blank_prerule single-staff
+            # layouts (zero GT) *before* the host system so first-active-system logic is unchanged.
+            _host_idx = sys_idx + len(_blank_slots)
+            for _bs in _blank_slots:
+                systems.append(
+                    SystemLayout(
+                        system_index=sys_idx,
+                        measure_start=0,
+                        measure_end=0,
+                        x_left=x_left_base,
+                        x_right=x_right_base,
+                        bar_x_bounds=[],
+                        staves=[
+                            StaffLayout(
+                                part_index=0,
+                                part_name="blank",
+                                brace_group=None,
+                                x_left=x_left_base,
+                                x_right=x_right_base,
+                                y_center=y_cursor + _bs * _unit_h,
+                                sp=sp_sys,
+                            )
+                        ],
+                        is_blank_prerule=True,
+                        intra_system_blank_of=_host_idx,
+                    )
+                )
+                sys_idx += 1
 
             systems.append(
                 SystemLayout(
@@ -1416,7 +1484,7 @@ def layout_score_pages(
                 and m_cursor < total_measures
                 and rng.random() < eff_inter_sys_blank_prob
             ):
-                n_inter_blank = rng.randint(1, 2)
+                n_inter_blank = rng.randint(1, inter_blank_count_max)
                 bottom_lim = (
                     page_h
                     - margin_bottom
@@ -1441,7 +1509,7 @@ def layout_score_pages(
                         break
                 else:
                     break
-            elif (is_dense_landscape or is_dense_archival) and bool(style.get("dense_fill_blank_staves", True)):
+            elif (is_dense_landscape or is_dense_archival or zero_gap_fill) and bool(style.get("dense_fill_blank_staves", True)):
                 placed_staves = sum(len(s.staves) for s in systems)
                 target_staves_dl = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), max(20, min(52, n_staves))))
                 if placed_staves < target_staves_dl:
@@ -1464,7 +1532,7 @@ def layout_score_pages(
         for _ in range(req_bottom_blank):
             if not _append_blank_staff():
                 break
-    elif (is_dense_landscape or is_dense_archival) and bool(style.get("dense_fill_blank_staves", True)):
+    elif (is_dense_landscape or is_dense_archival or zero_gap_fill) and bool(style.get("dense_fill_blank_staves", True)):
         # Fill remaining pre-ruled staves naturally down to the bottom margin so dense archival leaves
         # never show a single orphan blank staff floating above a large unruled bottom gap.
         target_staves_dl = int(np.clip(style.get("target_staves_per_page", 12), max(n_staves, 4), 20))
@@ -5498,8 +5566,13 @@ def _export_training_systems(
     stem: str,
     max_parts: Optional[int] = 52,
     style: Optional[Dict[str, Any]] = None,
+    deleted_rendered: Sequence[int] = (),
 ) -> List[Dict[str, Any]]:
-    """Export cropped per-system PNGs and per-system MusicXML targets (plus optional bekern)."""
+    """Export cropped per-system PNGs and per-system MusicXML targets (plus optional bekern).
+
+    ``score`` must be the decoy-free GT score; ``deleted_rendered`` lists rendered measure indices of
+    Group 1D deleted-bar decoys so rendered system ranges map back to GT ranges.
+    """
     export_dir.mkdir(parents=True, exist_ok=True)
     bin_path = _find_assembly_serialize_bin()
     page_w, page_h = final_img.size
@@ -5526,13 +5599,15 @@ def _export_training_systems(
         crop_png = export_dir / f"{sys_stem}.png"
         final_img.crop((left_x, y0, right_x, y1)).save(crop_png, compress_level=1)
 
-        m1 = sys_lay.measure_start + 1
-        m2 = sys_lay.measure_end
+        _gt_ms = macro_topologies.gt_measure_index(sys_lay.measure_start, deleted_rendered)
+        _gt_me = macro_topologies.gt_measure_index(sys_lay.measure_end, deleted_rendered)
+        m1 = _gt_ms + 1
+        m2 = _gt_me
         sys_part_indices = sys_lay.part_indices if sys_lay.part_indices else [st.part_index for st in sys_lay.staves]
         sys_mxml = export_score_to_musicxml(
             score,
             export_dir / f"{sys_stem}.musicxml",
-            measure_range=(sys_lay.measure_start, sys_lay.measure_end),
+            measure_range=(_gt_ms, _gt_me),
             max_parts=None,
             style=style,
             part_indices=sys_part_indices,
@@ -6344,6 +6419,13 @@ def render_score_handwritten(
     v47_keysig_18c19c_boost: bool = False,
     v47_mrep_inject_prob: float = 0.0,
     pre_composite_modulator: Optional[ribbon_ductus.PreCompositeModulator] = None,
+    group1d_topology: Optional[str] = None,
+    intra_system_blank_count: Optional[int] = None,
+    prerule_keep_tacet_staves: Optional[bool] = None,
+    faint_prerule_brace_blend: Optional[float] = None,
+    deleted_bar_count: Optional[int] = None,
+    cross_out_archetype: Optional[str] = None,
+    return_ink_occupancy_mask: bool = False,
 ) -> Dict[str, Any]:
     """Render a MusicXML / MuseScore file in the given handwritten style.
 
@@ -6476,6 +6558,25 @@ def render_score_handwritten(
             style["dog_ear_prob"] = 0.0
     if float(inter_system_blank_prob or 0.0) > 0.0:
         style["inter_system_blank_prob"] = float(np.clip(inter_system_blank_prob, 0.0, 1.0))
+    # Group 1D macro-topologies (explicit kwargs / pre-set style keys win over sampled values).
+    group1d_provenance: Optional[Dict[str, Any]] = None
+    if group1d_topology:
+        _g1d_style, group1d_provenance = macro_topologies.sample_group1d_topology(
+            int(seed), None if str(group1d_topology).lower() == "auto" else str(group1d_topology)
+        )
+        for _gk, _gv in _g1d_style.items():
+            style.setdefault(_gk, _gv)
+    for _gk, _gv in (
+        ("intra_system_blank_count", intra_system_blank_count),
+        ("prerule_keep_tacet_staves", prerule_keep_tacet_staves),
+        ("faint_prerule_brace_blend", faint_prerule_brace_blend),
+        ("deleted_bar_count", deleted_bar_count),
+        ("cross_out_archetype", cross_out_archetype),
+    ):
+        if _gv is not None:
+            style[_gk] = _gv
+    if style.get("prerule_keep_tacet_staves"):
+        style["hide_empty_staves"] = True
     if clean_paper and not eff_hist_clean and not eff_hist_era:
         style["paper_binding_mode"] = "none"
         style["paper_background_grid"] = "none"
@@ -6660,6 +6761,8 @@ def render_score_handwritten(
     }
     if not clean_paper and not is_tablet_stylus and not is_clean_for_degrade and not _use_pre_composite:
         manuscript_marks.apply_pre_ink_manuscript_layers(canvas, style, np_rng, manuscript_marks_log)
+    if return_ink_occupancy_mask:
+        canvas.enable_ink_occupancy()
 
     # Hoist page-invariant ductus & beam parameters out of measure/note loops.
     # Correlated per-page writer stem-slant bias breaks rigid 0-degree vertical stem tells
@@ -6712,6 +6815,7 @@ def render_score_handwritten(
         )
     )
     mrep_injected_measures: Optional[List[List[int]]] = None
+    rng_state_pre_layout = rng.getstate()
     if eff_mrep_inject_prob > 0.0:
         orig_score_for_mrep = score
         if raw_style.get("measure_repeat_archetype") is None and style.get("measure_repeat_archetype") is None:
@@ -6793,6 +6897,81 @@ def render_score_handwritten(
             frenched_collapse_empty_staves=eff_frenched_collapse,
             hide_empty_staves=eff_hide_empty_staves,
         )
+    # Group 1D: mid-system crossed-out bars (scribe false starts). The decoy is rendered but the
+    # ground truth stays the original score (``gt_score``), so the bar is omitted from beKern.
+    gt_score = score
+    deleted_bar_slots: List[macro_topologies.DeletedBarSlot] = []
+    _deleted_cross_rng = np.random.default_rng((int(seed) ^ 0x58554F54) & 0x7FFFFFFF)
+    _eff_deleted_n = int(np.clip(style.get("deleted_bar_count") or 0, 0, 16))
+    if _eff_deleted_n > 0:
+        _post_layout_rng_state = rng.getstate()
+        _d_rng = np.random.default_rng((int(seed) ^ 0x44454C42) & 0x7FFFFFFF)
+        _cands = macro_topologies.deleted_bar_candidates(score)
+        _order = [int(_cands[int(i)]) for i in _d_rng.permutation(len(_cands))]
+        _chosen: List[int] = []
+        _best: Optional[Tuple[ParsedScore, List[SystemLayout], Any]] = None
+        for _d0 in _order:
+            if len(_chosen) >= _eff_deleted_n:
+                break
+            _trial = sorted(_chosen + [_d0])
+            _trial_score = macro_topologies.insert_deleted_bar_decoys(score, _trial)
+            rng.setstate(rng_state_pre_layout)
+            _trial_sys = layout_score_pages(
+                _trial_score,
+                page_w=page_w,
+                page_h=page_h,
+                style=style,
+                rng=rng,
+                max_parts=max_parts,
+                frenched_collapse_empty_staves=eff_frenched_collapse,
+                hide_empty_staves=eff_hide_empty_staves,
+            )
+            _ok = True
+            for _r in macro_topologies.rendered_decoy_indices(_trial):
+                _host = next(
+                    (s for s in _trial_sys if not s.is_blank_prerule and s.measure_start <= _r < s.measure_end),
+                    None,
+                )
+                if _host is None or not macro_topologies.is_mid_system(
+                    _r - _host.measure_start, _host.measure_end - _host.measure_start
+                ):
+                    _ok = False
+                    break
+            if _ok:
+                _chosen = _trial
+                _best = (_trial_score, _trial_sys, rng.getstate())
+        if _best is not None:
+            score, systems, _best_rng_state = _best
+            rng.setstate(_best_rng_state)
+            _decoy_rendered = macro_topologies.rendered_decoy_indices(_chosen)
+            _arch_pref = style.get("cross_out_archetype")
+            for _r in _decoy_rendered:
+                _host = next(s for s in systems if not s.is_blank_prerule and s.measure_start <= _r < s.measure_end)
+                _rel = _r - _host.measure_start
+                _bx0, _bx1 = _host.bar_x_bounds[_rel]
+                _xm = 0.5 * (_bx0 + _bx1)
+                _ys_top = min(float(st.y_center) - 2.0 * float(st.sp) for st in _host.staves)
+                _ys_bot = max(float(st.y_center) + 2.0 * float(st.sp) for st in _host.staves)
+                _pad = 0.8 * float(_host.staves[0].sp)
+                _arch = (
+                    str(_arch_pref)
+                    if _arch_pref
+                    else str(macro_topologies.CROSS_OUT_ARCHETYPES[int(_deleted_cross_rng.integers(0, len(macro_topologies.CROSS_OUT_ARCHETYPES)))])
+                )
+                deleted_bar_slots.append(
+                    macro_topologies.DeletedBarSlot(
+                        rendered_measure=int(_r),
+                        gt_next_measure=macro_topologies.gt_measure_index(_r, _decoy_rendered),
+                        system_index=int(_host.system_index),
+                        rel_in_system=int(_rel),
+                        n_bars_in_system=int(_host.measure_end - _host.measure_start),
+                        mid_system=True,
+                        archetype=_arch,
+                        bbox=(float(_bx0), _ys_top - _pad, float(_bx1), _ys_bot + _pad),
+                    )
+                )
+        else:
+            rng.setstate(_post_layout_rng_state)
     prose_boxes: List[Dict[str, Any]] = []
     _furn_rng = np.random.default_rng((int(seed) ^ 0x4655524E) & 0x7FFFFFFF)
     _draw_page_furniture(canvas, score, systems, style, _furn_rng, ink_rgb=ink_rgb, prose_boxes=prose_boxes)
@@ -7041,6 +7220,33 @@ def render_score_handwritten(
     )
     resolved_time_symbols: Dict[Tuple[int, int], Optional[str]] = {}
 
+    # Group 1D: faint pre-printed (dry-quill / pencil) braces on continuous quartet paper.
+    _faint_brace_c = float(np.clip(style.get("faint_prerule_brace_blend") or 0.0, 0.0, 1.0))
+    _brace_rgb = (
+        tuple(round(float((1.0 - _faint_brace_c) * paper_rgb[c] + _faint_brace_c * ink_rgb[c]), 4) for c in range(3))
+        if _faint_brace_c > 0.0
+        else ink_rgb
+    )
+    _faint_blank_groups: Dict[int, Tuple[float, float, float, float]] = {}
+    _faint_brace_log: List[Dict[str, Any]] = []
+    if _faint_brace_c > 0.0:
+        _gsz = max((len(s.staves) for s in systems if not s.is_blank_prerule), default=0)
+        if _gsz >= 2:
+            _run: List[SystemLayout] = []
+            for _s_b in list(systems) + [None]:
+                if _s_b is not None and _s_b.is_blank_prerule and _s_b.intra_system_blank_of is None and _s_b.staves:
+                    _run.append(_s_b)
+                    continue
+                for _gi in range(0, len(_run) - _gsz + 1, _gsz):
+                    _grp = _run[_gi : _gi + _gsz]
+                    _faint_blank_groups[_grp[0].system_index] = (
+                        float(_grp[0].x_left),
+                        float(_grp[0].staves[0].y_center) - 2.0 * float(_grp[0].staves[0].sp),
+                        float(_grp[-1].staves[0].y_center) + 2.0 * float(_grp[-1].staves[0].sp),
+                        float(_grp[0].staves[0].sp),
+                    )
+                _run = []
+
     for sys_lay in systems:
         sys_gt_staves: List[Dict[str, Any]] = []
         staff_curves: List[Tuple[Callable[[Any, int], Any], List[List[float]], float]] = []
@@ -7265,7 +7471,14 @@ def render_score_handwritten(
                 "system_index": sys_lay.system_index,
                 "measure_start": sys_lay.measure_start,
                 "measure_end": sys_lay.measure_end,
+                "gt_measure_start": macro_topologies.gt_measure_index(
+                    sys_lay.measure_start, [s.rendered_measure for s in deleted_bar_slots]
+                ),
+                "gt_measure_end": macro_topologies.gt_measure_index(
+                    sys_lay.measure_end, [s.rendered_measure for s in deleted_bar_slots]
+                ),
                 "is_blank_prerule": sys_lay.is_blank_prerule,
+                "intra_system_blank_of": sys_lay.intra_system_blank_of,
                 "part_indices": sys_lay.part_indices if sys_lay.part_indices else [st.part_index for st in sys_lay.staves],
                 "bar_x_bounds": [
                     [round(float(bx0_gt), 2), round(float(bx1_gt), 2)]
@@ -7276,6 +7489,19 @@ def render_score_handwritten(
         )
 
         if sys_lay.is_blank_prerule:
+            if sys_lay.system_index in _faint_blank_groups:
+                _fx, _fy0, _fy1, _fsp = _faint_blank_groups[sys_lay.system_index]
+                glyph_variants.draw_brace(
+                    canvas=canvas,
+                    x=_fx - _fsp * 0.7,
+                    y_top=_fy0,
+                    y_bot=_fy1,
+                    sp=_fsp,
+                    color_rgb=_brace_rgb,
+                    style=style,
+                    rng=np_rng,
+                )
+                _faint_brace_log.append({"on": "blank_group", "y_top": round(_fy0, 2), "y_bot": round(_fy1, 2)})
             if sys_lay.staves:
                 _prev_sys_actual_bot_y = max(
                     _prev_sys_actual_bot_y or 0.0,
@@ -7339,7 +7565,7 @@ def render_score_handwritten(
                         y_top=by0,
                         y_bot=by1,
                         sp=sys_lay.staves[i0].sp,
-                        color_rgb=ink_rgb,
+                        color_rgb=_brace_rgb,
                         style=style,
                         rng=np_rng,
                     )
@@ -7366,7 +7592,7 @@ def render_score_handwritten(
                         style=style,
                         rng=np_rng,
                     )
-            if bool(style.get("force_system_brace", False)) and not full_sys_braced and not seen_brackets:
+            if (bool(style.get("force_system_brace", False)) or _faint_brace_c > 0.0) and not full_sys_braced and not seen_brackets:
                 by0 = float(staff_curves[0][0](sys_lay.x_left, top_span[0]))
                 by1 = float(staff_curves[-1][0](sys_lay.x_left, bot_span[1]))
                 glyph_variants.draw_brace(
@@ -7375,7 +7601,7 @@ def render_score_handwritten(
                     y_top=by0,
                     y_bot=by1,
                     sp=sys_lay.staves[0].sp,
-                    color_rgb=ink_rgb,
+                    color_rgb=_brace_rgb,
                     style=style,
                     rng=np_rng,
                 )
@@ -11488,6 +11714,17 @@ def render_score_handwritten(
                 layer3_counts["system_dividers"] = int(layer3_counts.get("system_dividers", 0)) + len(sides)
             _prev_active_sys_bot_y = cur_bot_y
 
+    # Group 1D: strike through each deleted bar across the full system height (ink, drawn last).
+    for _slot in deleted_bar_slots:
+        _host_d = next((s for s in systems if s.system_index == _slot.system_index), None)
+        if _host_d is None or not _host_d.staves:
+            continue
+        _sp_d = float(_host_d.staves[0].sp)
+        _x0d, _y0d, _x1d, _y1d = _slot.bbox
+        _cw = max(1.0, _sp_d * 0.16 * stroke_scale) * float(_deleted_cross_rng.uniform(1.0, 1.7))
+        for _pl in macro_topologies.cross_out_polylines(_slot.archetype, _x0d, _x1d, _y0d, _y1d, _deleted_cross_rng):
+            stroke_engine.draw_calligraphic_polyline(canvas, _pl, ink_rgb, _cw, style, kind="barline")
+
     # M10 Non-Token Visual Distractors ('0', '①'-'⑤', 'p i m a', 'V.S.', 'I'-'IV') - strictly 0 GT semantic token flip
     _req_m10_dist = style.get("m10_distractors")
     _m10_dist_prob = float(np.clip(style.get("m10_distractor_prob", 0.0) or 0.0, 0.0, 1.0))
@@ -11614,6 +11851,7 @@ def render_score_handwritten(
             style=style,
         )
 
+    canvas._occupancy_suspend_depth += 1  # stains / wear / marks are not notation ink
     manuscript_summary = manuscript_marks.apply_post_notation_manuscript_marks(
         canvas=canvas,
         systems=systems,
@@ -11625,6 +11863,7 @@ def render_score_handwritten(
         allow_non_gt_text=bool(style.get("allow_non_gt_text", False)),
         prose_boxes=prose_boxes,
     )
+    canvas._occupancy_suspend_depth -= 1
     _overlay_prose_boxes = manuscript_summary.get("overlay_prose_boxes") or ()
     if _overlay_prose_boxes:
         prose_boxes.extend(_overlay_prose_boxes)
@@ -11650,9 +11889,11 @@ def render_score_handwritten(
 
     # 3a2. Optional archival iron-gall corrosion halos & micro-pinholes (<=10% archival cap, §3.2)
     if not clean_paper and not is_tablet_stylus and not is_clean_for_degrade:
+        canvas._occupancy_suspend_depth += 1
         layer3_counts["iron_gall_corrosion"] = layout_quirks.apply_iron_gall_corrosion_pinholes(
             canvas, style, np_rng
         )
+        canvas._occupancy_suspend_depth -= 1
 
     # 3b. Optional optical scanner MTF & reflectance-coupled ink-absorption micro-grain
     requested_mtf_profile = str(
@@ -11764,6 +12005,12 @@ def render_score_handwritten(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     final_img = canvas.to_pil()
     final_img.save(out_path, compress_level=1)
+    occupancy_path: Optional[Path] = None
+    if return_ink_occupancy_mask and canvas.ink_occupancy_mask is not None:
+        occupancy_path = out_path.with_name(out_path.stem + ".ink_occupancy.png")
+        Image.fromarray(canvas.ink_occupancy_mask.astype(np.uint8) * 255, mode="L").save(
+            occupancy_path, compress_level=1
+        )
 
     def _clean_json_val(v: Any) -> Any:
         if isinstance(v, (bool, int, float, str)) or v is None:
@@ -11990,6 +12237,26 @@ def render_score_handwritten(
         gt_payload["hide_empty_staves"] = True
     if mrep_injected_measures is not None:
         gt_payload["mrep_injected_measures"] = mrep_injected_measures
+    if group1d_provenance is not None:
+        gt_payload["group1d"] = _clean_json_val(group1d_provenance)
+    gt_payload["group1d_realised"] = {
+        "generator": macro_topologies.GROUP1D_VERSION,
+        "intra_system_blank_count": int(style.get("intra_system_blank_count") or 0),
+        "n_intra_system_blank_staves": sum(1 for s in systems if s.intra_system_blank_of is not None),
+        "prerule_keep_tacet_staves": bool(style.get("prerule_keep_tacet_staves", False)),
+        "inter_system_blank_count_max": int(style.get("inter_system_blank_count_max") or 2),
+        "zero_inter_system_gap": bool(style.get("zero_inter_system_gap", False)),
+        "faint_prerule_brace_blend": float(_faint_brace_c),
+        "faint_prerule_blank_group_braces": len(_faint_brace_log),
+        "deleted_bar_slots": [s.to_json() for s in deleted_bar_slots],
+        "gt_omits_deleted_bars": True,
+    }
+    if occupancy_path is not None:
+        gt_payload["ink_occupancy_mask"] = {
+            "path": str(occupancy_path),
+            "ink_pixels": int(canvas.ink_occupancy_mask.sum()),
+            "semantics": "1 = deposited notation/staff/text ink support (alpha > 0); 0 = paper/stains/wear",
+        }
     if _ribbon_diag is not None and _ribbon_diag.get("active"):
         gt_payload["ribbon_ductus"] = _ribbon_diag
     if manuscript_marks_log:
@@ -11998,7 +12265,7 @@ def render_score_handwritten(
 
     if export_train_dir is not None:
         train_exports = _export_training_systems(
-            score=score,
+            score=gt_score,
             score_path=Path(_source_path_str),
             final_img=final_img,
             systems=systems,
@@ -12006,6 +12273,7 @@ def render_score_handwritten(
             stem=out_path.stem,
             max_parts=max_parts,
             style=style,
+            deleted_rendered=[s.rendered_measure for s in deleted_bar_slots],
         )
         gt_payload["train_exports"] = train_exports
 

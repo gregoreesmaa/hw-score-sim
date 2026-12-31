@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Group 1D autograph macro-topologies (`macro_topologies.py`, `scripts/build_group1d_batch.py`):**
+  - `render_score_handwritten(..., group1d_topology="auto"|"debussy_rastrum"|"quartet_zero_gap"|"mozart_deleted_bar")`, CLI `--group1d`; page parameters are sampled from the declared `DECLARED_DISTRIBUTIONS` (RNG keyed only on `(seed, "group1d")`) and echoed in the GT JSON (`group1d`, `group1d_realised`).
+  - Intra-system unused rastrum staves (`intra_system_blank_count`, `prerule_keep_tacet_staves`, widened `inter_system_blank_count_max`): emitted as `is_blank_prerule` single-staff layouts with `intra_system_blank_of`; zero GT tokens.
+  - Zero-gap pre-ruled quartet paper (`zero_inter_system_gap` + `dense_fill_blank_staves`) with faint pre-printed braces (`faint_prerule_brace_blend`, also over unused groups).
+  - Mid-system deleted bars (`deleted_bar_count`): a scribe false-start copy of the following bar is rendered and crossed out full height; GT stays the original score (`gt_measure_start/end` per system; per-system export maps back to GT ranges).
+  - `return_ink_occupancy_mask` / `--ink-occupancy-mask`: exact pre-substrate binary ink support (`<out>.ink_occupancy.png`, alpha > 0, excludes stains/wear/marks).
+
 - **Full `VARIANCE.md v4` Compliance (`dc2b776` + `461f8b5`):**
   - **Guitar TAB & Chord Diagrams:** 6-line guitar TAB staves (`T-4`/`T-5`/`T-6` TAB clef), handwritten fret numerals, HOPO arcs, bend arrows, and `<harmony><frame>` guitar chord boxes.
   - **Orchestral & Multi-Part Scale:** Increased `max_parts=24`, added `hideEmptyStaves` cutaway support and `part_indices` tracking, plus 1/2/4-bar measure repeats, cue notes, and pedal markings.
