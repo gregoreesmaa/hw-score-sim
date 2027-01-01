@@ -12239,6 +12239,7 @@ def render_score_handwritten(
         gt_payload["mrep_injected_measures"] = mrep_injected_measures
     if group1d_provenance is not None:
         gt_payload["group1d"] = _clean_json_val(group1d_provenance)
+    _deleted_bar_slots_json = [s.to_json() for s in deleted_bar_slots]
     gt_payload["group1d_realised"] = {
         "generator": macro_topologies.GROUP1D_VERSION,
         "intra_system_blank_count": int(style.get("intra_system_blank_count") or 0),
@@ -12248,9 +12249,13 @@ def render_score_handwritten(
         "zero_inter_system_gap": bool(style.get("zero_inter_system_gap", False)),
         "faint_prerule_brace_blend": float(_faint_brace_c),
         "faint_prerule_blank_group_braces": len(_faint_brace_log),
-        "deleted_bar_slots": [s.to_json() for s in deleted_bar_slots],
+        "deleted_bar_slots": _deleted_bar_slots_json,
         "gt_omits_deleted_bars": True,
     }
+    if _deleted_bar_slots_json:
+        # Top-level bbox list so coverage loss / R_cov can exclude deleted-bar regions
+        # while keeping ink_occupancy_mask == 1 truthful on crossed-out ink.
+        gt_payload["deleted_bar_slots"] = _deleted_bar_slots_json
     if occupancy_path is not None:
         gt_payload["ink_occupancy_mask"] = {
             "path": str(occupancy_path),

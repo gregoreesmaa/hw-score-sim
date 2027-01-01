@@ -317,3 +317,36 @@ def test_render_ink_occupancy_mask_matches_ink(tmp_path):
     gt2, _ = _render(tmp_path, "occ_off", _score(2, 4))
     assert "ink_occupancy_mask" not in gt2
     assert not (tmp_path / "occ_off.ink_occupancy.png").exists()
+
+
+def test_quartet_faint_brace_blend_is_continuous_distribution():
+    spec = mt.DECLARED_DISTRIBUTIONS["quartet_zero_gap"]["faint_prerule_brace_blend"]
+    assert spec[0] == "uniform" and 0.0 < spec[1] < spec[2] < 1.0
+    vals = [mt.sample_group1d_topology(s, "quartet_zero_gap")[0]["faint_prerule_brace_blend"] for s in range(64)]
+    assert len(set(vals)) >= 40
+    assert min(vals) >= spec[1] - 1e-4 and max(vals) <= spec[2] + 1e-4
+
+
+def test_deleted_bar_keeps_truthful_ink_occupancy_and_emits_top_level_slots(tmp_path):
+    gt, out = _render(
+        tmp_path,
+        "del_occ",
+        _score(2, 12),
+        seed=42,
+        group1d_topology="mozart_deleted_bar",
+        return_ink_occupancy_mask=True,
+    )
+    slots = gt.get("deleted_bar_slots")
+    assert slots and slots == gt["group1d_realised"]["deleted_bar_slots"]
+    mask = np.asarray(Image.open(gt["ink_occupancy_mask"]["path"]))
+    img = np.asarray(Image.open(out).convert("L")).astype(np.float32)
+    for slot in slots:
+        assert slot["gt_omitted"] is True
+        x0, y0, x1, y1 = [int(round(v)) for v in slot["bbox_xyxy"]]
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(mask.shape[1], x1), min(mask.shape[0], y1)
+        roi_mask = mask[y0:y1, x0:x1] == 255
+        roi_img = img[y0:y1, x0:x1]
+        assert int(roi_mask.sum()) > 0
+        # Truthful ink mask: crossed-out ink inside deleted_bar_slots is marked 1 (darker than paper).
+        assert roi_img[roi_mask].mean() < roi_img[~roi_mask].mean()

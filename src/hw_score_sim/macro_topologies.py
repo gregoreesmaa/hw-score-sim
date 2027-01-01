@@ -52,8 +52,10 @@ DECLARED_DISTRIBUTIONS: Dict[str, Dict[str, Any]] = {
     "quartet_zero_gap": {
         # Pre-ruled sheet height in staves (>= the score's own staff count is enforced by layout).
         "target_staves_per_page": ("uniform_int", 8, 16),
-        # Printed-brace contrast on paper as a fraction of the writing-ink contrast
-        # (Architect spec: faint braces at 12-18%).
+        # Printed-brace contrast on paper as a fraction of the writing-ink contrast.
+        # Already a continuous uniform distribution (never a Bernoulli toggle), drawn per page
+        # from group1d_rng(seed). Current [0.12, 0.18] bounds come from the Group 1D Architect
+        # spec; calibrate empirically if archival pre-ruled quartet contrast measurements are added.
         "faint_prerule_brace_blend": ("uniform", 0.12, 0.18),
     },
     "mozart_deleted_bar": {
